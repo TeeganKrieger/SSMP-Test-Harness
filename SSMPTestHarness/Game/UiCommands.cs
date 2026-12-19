@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
+using SSMPTestHarness.Shared;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -28,6 +29,7 @@ internal sealed class UiCommands {
         public bool Interactable;
         public bool Visible;
         public string? Label;
+        public string? Value;
         public string? Row;
     }
 
@@ -139,7 +141,7 @@ internal sealed class UiCommands {
 
     private static JObject Candidates(List<Element> list) => new() {
         ["candidates"] = new JArray(list.Take(50).Select((e, i) => (JToken) new JObject {
-            ["index"] = i, ["text"] = e.Text, ["label"] = e.Label, ["path"] = PathOf(e.Go)
+            ["index"] = i, ["text"] = e.Text, ["label"] = e.Label, ["value"] = e.Value, ["path"] = PathOf(e.Go)
         }))
     };
 
@@ -151,6 +153,7 @@ internal sealed class UiCommands {
             ["path"] = PathOf(e.Go)
         };
         if (e.Label != null) o["label"] = e.Label;
+        if (e.Value != null) o["value"] = e.Value;
         if (e.Row != null && e.Row != e.Label) o["row"] = e.Row;
         if (!e.Interactable) o["interactable"] = false;
         if (!e.Visible) o["visible"] = false;
@@ -212,9 +215,10 @@ internal sealed class UiCommands {
     }
 
     /// <summary>
-    /// Row context for an element: texts in the same row (vertical centre within the element's height) found under
-    /// its parents (up to 4 levels), excluding its own texts and texts that belong to other clickable elements.
-    /// Label = the leftmost such text (e.g. "Damage dealt" for a stepper's "&lt;"/"&gt;"), Row = all of them.
+    /// Row context for an element: non-clickable texts whose vertical centre is within the element's height, found
+    /// under its parents (up to 4 levels, so the row's name text is reached even when the buttons and the value sit
+    /// in a nested container). Label = leftmost (row name), Value = the nearest other text (e.g. a stepper's value
+    /// between "&lt;" and "&gt;"), Row = all of them. See Shared/RowLabel.cs.
     /// </summary>
     private static void FindRowLabel(Element e) {
         if (e.Go.transform is not RectTransform rt) return;
@@ -222,27 +226,45 @@ internal sealed class UiCommands {
         rt.GetWorldCorners(corners);
         var cy = (corners[0].y + corners[2].y) / 2f;
         var half = Mathf.Max(Mathf.Abs(corners[2].y - corners[0].y) / 2f, 1f);
-        var parent = e.Go.transform.parent;
-        for (var level = 0; level < 4 && parent != null; level++, parent = parent.parent) {
-            var found = new List<(float x, string text)>();
-            foreach (var t in parent.GetComponentsInChildren<Text>(false)) {
-                if (t == null || !t.isActiveAndEnabled || t.transform.IsChildOf(e.Go.transform)) continue;
-                if (BelongsToOtherClickable(t.transform, parent)) continue;
-                var clean = Spaces.Replace(RichText.Replace(t.text ?? "", ""), " ").Trim();
-                if (clean.Length == 0) continue;
-                var tc = new Vector3[4];
-                t.rectTransform.GetWorldCorners(tc);
-                var ty = (tc[0].y + tc[2].y) / 2f;
-                if (Mathf.Abs(ty - cy) > half) continue;
-                found.Add((tc[0].x, clean));
+        var texts = new List<RowText>();
+        var seen = new HashSet<Text>();
+        var top = e.Go.transform.parent;
+        for (var level = 0; level < 3 && top != null && top.parent != null; level++) top = top.parent;
+        if (top == null) return;
+        foreach (var t in top.GetComponentsInChildren<Text>(false)) {
+            if (t == null || !t.isActiveAndEnabled || !seen.Add(t) || t.transform.IsChildOf(e.Go.transform)) continue;
+            if (BelongsToOtherClickable(t.transform, top)) continue;
+            var clean = Spaces.Replace(RichText.Replace(t.text ?? "", ""), " ").Trim();
+            if (clean.Length == 0) continue;
+            var tc = new Vector3[4];
+            t.rectTransform.GetWorldCorners(tc);
+            // Use the rendered text width where possible (rects of labels are often wider than their text).
+            var left = tc[0].x;
+            var right = tc[2].x;
+            var pref = t.preferredWidth * t.rectTransform.lossyScale.x;
+            if (pref > 0 && pref < right - left) {
+                switch (t.alignment) {
+                    case TextAnchor.UpperRight or TextAnchor.MiddleRight or TextAnchor.LowerRight:
+                        left = right - pref;
+                        break;
+                    case TextAnchor.UpperCenter or TextAnchor.MiddleCenter or TextAnchor.LowerCenter:
+                        var mid = (left + right) / 2f;
+                        left = mid - pref / 2f;
+                        right = mid + pref / 2f;
+                        break;
+                    default:
+                        right = left + pref;
+                        break;
+                }
             }
 
-            if (found.Count == 0) continue;
-            var ordered = found.OrderBy(f => f.x).Select(f => f.text).Distinct().ToList();
-            e.Label = ordered[0];
-            e.Row = string.Join(" | ", ordered);
-            return;
+            texts.Add(new RowText(clean, left, right, (tc[0].y + tc[2].y) / 2f));
         }
+
+        var picked = RowLabel.Pick(corners[0].x, corners[2].x, cy, half, texts);
+        e.Label = picked.Label;
+        e.Value = picked.Value;
+        e.Row = picked.Row;
     }
 
     private static bool BelongsToOtherClickable(Transform t, Transform stopAt) {

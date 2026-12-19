@@ -16,6 +16,11 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <!-- Unity-free logic shared with the plugin, exercised by `harness selftest`. -->
+        <Compile Include="../SSMPTestHarness/Shared/*.cs" Link="Shared/%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
         <!-- Ship the reusable flows next to the binary so `harness flow NAME` works from any directory. -->
         <None Include="../flows/*.json" Link="flows/%(Filename)%(Extension)"
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

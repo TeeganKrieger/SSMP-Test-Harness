@@ -36,6 +36,8 @@ public static class Program {
           harness ssmp-server start|stop|status|input [LINE] [--path DLL] [--port 26960] [--daemon URL]
           harness validate <scenario-or-flow.json>... [--expand]
               Check files statically; --expand prints them with includes/flows expanded.
+          harness selftest
+              Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
               Print (creating if needed) the shared secret to put in the plugin config.
 
@@ -62,6 +64,7 @@ public static class Program {
                 "flow" => await Flow(args),
                 "flows" => ListFlows(),
                 "status" => await Status(args),
+                "selftest" => SelfTest.Run(),
                 "token" => TokenCommand(args),
                 "--version" or "version" => PrintVersion(),
                 _ => throw new UsageException($"Unknown command '{argv[0]}'")
