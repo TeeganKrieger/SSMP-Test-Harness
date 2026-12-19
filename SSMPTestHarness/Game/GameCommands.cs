@@ -31,7 +31,9 @@ internal sealed class GameCommands {
             "snapToFloor=false (feet onto the first floor at or below x,y+0.5; see scene/map full:true 'standable').",
             HeroSet);
         d.RegisterSync("hero/damage",
-            "Damage the hero through HeroController.TakeDamage. Args: amount=1, hazard=ENEMY, side=other.",
+            "Damage the hero through HeroController.TakeDamage (SSMP's difficulty hook point). Args: amount=1, hazard=ENEMY, side=other, " +
+            "source=harness|enemy (enemy: the nearest active enemy hitbox (DamageHero) is the damage source, amount defaults to its " +
+            "damageDealt). Returns likelyBlockedBy (god mode, i-frames, ...).",
             HeroDamage);
         d.Register("input",
             "Inject inputs. Args: timeline=[{action, atMs=0, pressMs=100}], wait=true, clear=false.", Input);
@@ -44,6 +46,13 @@ internal sealed class GameCommands {
         d.Register("save/load",
             "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false.", SaveLoad);
         d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true.", MainMenu);
+        d.Register("game/force-menu",
+            "Recovery: back to the main menu even mid-transition (e.g. stuck in EXITING_LEVEL). Starts " +
+            "GameManager.ReturnToMainMenu(willSave: save, forceMainMenu: true) (no game-state guard; without saving it " +
+            "does not wait for a save that a broken state may never finish); if the game is still not at the main menu " +
+            "after escalateMs, GameManager.DoEmergencyQuit() (UIManager.EmergencyReturnToMainMenu). Args: save=false, " +
+            "escalateMs=20000. Set timeoutMs on the call (e.g. 60000).",
+            ForceMenu);
         d.RegisterSync("game/quit",
             "Quit the game (Application.Quit) after this result is delivered; the session is then closed (goodbye).",
             _ => {
@@ -352,29 +361,60 @@ internal sealed class GameCommands {
         RequireCheats();
         var hc = RequireHero();
         var pd = PlayerData.instance;
-        var amount = req.Int("amount") ?? 1;
-        if (amount <= 0) throw new HarnessException("bad_args", "amount must be > 0");
         var hazard = ParseEnum<HazardType>(req.Str("hazard") ?? "ENEMY");
         var side = ParseEnum<CollisionSide>(req.Str("side") ?? "other");
+        GameObject source;
+        JObject? enemy = null;
+        int? enemyDamage = null;
+        if ((req.Str("source") ?? "harness").Equals("enemy", StringComparison.OrdinalIgnoreCase)) {
+            // The nearest active enemy hitbox (DamageHero under a HealthManager), as if its contact damage hit us.
+            DamageHero? best = null;
+            var bestD = float.MaxValue;
+            foreach (var dh in UnityEngine.Object.FindObjectsByType<DamageHero>(FindObjectsSortMode.None)) {
+                if (dh == null || !dh.isActiveAndEnabled || dh.GetComponentInParent<HealthManager>() == null) continue;
+                var d = Vector2.Distance(dh.transform.position, hc.transform.position);
+                if (d < bestD) {
+                    bestD = d;
+                    best = dh;
+                }
+            }
 
-        if (_damageSource == null) {
-            _damageSource = new GameObject("SSMPTestHarness.DamageSource");
-            UnityEngine.Object.DontDestroyOnLoad(_damageSource);
+            if (best == null) throw new HarnessException("not_found", "No active enemy with a DamageHero hitbox in the scene");
+            source = best.gameObject;
+            enemyDamage = best.damageDealt;
+            var hm = best.GetComponentInParent<HealthManager>();
+            enemy = new JObject {
+                ["name"] = hm.gameObject.name, ["hitbox"] = best.gameObject.name, ["damageDealt"] = best.damageDealt,
+                ["distance"] = Math.Round(bestD, 2), ["position"] = Vec(best.transform.position)
+            };
+            side = best.transform.position.x < hc.transform.position.x ? CollisionSide.left : CollisionSide.right;
+        } else {
+            if (_damageSource == null) {
+                _damageSource = new GameObject("SSMPTestHarness.DamageSource");
+                UnityEngine.Object.DontDestroyOnLoad(_damageSource);
+            }
+
+            _damageSource.transform.position = hc.transform.position;
+            source = _damageSource;
         }
 
-        _damageSource.transform.position = hc.transform.position;
+        var amount = req.Int("amount") ?? enemyDamage ?? 1;
+        if (amount <= 0) throw new HarnessException("bad_args", "amount must be > 0");
         var before = pd != null ? pd.health : -1;
         var blockedBy = pd != null && pd.isInvincible ? "PlayerData.isInvincible" :
             hc.cState != null && hc.cState.invulnerable ? "cState.invulnerable (i-frames)" : null;
 
-        hc.TakeDamage(_damageSource, side, amount, hazard);
+        if (blockedBy == null && GodMode.On) blockedBy = "hero/godmode";
+        if (blockedBy == null && !hc.CanTakeDamage()) blockedBy = "CanTakeDamage() false (i-frames, transition, ...)";
+        hc.TakeDamage(source, side, amount, hazard);
 
         return new JObject {
             ["requested"] = amount,
             ["healthBefore"] = before,
             // Health may be reduced asynchronously (damage pipeline/coroutines); poll status for the final value.
             ["healthAfterCall"] = pd != null ? pd.health : -1,
-            ["likelyBlockedBy"] = blockedBy
+            ["likelyBlockedBy"] = blockedBy,
+            ["source"] = enemy ?? (JToken) "harness"
         };
     }
 
@@ -470,6 +510,53 @@ internal sealed class GameCommands {
         }
 
         req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString() };
+    }
+
+    private IEnumerator ForceMenu(CommandRequest req) {
+        var gm = RequireGm();
+        var before = new JObject {
+            ["gameState"] = gm.GameState.ToString(), ["scene"] = CurrentScene(),
+            ["isInSceneTransition"] = Try(() => gm.IsInSceneTransition)
+        };
+        if (gm.GameState == GameState.MAIN_MENU) {
+            req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before };
+            yield break;
+        }
+
+        InputInjector.Clear();
+        var steps = new JArray();
+        try {
+            TimeManager.DebugTimeScale = 1f;
+        } catch {
+            // ignore
+        }
+
+        gm.StartCoroutine(gm.ReturnToMainMenu(req.Bool("save") ?? false, null, false, true));
+        steps.Add("ReturnToMainMenu(forceMainMenu)");
+        var start = Time.realtimeSinceStartup;
+        var escalate = (req.Int("escalateMs") ?? 20000) / 1000f;
+        var escalated = false;
+        while (!req.Cancelled) {
+            var g = GM.UnsafeInstance;
+            if (g != null && g.GameState == GameState.MAIN_MENU) break;
+            if (!escalated && Time.realtimeSinceStartup - start > escalate && g != null) {
+                escalated = true;
+                try {
+                    g.DoEmergencyQuit();
+                    steps.Add("DoEmergencyQuit");
+                } catch (Exception e) {
+                    steps.Add("DoEmergencyQuit failed: " + e.Message);
+                }
+            }
+
+            yield return null;
+        }
+
+        _plugin.Log.LogWarning($"[game/force-menu] from {before.ToString(Newtonsoft.Json.Formatting.None)}: {string.Join(", ", steps.Select(x => (string?) x))}");
+        req.Result = new JObject {
+            ["before"] = before, ["steps"] = steps, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
+            ["seconds"] = Math.Round(Time.realtimeSinceStartup - start, 1)
+        };
     }
 
     // Time ------------------------------------------------------------------------------------------------------------

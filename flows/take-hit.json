@@ -1,0 +1,36 @@
+// Difficulty helper: the hero takes one enemy hit and SSMP's damage_taken must match the active profile.
+//   harness flow take-hit [--instance pc-a-3] [--var preset=assist] [--var amount=2] [--var source=enemy]
+// Optionally applies {preset} first (difficulty flow). Reads the profile from the newest difficulty_applied event in
+// the plugin's buffer (connected players log it on every change), turns god mode off, then hero/damage with
+// source=enemy: the nearest active enemy hitbox (DamageHero) is passed to HeroController.TakeDamage as the source,
+// amount = {amount} or that hitbox's damageDealt; no need for an enemy to actually attack (idle enemies never did).
+// Expected (docs/test-events.md): applied = max(1, floor(raw * damageTaken)), capped at maxHit when maxHit > 0;
+// hpAfter = hpBefore - applied. The default profile logs no damage_taken at all, so normal fails with "no event".
+{
+  "name": "take-hit",
+  "description": "One enemy hit through TakeDamage; damage_taken raw/applied must match the difficulty profile.",
+  "params": { "on": "game", "preset": "${preset}", "amount": "${amount}", "source": "${source}" },
+  "vars": { "preset": "", "amount": "", "source": "enemy" },
+  "steps": [
+    { "include": "difficulty.json", "if": "${param.preset}", "with": { "on": "${param.on}", "preset": "${param.preset}" } },
+    { "do": "call", "on": "${param.on}", "command": "events", "name": "${param.on}: active difficulty profile", "saveAs": "${param._}prof",
+      "args": { "kind": "ssmp-test", "contains": "difficulty_applied", "limit": 1 },
+      "expect": [ { "path": "result.events[0].data.profile.damageTaken", "op": "exists",
+                    "message": "no difficulty_applied event yet (connect, or pass --var preset=...)" } ],
+      "print": "result.events[0].data.profile" },
+    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "args": { "on": false }, "optional": true },
+    { "do": "sleep", "ms": 1500, "name": "let i-frames from an earlier hit run out" },
+    { "id": "${param._}hit", "do": "call", "on": "${param.on}", "command": "hero/damage", "name": "${param.on}: hit by ${param.source}",
+      "saveAs": "${param._}hd", "args": { "source": "${param.source}", "amount": "${param.amount}" }, "print": "result",
+      "expect": [ { "path": "result.likelyBlockedBy", "op": "falsy" } ] },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}hit", "name": "${param.on}: damage_taken", "saveAs": "${param._}dt",
+      "match": { "kind": "ssmp-test", "name": "damage_taken" }, "timeoutMs": 5000 },
+    { "do": "log", "message": "raw ${${param._}dt.data.raw} -> applied ${${param._}dt.data.applied} (hp ${${param._}dt.data.hpBefore} -> ${${param._}dt.data.hpAfter}); profile damageTaken ${${param._}prof.result.events[0].data.profile.damageTaken} maxHit ${${param._}prof.result.events[0].data.profile.maxHit}" },
+    { "do": "assert", "name": "applied matches the profile",
+      "that": [ { "left": "${${param._}dt.data.applied}",
+                  "value": "${=if(${${param._}prof.result.events[0].data.profile.maxHit}, min(max(1, floor(${${param._}dt.data.raw} * ${${param._}prof.result.events[0].data.profile.damageTaken})), ${${param._}prof.result.events[0].data.profile.maxHit}), max(1, floor(${${param._}dt.data.raw} * ${${param._}prof.result.events[0].data.profile.damageTaken})))}" },
+                { "left": "${${param._}dt.data.raw}", "value": "${${param._}hd.result.requested}" } ] },
+    { "do": "assert", "name": "health dropped by applied",
+      "that": [ { "left": "${${param._}dt.data.hpAfter}", "value": "${=${${param._}dt.data.hpBefore} - ${${param._}dt.data.applied}}" } ] }
+  ]
+}
