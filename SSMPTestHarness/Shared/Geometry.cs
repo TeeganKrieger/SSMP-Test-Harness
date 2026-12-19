@@ -134,6 +134,25 @@ internal sealed class AsciiGrid {
     public void MarkPoint(float x, float y, char symbol) =>
         Set((int) Math.Floor((x - Left) / Cell), (int) Math.Floor((Top - y) / Cell), symbol);
 
+    /// <summary>
+    /// Run-length encode a row: runs of at least <paramref name="minRun"/> equal symbols become "S{n}" (e.g.
+    /// "....######" with minRun 4 -> ".{4}#{6}"). Braces never occur as map symbols.
+    /// </summary>
+    public static string Rle(string row, int minRun = 4) {
+        var sb = new System.Text.StringBuilder();
+        var i = 0;
+        while (i < row.Length) {
+            var j = i;
+            while (j < row.Length && row[j] == row[i]) j++;
+            var n = j - i;
+            if (n >= minRun) sb.Append(row[i]).Append('{').Append(n).Append('}');
+            else sb.Append(row[i], n);
+            i = j;
+        }
+
+        return sb.ToString();
+    }
+
     public List<string> Rows() {
         var rows = new List<string>(Height);
         var chars = new char[Width];

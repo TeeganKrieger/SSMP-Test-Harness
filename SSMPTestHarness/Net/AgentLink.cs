@@ -43,6 +43,7 @@ internal sealed class AgentLink {
 
     public string? Session => _session;
     public string InstanceName { get; private set; }
+    private readonly string _requestedName;
     public string ProcessId => _processId;
     public string TransportName => _transport.Name;
     public bool Connected => _session != null;
@@ -87,7 +88,7 @@ internal sealed class AgentLink {
         _logger = logger;
         _helloInfo = helloInfo;
         _baseUrl = settings.ServerUrl.Value.Trim().TrimEnd('/');
-        InstanceName = settings.ResolveInstanceName();
+        InstanceName = _requestedName = settings.ResolveInstanceName();
         _transport = settings.Transport.Value == TransportMode.HttpClient
             ? new DotNetHttpTransport()
             : new UnityWebRequestTransport(host, settings.CertificateSha256.Value);
@@ -166,7 +167,8 @@ internal sealed class AgentLink {
             body = new JObject { ["helloInfoError"] = e.Message };
         }
 
-        body["instance"] = InstanceName;
+        // Always the configured name: the daemon derives "-2"/slot names from it.
+        body["instance"] = _requestedName;
         body["processId"] = _processId;
         body["lastLocalEventSeq"] = _events.LastSeq;
 
@@ -209,7 +211,13 @@ internal sealed class AgentLink {
     private void HandlePollResponse(string text) {
         JArray? commands;
         try {
-            commands = JObject.Parse(text)["commands"] as JArray;
+            var parsed = JObject.Parse(text);
+            commands = parsed["commands"] as JArray;
+            // The daemon may rename the instance after hello (SSMP instance slot).
+            if (parsed.Value<string>("instance") is { Length: > 0 } name && name != InstanceName) {
+                _logger.LogInfo($"Harness instance name is now '{name}' (was '{InstanceName}')");
+                InstanceName = name;
+            }
         } catch (Exception e) {
             LogOnce($"Invalid poll response: {e.Message}");
             return;

@@ -17,7 +17,6 @@ namespace SSMPTestHarness.Game;
 /// </summary>
 internal sealed class NavigationCommands {
     private const float JumpHoldSeconds = 0.45f; // close to a full-height jump
-    private const float StuckSeconds = 2.5f;
 
     private sealed class Outcome {
         public bool Reached;
@@ -91,10 +90,8 @@ internal sealed class NavigationCommands {
     /// </summary>
     private IEnumerator Walk(CommandRequest req, float tx, float? ty, float tolerance, bool allowJump, float deadline,
         Func<bool>? stopWhen, Outcome outcome) {
-        var lastJump = -10f;
-        var bestDistance = float.MaxValue;
-        var lastProgress = Time.realtimeSinceStartup;
-        var jumpsSinceProgress = 0;
+        var progress = new GotoProgress();
+        var startY = HeroController.UnsafeInstance != null ? Pos(HeroController.UnsafeInstance).y : 0f;
         try {
             while (true) {
                 if (req.Cancelled) {
@@ -115,69 +112,100 @@ internal sealed class NavigationCommands {
                 }
 
                 var now = Time.realtimeSinceStartup;
-                if (now > deadline) {
-                    outcome.Reason = "timeout";
-                    yield break;
-                }
-
                 var pos = Pos(hero);
                 var dx = tx - pos.x;
                 var dist = Mathf.Abs(dx);
-                var yOk = !ty.HasValue || Mathf.Abs(ty.Value - pos.y) <= Mathf.Max(tolerance, 1.5f);
+                var dir = dx > 0 ? 1 : -1;
+                if (now > deadline) {
+                    outcome.Reason = "timeout; " + Hint(hero, dir, progress.IdleSeconds(now), startY);
+                    yield break;
+                }
+
                 if (dist <= tolerance) {
                     InputInjector.Release("Right");
                     InputInjector.Release("Left");
-                    if (yOk && hero.cState.onGround) {
+                    // Without a y target, x within tolerance is enough (even mid-air).
+                    if (!ty.HasValue) {
                         outcome.Reached = true;
                         outcome.Reason = "reached";
                         yield break;
                     }
 
-                    if (!yOk && hero.cState.onGround && (!allowJump || jumpsSinceProgress >= 3)) {
-                        outcome.Reason = $"x reached but target y {ty} not reachable by jumping (y={pos.y:0.##})";
+                    if (Mathf.Abs(ty.Value - pos.y) <= Mathf.Max(tolerance, 1.5f) && hero.cState.onGround) {
+                        outcome.Reached = true;
+                        outcome.Reason = "reached";
                         yield break;
                     }
-                }
-
-                var dir = dx > 0 ? 1 : -1;
-                if (dist > tolerance) {
+                } else {
                     InputInjector.Release(dir > 0 ? "Left" : "Right");
                     InputInjector.Hold(dir > 0 ? "Right" : "Left", 0.2f);
                 }
 
-                // Progress / stuck detection.
-                if (dist < bestDistance - 0.3f) {
-                    bestDistance = dist;
-                    lastProgress = now;
-                    jumpsSinceProgress = 0;
-                }
-
-                var want = allowJump && hero.cState.onGround && now - lastJump > 0.5f ? JumpReason(hero, dir, dx, ty) : null;
-                if (want == null && allowJump && hero.cState.onGround && now - lastProgress > StuckSeconds / 2f &&
-                    now - lastJump > 0.5f && jumpsSinceProgress < 2) {
-                    want = "no progress";
-                }
-
-                if (want != null) {
-                    InputInjector.Hold("Jump", JumpHoldSeconds);
-                    lastJump = now;
-                    outcome.Jumps++;
-                    jumpsSinceProgress++;
-                }
-
-                if (now - lastProgress > StuckSeconds && (!allowJump || jumpsSinceProgress >= 2) && hero.cState.onGround &&
-                    dist > tolerance) {
-                    outcome.Reason = $"stuck: no progress for {StuckSeconds:0.#}s" +
-                                     (allowJump ? " after jumping (wall too high, or a gap/ledge needs another route)" : "");
+                // With a y target that needs jumping, the remaining "distance" includes the height difference.
+                var measure = dist + (ty.HasValue && ty.Value - pos.y > 1.5f ? ty.Value - pos.y : 0f);
+                var decision = progress.Update(now, measure, hero.cState.onGround, allowJump);
+                if (decision == GotoProgress.Decision.Stuck) {
+                    outcome.Reason = Hint(hero, dir, progress.IdleSeconds(now), startY);
                     yield break;
                 }
 
+                var jump = decision == GotoProgress.Decision.Jump;
+                if (!jump && allowJump && hero.cState.onGround && progress.JumpReady(now) &&
+                    progress.JumpsSinceProgress < 4 && JumpReason(hero, dir, dx, ty) != null) {
+                    progress.NoteJump(now);
+                    jump = true;
+                }
+
+                if (jump) InputInjector.Hold("Jump", JumpHoldSeconds);
+                outcome.Jumps = progress.Jumps;
                 yield return null;
             }
         } finally {
             InputInjector.Release("Right");
             InputInjector.Release("Left");
+            InputInjector.Release("Jump");
         }
+    }
+
+    /// <summary>Terrain probes for a stuck/timeout message: wall ahead (x, height), gap ahead, level change.</summary>
+    private static string Hint(HeroController hero, int dir, float idle, float startY) {
+        var col = hero.GetComponent<Collider2D>();
+        var pos = Pos(hero);
+        float? wallX = null;
+        float? wallHeight = null;
+        var gap = false;
+        if (col != null) {
+            var b = col.bounds;
+            var filter = SceneMapCommands.SolidFilter();
+            var hits = new RaycastHit2D[4];
+            var feet = b.min.y;
+            if (FirstSolid(Physics2D.Raycast(new Vector2(b.center.x, feet + 0.4f), new Vector2(dir, 0), filter, hits,
+                    b.extents.x + 3f), hits) is { } wall) {
+                wallX = wall.point.x;
+                // Height: raise the probe until it passes over the wall (max 10 units).
+                for (var h = 0.5f; h <= 10f; h += 0.5f) {
+                    if (FirstSolid(Physics2D.Raycast(new Vector2(b.center.x, feet + h), new Vector2(dir, 0), filter, hits,
+                            Mathf.Abs(wall.point.x - b.center.x) + 0.3f), hits) == null) {
+                        wallHeight = h;
+                        break;
+                    }
+                }
+            } else {
+                var ahead = new Vector2(b.center.x + dir * (b.extents.x + 0.8f), feet + 0.2f);
+                gap = Physics2D.Raycast(ahead, Vector2.down, filter, hits, 2.5f) == 0;
+            }
+        }
+
+        return GotoProgress.StuckHint(idle, wallX, wallHeight, gap, startY, pos.y, hero.cState.onGround,
+            hero.cState.touchingWall || hero.cState.wallClinging || hero.cState.wallSliding);
+    }
+
+    private static RaycastHit2D? FirstSolid(int count, RaycastHit2D[] hits) {
+        for (var i = 0; i < count; i++) {
+            if (hits[i].collider != null && !SceneMapCommands.IsOneWay(hits[i].collider)) return hits[i];
+        }
+
+        return null;
     }
 
     /// <summary>Why to jump now, or null: terrain ahead at body height, a gap ahead, or the target is above.</summary>

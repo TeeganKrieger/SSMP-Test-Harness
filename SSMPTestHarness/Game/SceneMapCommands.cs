@@ -38,7 +38,7 @@ internal sealed class SceneMapCommands {
         d.RegisterSync("scene/map",
             "Scene map around the hero from game data. Args: format=json|grid, radius=30 (json), around=hero|[x,y], " +
             "include=[terrain,hazards,transitions,interactables,enemies,players], simplify=0.25; grid: cell=1, " +
-            "width=80, height=40 (max 160x80). Grid legend: # solid, = one-way, ^ hazard, D gate/door, B bench, " +
+            "width=40, height=20 (max 160x80), rle=false (runs as X{n}). Grid legend: # solid, = one-way, ^ hazard, D gate/door, B bench, " +
             "I interactable, E enemy, P player, H hero.",
             Map);
     }
@@ -363,8 +363,8 @@ internal sealed class SceneMapCommands {
 
     private JObject Grid(CommandRequest req, HeroController hero, Vector2 center, HashSet<string> include) {
         var cell = Mathf.Clamp(req.Float("cell") ?? 1f, 0.25f, 8f);
-        var width = Mathf.Clamp(req.Int("width") ?? 80, 8, 160);
-        var height = Mathf.Clamp(req.Int("height") ?? 40, 4, 80);
+        var width = Mathf.Clamp(req.Int("width") ?? 40, 8, 160);
+        var height = Mathf.Clamp(req.Int("height") ?? 20, 4, 80);
         var left = center.x - width * cell / 2f;
         var top = center.y + height * cell / 2f;
         var grid = new AsciiGrid(width, height, left, top, cell);
@@ -425,6 +425,8 @@ internal sealed class SceneMapCommands {
         }
 
         var rows = grid.Rows();
+        var rle = req.Bool("rle") ?? false;
+        if (rle) rows = rows.Select(r => AsciiGrid.Rle(r)).ToList();
         var result = Common(hero);
         result["format"] = "grid";
         result["cell"] = cell;
@@ -434,7 +436,9 @@ internal sealed class SceneMapCommands {
         };
         result["width"] = width;
         result["height"] = height;
-        result["legend"] = string.Join(" ", AsciiGrid.Legend.Select(l => $"{l.Symbol}={l.Meaning}"));
+        result["legend"] = string.Join(" ", AsciiGrid.Legend.Select(l => $"{l.Symbol}={l.Meaning}")) +
+                           (rle ? " ; X{n} = symbol X repeated n times" : "");
+        if (rle) result["rle"] = true;
         result["transitions"] = Transitions(null);
         result["rows"] = new JArray(rows);
         result["gridText"] = string.Join("\n", rows);
