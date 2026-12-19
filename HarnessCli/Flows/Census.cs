@@ -1,0 +1,366 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+
+namespace HarnessCli.Flows;
+
+/// <summary>
+/// census: visit every scene of a list (split over N instances, concurrently), record each HealthManager entity (type, hp,
+/// SSMP registered or not) and the persistent items (classified with SSMP's save-field-classes.json). Resumable: the
+/// result file census.json is the state; finished scenes are skipped on the next run. Writes census.json + census.md.
+/// </summary>
+internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, TextWriter output) {
+    private readonly object _lock = new();
+    private readonly JsonObject _scenes = new();
+    private readonly HashSet<string> _dead = new();
+    private SaveClasses _classes = null!;
+    private string _jsonPath = "", _mdPath = "";
+    private DateTime _started = DateTime.UtcNow;
+    private List<string> _instances = new();
+    private int _total, _done;
+    private readonly Dictionary<string, string> _perInstanceNote = new();
+
+    private string V(string n, string d = "") => Hx.Var(vars, n, d);
+    private int I(string n, int d) => Hx.IntVar(vars, n, d);
+
+    public async Task<int> Run() {
+        _classes = SaveClasses.Load(V("classes").Length > 0 ? V("classes") : null, V("registry").Length > 0 ? V("registry") : null, m => output.WriteLine($"(warning: {m})"));
+        var connected = await Hx.Connected(backend);
+        _instances = Hx.ListVar(vars, "instances");
+        if (_instances.Count == 0) _instances = connected;
+        var missing = _instances.Where(i => !connected.Contains(i)).ToList();
+        if (_instances.Count == 0 || missing.Count > 0) throw new CliError($"census: instances not connected: {string.Join(", ", missing.Count > 0 ? missing : _instances)} (connected: {string.Join(", ", connected)})");
+
+        var outDir = V("out").Length > 0 ? V("out") : Path.Combine(Program.ReportDir(), "census");
+        Directory.CreateDirectory(outDir);
+        _jsonPath = Path.Combine(outDir, "census.json");
+        _mdPath = Path.Combine(outDir, "census.md");
+        if (Hx.BoolVar(vars, "resume", true) && File.Exists(_jsonPath)) {
+            try {
+                var old = JsonNode.Parse(File.ReadAllText(_jsonPath)) as JsonObject;
+                foreach (var (k, v) in old?["scenes"] as JsonObject ?? new JsonObject()) _scenes[k] = v?.DeepClone();
+                if (DateTime.TryParse((string?) old?["startedAt"], null, System.Globalization.DateTimeStyles.RoundtripKind, out var st)) _started = st;
+            } catch (System.Text.Json.JsonException) {
+                output.WriteLine($"(existing {_jsonPath} unreadable; starting fresh)");
+            }
+        }
+
+        var list = await SceneList.Load(backend, vars, _instances[0], output);
+        var retryFailed = Hx.BoolVar(vars, "retryFailed", false);
+        var todo = list.Where(s => !(_scenes[s.scene] is JsonObject r && ((string?) r["status"] == "ok" || ((string?) r["status"] != "not-run" && !retryFailed)))).ToList();
+        var maxScenes = I("maxScenes", 0);
+        if (maxScenes > 0) todo = todo.Take(maxScenes).ToList();
+        _total = todo.Count;
+        output.WriteLine($"census: {todo.Count} scene(s) to do ({list.Count - todo.Count} already recorded) on {string.Join(", ", _instances)}; out {outDir}");
+        var queue = new ConcurrentQueue<(string scene, string gate, int attempt)>(todo.Select(t => (t.scene, t.gate, 0)));
+        var god = Hx.BoolVar(vars, "god", true);
+        var workers = _instances.Select(i => Worker(i, queue, god)).ToList();
+        await Task.WhenAll(workers);
+        // Leftovers (all instances died): record as not-run so a resume picks them up.
+        while (queue.TryDequeue(out var left)) {
+            lock (_lock) _scenes[left.scene] = new JsonObject { ["scene"] = left.scene, ["gate"] = left.gate, ["status"] = "not-run", ["error"] = "no live instance left" };
+        }
+
+        var safe = V("safeScene", "Bay_01");
+        foreach (var i in _instances.Where(i => !_dead.Contains(i))) {
+            if (god) await Hx.Call(backend, i, "hero/godmode", new JsonObject { ["on"] = false }, 10000);
+            if (safe.Length > 0 && safe != "none") await Hx.Call(backend, i, "scene/load", new JsonObject { ["scene"] = safe, ["gate"] = "left1" }, 60000);
+        }
+
+        var agg = Write(final: true);
+        var t = agg["totals"]!;
+        var res = FlowContext.Result;
+        res.Evidence = $"{t["ok"]}/{t["scenes"]} scenes ok, {t["entities"]} entities ({t["registered"]} registered, {t["unregistered"]} not), {t["types"]} types ({t["unregisteredTypes"]} unregistered), {t["failed"]} failed";
+        res.ReportPath = _mdPath;
+        if ((int) t["failed"]! > 0) res.Issues.Add($"{t["failed"]} scene(s) failed to load or not run (census.md)");
+        if (_dead.Count > 0) res.Issues.Add($"instance(s) died during census: {string.Join(", ", _dead)}");
+        output.WriteLine($"census done: {res.Evidence}; {_mdPath}");
+        return (int) t["failed"]! == 0 && _dead.Count == 0 ? 0 : 1;
+    }
+
+    private async Task Worker(string instance, ConcurrentQueue<(string scene, string gate, int attempt)> queue, bool god) {
+        if (god) await Hx.Call(backend, instance, "hero/godmode", new JsonObject { ["on"] = true }, 10000);
+        while (!FlowContext.Ct.IsCancellationRequested && queue.TryDequeue(out var item)) {
+            JsonObject row;
+            try {
+                row = await VisitScene(instance, item.scene, item.gate);
+            } catch (Exception e) when (e is not OperationCanceledException) {
+                row = new JsonObject { ["scene"] = item.scene, ["gate"] = item.gate, ["instance"] = instance, ["status"] = "error", ["error"] = e.Message };
+            }
+
+            var alive = await Alive(instance);
+            if (alive != null) {
+                // The instance (or its session) is gone: this scene's result says nothing about the scene.
+                if (item.attempt < 2) queue.Enqueue((item.scene, item.gate, item.attempt + 1));
+                else Record(row, instance);
+                lock (_lock) _dead.Add(instance);
+                output.WriteLine($"[{instance}] DEAD after {item.scene}: {alive}; its remaining work goes to the other instances");
+                return;
+            }
+
+            Record(row, instance);
+        }
+    }
+
+    private void Record(JsonObject row, string instance) {
+        lock (_lock) {
+            _scenes[(string) row["scene"]!] = row;
+            _done++;
+            var ents = row["entities"] as JsonArray;
+            output.WriteLine($"[{_done}/{_total}] {instance,-8} {Hx.Trunc((string?) row["scene"], 26),-26} {(string?) row["status"],-11} " +
+                             $"ents {ents?.Count.ToString() ?? "-"} (unreg {ents?.Count(e => (bool?) e?["registered"] != true).ToString() ?? "-"}) items {(row["items"] as JsonArray)?.Count.ToString() ?? "-"}" +
+                             ((string?) row["error"] is { } er ? "  " + Hx.Trunc(er, 90) : ""));
+            Write(final: false);
+        }
+    }
+
+    /// <summary>null when the instance is fine; else why not (after one /unstick attempt).</summary>
+    private async Task<string?> Alive(string instance) {
+        for (var attempt = 0; attempt < 2; attempt++) {
+            var st = await Hx.Call(backend, instance, "status", null, 15000);
+            if (!Hx.Ok(st)) {
+                if (!(await Hx.Connected(backend)).Contains(instance)) return "disconnected from the harness";
+            } else {
+                var g = Hx.R(st)?["game"];
+                var gs = (string?) g?["gameState"];
+                if (gs == "MAIN_MENU") return "at the main menu";
+                var ssmp = Hx.R(st)?["ssmp"];
+                var stuck = (bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING";
+                if (!stuck) return null;
+                if (attempt == 0) {
+                    await Hx.Call(backend, instance, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 10000);
+                    await Task.Delay(6000, FlowContext.Ct);
+                    continue;
+                }
+
+                return $"stuck in {gs}{(ssmp != null ? "" : "")}";
+            }
+
+            await Task.Delay(3000, FlowContext.Ct);
+        }
+
+        return "status unavailable";
+    }
+
+    private async Task<JsonObject> VisitScene(string instance, string scene, string gate) {
+        var sw = Stopwatch.StartNew();
+        var row = new JsonObject { ["scene"] = scene, ["gate"] = gate, ["instance"] = instance, ["at"] = DateTime.UtcNow.ToString("o") };
+        var seq = await backend.LatestEventSeq();
+        var load = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, I("loadTimeoutMs", 60000));
+        if (!Hx.Ok(load)) {
+            row["status"] = "load-failed";
+            row["error"] = Hx.Err(load);
+            return row;
+        }
+
+        var why = await Hx.WaitInScene(backend, instance, scene, 30000);
+        if (why != null) {
+            row["status"] = "load-failed";
+            row["error"] = why;
+            return row;
+        }
+
+        await Task.Delay(I("settleMs", 2500), FlowContext.Ct);
+        var ssmp = await Hx.Call(backend, instance, "ssmp/status", null, 10000);
+        var connected = Hx.Ok(ssmp) && (bool?) Hx.R(ssmp)?["connected"] == true;
+        row["ssmpConnected"] = connected;
+        row["sceneHost"] = Hx.Ok(ssmp) ? Hx.R(ssmp)?["isSceneHost"]?.DeepClone() : null;
+        var ents = await Hx.Call(backend, instance, "entities", new JsonObject { ["details"] = true, ["includeInactive"] = true, ["includeDead"] = true }, 30000);
+        if (!Hx.Ok(ents)) {
+            row["status"] = "error";
+            row["error"] = "entities: " + Hx.Err(ents);
+            return row;
+        }
+
+        var entities = new JsonArray();
+        foreach (var e in (Hx.R(ents)?["entities"] as JsonArray ?? []).OfType<JsonObject>()) {
+            var name = (string?) e["name"];
+            var bn = (string?) e["baseName"] ?? Hx.BaseName(name);
+            var regType = _classes.RegistryType(name, bn);
+            var ssmpType = (string?) e["ssmpType"];
+            entities.Add(new JsonObject {
+                ["name"] = name, ["baseName"] = bn, ["path"] = (string?) e["path"], ["hp"] = e["hp"]?.DeepClone(), ["initHp"] = e["initHp"]?.DeepClone(),
+                ["active"] = e["active"]?.DeepClone(), ["isDead"] = e["isDead"]?.DeepClone(), ["position"] = e["position"]?.DeepClone(),
+                ["enemyType"] = (string?) e["enemyType"], ["isBossGuess"] = e["isBossGuess"]?.DeepClone(),
+                ["components"] = e["components"]?.DeepClone(), ["fsms"] = e["fsms"]?.DeepClone(),
+                ["ssmpId"] = e["ssmpId"]?.DeepClone(), ["ssmpType"] = ssmpType, ["registered"] = e["ssmpId"] != null,
+                ["registryType"] = regType, ["type"] = ssmpType ?? regType ?? "?" + bn
+            });
+        }
+
+        row["entities"] = entities;
+        var items = new JsonArray();
+        if (Hx.BoolVar(vars, "items", true)) {
+            var cand = await Hx.Call(backend, instance, "scenedata/list-candidates", new JsonObject { ["scene"] = scene }, 30000);
+            if (Hx.Ok(cand)) {
+                foreach (var it in (Hx.R(cand)?["items"] as JsonArray ?? []).OfType<JsonObject>()) {
+                    var id = (string?) it["id"] ?? "";
+                    var kind = ((string?) it["type"] ?? "").ToLowerInvariant().Contains("int") ? "int" : "bool";
+                    var (cls, cat) = _classes.ClassifyItem((string?) it["scene"] ?? scene, id, kind);
+                    items.Add(new JsonObject {
+                        ["id"] = id, ["type"] = (string?) it["type"], ["current"] = it["current"]?.DeepClone(), ["class"] = cls, ["category"] = cat,
+                        ["activation"] = (string?) it["activation"], ["path"] = (string?) it["path"], ["components"] = it["components"]?.DeepClone()
+                    });
+                }
+            } else row["itemsError"] = Hx.Err(cand);
+        }
+
+        row["items"] = items;
+        row["errors"] = new JsonArray((await Hx.NewErrors(backend, instance, seq)).Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+        row["status"] = "ok";
+        row["ms"] = sw.ElapsedMilliseconds;
+        return row;
+    }
+
+    // Aggregation + output ----------------------------------------------------------------------------------------
+
+    internal static JsonObject Aggregate(JsonObject scenes, IEnumerable<string> instances, DateTime started, bool done) {
+        var types = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        int ents = 0, reg = 0, items = 0, itemsWorld = 0, itemsPersonal = 0, ok = 0, anySsmp = 0;
+        var failed = new JsonArray();
+        foreach (var (name, node) in scenes) {
+            if (node is not JsonObject r) continue;
+            if ((string?) r["status"] != "ok") {
+                failed.Add(new JsonObject { ["scene"] = name, ["status"] = (string?) r["status"], ["error"] = (string?) r["error"] });
+                continue;
+            }
+
+            ok++;
+            if ((bool?) r["ssmpConnected"] == true) anySsmp++;
+            foreach (var e in (r["entities"] as JsonArray ?? []).OfType<JsonObject>()) {
+                ents++;
+                var type = (string?) e["type"] ?? "?";
+                if (!types.TryGetValue(type, out var t)) {
+                    t = new JsonObject { ["type"] = type, ["known"] = !type.StartsWith('?'), ["count"] = 0, ["registeredCount"] = 0, ["unregisteredCount"] = 0, ["scenes"] = new JsonArray(), ["names"] = new JsonArray(), ["bossGuess"] = false, ["registryKnown"] = false };
+                    types[type] = t;
+                }
+
+                t["count"] = (int) t["count"]! + 1;
+                if ((bool?) e["registered"] == true) { reg++; t["registeredCount"] = (int) t["registeredCount"]! + 1; } else t["unregisteredCount"] = (int) t["unregisteredCount"]! + 1;
+                if (e["registryType"] != null) t["registryKnown"] = true;
+                if ((bool?) e["isBossGuess"] == true) t["bossGuess"] = true;
+                var sc = (JsonArray) t["scenes"]!;
+                if (!sc.Any(x => (string?) x == name)) sc.Add(name);
+                var nm = (JsonArray) t["names"]!;
+                if (nm.Count < 6 && (string?) e["baseName"] is { } bn && !nm.Any(x => (string?) x == bn)) nm.Add(bn);
+            }
+
+            foreach (var it in (r["items"] as JsonArray ?? []).OfType<JsonObject>()) {
+                items++;
+                if ((string?) it["class"] == "world") itemsWorld++; else if ((string?) it["class"] == "personal") itemsPersonal++;
+            }
+        }
+
+        foreach (var t in types.Values) {
+            var rc = (int) t["registeredCount"]!;
+            var uc = (int) t["unregisteredCount"]!;
+            t["registered"] = anySsmp == 0 ? "unknown (no SSMP connection during census)" : uc == 0 ? "yes" : rc == 0 ? "no" : "partial";
+            t["sceneCount"] = ((JsonArray) t["scenes"]!).Count;
+        }
+
+        var ordered = types.Values.OrderByDescending(t => (int) t["sceneCount"]!).ThenByDescending(t => (int) t["count"]!).ThenBy(t => (string?) t["type"], StringComparer.Ordinal).ToList();
+        var unreg = ordered.Where(t => (int) t["unregisteredCount"]! > 0).ToList();
+        return new JsonObject {
+            ["kind"] = "census", ["version"] = 1, ["startedAt"] = started.ToString("o"), ["updatedAt"] = DateTime.UtcNow.ToString("o"), ["done"] = done,
+            ["instances"] = new JsonArray(instances.Select(i => (JsonNode) JsonValue.Create(i)!).ToArray()),
+            ["ssmpScenes"] = anySsmp,
+            ["totals"] = new JsonObject {
+                ["scenes"] = scenes.Count, ["ok"] = ok, ["failed"] = failed.Count, ["entities"] = ents, ["registered"] = reg, ["unregistered"] = ents - reg,
+                ["types"] = types.Count, ["unregisteredTypes"] = unreg.Count, ["items"] = items, ["itemsWorld"] = itemsWorld, ["itemsPersonal"] = itemsPersonal
+            },
+            ["types"] = new JsonArray(ordered.Select(t => (JsonNode) t).ToArray()),
+            ["unregisteredTypes"] = new JsonArray(unreg.Select(t => (JsonNode) t.DeepClone()).ToArray()),
+            ["failedScenes"] = failed
+        };
+    }
+
+    private JsonObject Write(bool final) {
+        lock (_lock) {
+            var agg = Aggregate(_scenes, _instances, _started, final);
+            var full = new JsonObject();
+            foreach (var (k, v) in agg) full[k] = v?.DeepClone();
+            full["scenes"] = _scenes.DeepClone();
+            Hx.WriteAtomic(_jsonPath, full.ToJsonString(Json.Pretty));
+            Hx.WriteAtomic(_mdPath, Markdown(agg));
+            return agg;
+        }
+    }
+
+    internal static string Markdown(JsonObject agg) {
+        var t = (JsonObject) agg["totals"]!;
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Census {((bool?) agg["done"] == true ? "" : "(in progress)")}");
+        sb.AppendLine();
+        sb.AppendLine($"Instances: {string.Join(", ", (agg["instances"] as JsonArray ?? []).Select(x => (string?) x))}. Scenes {t["scenes"]} (ok {t["ok"]}, failed/not run {t["failed"]}). " +
+                      $"Entities {t["entities"]}: registered {t["registered"]}, unregistered {t["unregistered"]}. Types {t["types"]} ({t["unregisteredTypes"]} with unregistered members). " +
+                      $"Persistent items {t["items"]} (world {t["itemsWorld"]}, personal {t["itemsPersonal"]}). SSMP connected in {agg["ssmpScenes"]} scene(s).");
+        sb.AppendLine();
+        sb.AppendLine("## Unregistered types (ranked by scenes, then count)");
+        sb.AppendLine();
+        sb.AppendLine("Type `?Name` = no SSMP type and no entity-registry.json entry (name shown). `registry` = the name is in the registry but this object was not synced.");
+        sb.AppendLine();
+        foreach (var x in (agg["unregisteredTypes"] as JsonArray ?? []).OfType<JsonObject>()) {
+            sb.AppendLine($"- **{Hx.Md((string?) x["type"])}** x{x["count"]} (unreg {x["unregisteredCount"]}) in {x["sceneCount"]} scene(s){((bool?) x["registryKnown"] == true ? " [registry]" : "")}{((bool?) x["bossGuess"] == true ? " [boss?]" : "")}: " +
+                          string.Join(", ", ((JsonArray) x["scenes"]!).Take(8).Select(s => (string?) s)) + (((JsonArray) x["scenes"]!).Count > 8 ? ", ..." : ""));
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("## All entity types");
+        sb.AppendLine();
+        sb.AppendLine("| Type | Count | Registered | Scenes | Example names |");
+        sb.AppendLine("| --- | --- | --- | --- | --- |");
+        foreach (var x in (agg["types"] as JsonArray ?? []).OfType<JsonObject>()) {
+            sb.AppendLine($"| {Hx.Md((string?) x["type"])} | {x["count"]} | {x["registered"]} | {x["sceneCount"]}: {Hx.Md(string.Join(", ", ((JsonArray) x["scenes"]!).Take(5).Select(s => (string?) s)))} | {Hx.Md(string.Join(", ", ((JsonArray) x["names"]!).Select(s => (string?) s)))} |");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("## Scenes that failed or were not run");
+        sb.AppendLine();
+        foreach (var f in (agg["failedScenes"] as JsonArray ?? []).OfType<JsonObject>()) sb.AppendLine($"- {f["scene"]} ({f["status"]}): {Hx.Md((string?) f["error"])}");
+        return sb.ToString();
+    }
+}
+
+/// <summary>The census/sweep scene list: file (scenes/all-scenes.txt), inline scenes=A,B:gate, or sceneFile=live (`scenes/list`).</summary>
+internal static class SceneList {
+    public static async Task<List<(string scene, string gate)>> Load(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string instance, TextWriter output) {
+        var includeUnverified = Hx.BoolVar(vars, "includeUnverified", false);
+        var includeExcluded = Hx.BoolVar(vars, "includeExcluded", false);
+        var lines = new List<string>();
+        var inline = Hx.Var(vars, "scenes");
+        var file = Hx.Var(vars, "sceneFile", "all-scenes.txt");
+        if (inline.Length > 0) lines.AddRange(inline.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        else if (file == "live") {
+            var r = await Hx.Call(backend, instance, "scenes/list", new JsonObject { ["includeExcluded"] = includeExcluded }, 20000);
+            if (!Hx.Ok(r)) throw new CliError($"scenes/list on {instance}: {Hx.Err(r)} (the plugin needs the version with scenes/list; use sceneFile=all-scenes.txt)");
+            foreach (var s in (Hx.R(r)?["scenes"] as JsonArray ?? []).OfType<JsonObject>()) lines.Add(((bool?) s["excluded"] == true ? "!" : "") + (string?) s["name"]);
+        } else lines.AddRange(File.ReadAllLines(CoverageSweep.ResolveSceneFile(file)));
+        var res = new List<(string, string)>();
+        var seen = new HashSet<string>();
+        foreach (var raw in lines) {
+            var line = raw.Split('#')[0].Trim();
+            if (line.Length == 0) continue;
+            var excluded = line.StartsWith('!');
+            var unverified = line.StartsWith('?');
+            line = line.TrimStart('!', '?');
+            if ((excluded && !includeExcluded) || (unverified && !includeUnverified)) continue;
+            var parts = line.Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries);
+            var scene = parts[0];
+            var gate = parts.Length > 1 ? parts[1] : "left1";
+            if (scene.Contains(':')) { gate = scene[(scene.IndexOf(':') + 1)..]; scene = scene[..scene.IndexOf(':')]; }
+            if (seen.Add(scene)) res.Add((scene, gate));
+        }
+
+        var startAt = Hx.Var(vars, "startAt");
+        if (startAt.Length > 0) {
+            var idx = res.FindIndex(s => s.Item1.Equals(startAt, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) throw new CliError($"startAt: scene '{startAt}' is not in the list");
+            res = res.Skip(idx).ToList();
+        }
+
+        if (res.Count == 0) throw new CliError("No scenes (scenes=A,B or sceneFile=...)");
+        return res;
+    }
+}

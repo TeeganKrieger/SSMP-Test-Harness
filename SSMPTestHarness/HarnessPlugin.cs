@@ -73,6 +73,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new PersistenceCommands(this).Register(dispatcher);
             new FsmCommands(this).Register(dispatcher);
             new CutsceneCommands().Register(dispatcher);
+            new SceneListCommands(this).Register(dispatcher);
             new SessionCommands(this).Register(dispatcher);
             new ActCommands().Register(dispatcher);
             Perf.Attach(Events);

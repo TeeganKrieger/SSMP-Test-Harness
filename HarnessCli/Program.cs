@@ -41,6 +41,12 @@ public static class Program {
           harness map [instance] [--json] [--rle] [--cell 1] [--width 40] [--height 20] [--radius 30] [--daemon URL]
               ASCII grid of the scene around the hero (default) or the compact JSON map (--json); --rle writes
               runs as X{n}. The estimated text-token cost goes to stderr.
+          harness session <plan.json> [--resume] [--retry-failed] [--state FILE] [--out DIR] [--var k=v]... [--only ID,ID] [--dry-run]
+              Run a validation session plan: ordered flow/command steps, resumable state file, per-step timeouts,
+              auto-recovery (/unstick, to-main-menu, mark instance dead), save-integrity checkpoints, one-line-per-step
+              console output and a final .md/.json report. Exit 0 all passed, 1 failures, 3 default saves changed.
+          harness gen-plan <entity-matrix|boss-matrix|world-matrix|bringup> [options]
+              Generate session plans (see README "Comprehensive validation"); common: --pairs A:B,C:D --out FILE.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -74,6 +80,8 @@ public static class Program {
                 "selftest" => SelfTest.Run(),
                 "map" => await MapCommand(args),
                 "token" => TokenCommand(args),
+                "session" => await Flows.Session.Command(args),
+                "gen-plan" => Flows.PlanGen.Command(args),
                 "--version" or "version" => PrintVersion(),
                 _ => throw new UsageException($"Unknown command '{argv[0]}'")
             };
@@ -704,10 +712,70 @@ public static class Program {
         var exit = builtin switch {
             "entity-coverage-sweep" => await new Flows.CoverageSweep(backend, vars, counter).Run(),
             "save-integrity" => await new Flows.SaveIntegrity(backend, vars, instance!, counter).Run(),
-            _ => throw new CliError($"flow {flowName}: unknown builtin '{builtin}'")
+            _ => await RunNewBuiltin(builtin, vars, instance, backend, counter) ?? throw new CliError($"flow {flowName}: unknown builtin '{builtin}'")
         };
         Console.WriteLine(TextTokenLine(counter.Chars));
         return exit;
+    }
+
+    /// <summary>Builtins added for comprehensive validation (census, entity-type-check, world-flag-batch); null = not one of them.</summary>
+    internal static async Task<int?> RunNewBuiltin(string builtin, IReadOnlyDictionary<string, string> vars, string? instance, Client.IHarnessBackend backend, TextWriter output) =>
+        builtin switch {
+            "census" => await new Flows.Census(backend, vars, output).Run(),
+            "entity-type-check" => await new Flows.EntityTypeCheck(backend, vars, output).Run(),
+            "world-flag-batch" => await new Flows.WorldFlagBatch(backend, vars, output).Run(),
+            _ => null
+        };
+
+    /// <summary>
+    /// Runs any flow (JSON or builtin) from code, e.g. a session step: vars (checked against the flow's declared vars),
+    /// role "game" = instances["game"], per-run timeout and cancellation through <see cref="Flows.FlowContext.Ct"/>.
+    /// Returns "passed"/"failed"/"error"; evidence and issues go to <see cref="Flows.FlowContext.Result"/>.
+    /// </summary>
+    internal static async Task<string> RunFlowAny(Client.IHarnessBackend backend, string name, Dictionary<string, string> vars, JsonObject instances, TextWriter output, int timeoutMs) {
+        var fr = Flows.FlowContext.Result;
+        var path = FlowPath(name);
+        var flowName = Path.GetFileNameWithoutExtension(path);
+        var flowObj = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson) as JsonObject;
+        if ((string?) flowObj?["builtin"] is { } builtin) {
+            var declared = flowObj["vars"] as JsonObject ?? new JsonObject();
+            var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (k, v) in declared) merged[k] = v is JsonValue jv && jv.TryGetValue<string>(out var str) ? str : v?.ToJsonString() ?? "";
+            foreach (var (k, v) in vars) {
+                if (!declared.ContainsKey(k)) throw new CliError($"flow {flowName} has no var '{k}' (vars: {string.Join(", ", declared.Select(x => x.Key))})");
+                merged[k] = v;
+            }
+
+            var inst = (string?) instances["game"] ?? (merged.TryGetValue("hostInstance", out var h) ? h : "");
+            var exit = builtin switch {
+                "entity-coverage-sweep" => await new Flows.CoverageSweep(backend, merged, output).Run(),
+                "save-integrity" => await new Flows.SaveIntegrity(backend, merged, inst, output).Run(),
+                _ => await RunNewBuiltin(builtin, merged, inst, backend, output) ?? throw new CliError($"flow {flowName}: unknown builtin '{builtin}'")
+            };
+            if (fr.Evidence.Length == 0) fr.Evidence = exit == 0 ? "ok" : "failed (see report)";
+            return exit == 0 ? "passed" : "failed";
+        }
+
+        var scenario = ExpandScenario(new JsonObject {
+            ["name"] = $"flow {flowName}", ["instances"] = instances.DeepClone(),
+            ["timeoutMs"] = timeoutMs,
+            ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(path) })
+        }, Path.GetFullPath(path));
+        var problems = ScenarioRunner.Validate(scenario);
+        if (problems.Count > 0) throw new CliError($"flow {flowName} is invalid: {string.Join("; ", problems)}");
+        var options = new RunOptions { Quiet = true, NoScreenshots = true, ReportPath = Path.Combine(ReportDir(), $"flow-{flowName}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}.json") };
+        foreach (var (k, v) in vars) options.VarOverrides[k] = v;
+        CheckVarOverrides(options.VarOverrides.Keys, [scenario], $"flow {flowName}");
+        var report = await new ScenarioRunner(backend, scenario, path, options, output).Run(Flows.FlowContext.Ct);
+        Directory.CreateDirectory(Path.GetDirectoryName(options.ReportPath)!);
+        await File.WriteAllTextAsync(options.ReportPath, report.ToJsonString(Json.Pretty));
+        fr.ReportPath = options.ReportPath;
+        var result = (string?) report["result"] ?? "error";
+        var steps = report["steps"] as JsonArray ?? [];
+        var bad = steps.OfType<JsonObject>().FirstOrDefault(x => (string?) x["status"] is "failed" or "error");
+        fr.Evidence = bad != null ? $"step '{Flows.Hx.Trunc((string?) bad["name"], 60)}': {Flows.Hx.Trunc((string?) bad["message"], 120)}" : $"{steps.Count(x => (string?) x?["status"] == "passed")} steps passed";
+        if (bad != null) fr.Issues.Add(fr.Evidence);
+        return result;
     }
 
     private static async Task<int> MapCommand(Args a) {
@@ -975,7 +1043,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 

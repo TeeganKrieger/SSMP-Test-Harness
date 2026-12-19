@@ -1,0 +1,146 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+
+namespace HarnessCli.Flows;
+
+/// <summary>What a builtin flow reports to a driver (the session runner): one evidence line, issues, metrics.</summary>
+public sealed class FlowResult {
+    public string Evidence { get; set; } = "";
+    public List<string> Issues { get; } = new();
+    public JsonObject Metrics { get; } = new();
+    public string? ReportPath { get; set; }
+    public JsonObject ToJson() => new() {
+        ["evidence"] = Evidence, ["issues"] = new JsonArray(Issues.Select(i => (JsonNode) JsonValue.Create(i)!).ToArray()),
+        ["metrics"] = Metrics.DeepClone(), ["report"] = ReportPath
+    };
+}
+
+/// <summary>Ambient state of the currently running flow: cancellation (session step timeout) and its result.</summary>
+public static class FlowContext {
+    private static readonly AsyncLocal<CancellationToken> CtLocal = new();
+    private static readonly AsyncLocal<FlowResult?> ResultLocal = new();
+    public static CancellationToken Ct { get => CtLocal.Value; set => CtLocal.Value = value; }
+    public static FlowResult? Current { get => ResultLocal.Value; set => ResultLocal.Value = value; }
+    /// <summary>The result object to fill in (a throw-away one outside a session).</summary>
+    public static FlowResult Result => Current ??= new FlowResult();
+}
+
+/// <summary>Small helpers shared by the builtin flows.</summary>
+public static class Hx {
+    public static async Task<JsonObject> Call(IHarnessBackend b, string instance, string command, JsonObject? args, int timeoutMs) {
+        FlowContext.Ct.ThrowIfCancellationRequested();
+        try {
+            var t = b.Call(instance, command, args, timeoutMs);
+            var done = await Task.WhenAny(t, Task.Delay(timeoutMs + 15000, FlowContext.Ct));
+            FlowContext.Ct.ThrowIfCancellationRequested();
+            if (done != t) return Fail("timeout", $"{command} on {instance} gave no answer within {timeoutMs + 15000} ms");
+            return await t;
+        } catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or Daemon.HubException) {
+            if (FlowContext.Ct.IsCancellationRequested) throw new OperationCanceledException(FlowContext.Ct);
+            return Fail("transport", e.Message);
+        }
+    }
+
+    public static JsonObject Fail(string code, string message) =>
+        new() { ["ok"] = false, ["error"] = new JsonObject { ["code"] = code, ["message"] = message } };
+
+    public static bool Ok(JsonObject r) => (bool?) r["ok"] == true;
+    public static string Err(JsonObject r) => r["error"] is JsonObject e ? $"{(string?) e["code"]}: {(string?) e["message"]}" : "failed";
+    public static JsonNode? R(JsonObject r) => r["result"];
+    public static double? Num(JsonNode? n) => n is JsonValue v ? (v.TryGetValue<double>(out var d) ? d : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<long>(out var l) ? l : null) : null;
+    public static long? Long(JsonNode? n) => n is JsonValue v ? (v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<double>(out var d) ? (long) d : null) : null;
+    public static string F(double d, string fmt = "0.#") => d.ToString(fmt, CultureInfo.InvariantCulture);
+    public static string Trunc(string? s, int n) => s == null ? "" : s.Length <= n ? s : s[..(n - 1)] + "…";
+    public static string Md(string? s) => (s ?? "").Replace("|", "\\|").Replace("\n", " ").Replace("`", "'");
+
+    public static string Var(IReadOnlyDictionary<string, string> v, string name, string def = "") => v.TryGetValue(name, out var x) && x.Length > 0 ? x : def;
+    public static int IntVar(IReadOnlyDictionary<string, string> v, string name, int def) => int.TryParse(Var(v, name), out var x) ? x : def;
+    public static bool BoolVar(IReadOnlyDictionary<string, string> v, string name, bool def) => Var(v, name, def ? "true" : "false") is "true" or "1" or "yes";
+    public static List<string> ListVar(IReadOnlyDictionary<string, string> v, string name) =>
+        Var(v, name).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    public static async Task<List<string>> Connected(IHarnessBackend b) =>
+        (await b.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
+
+    /// <summary>Waits until the instance is in gameplay in <paramref name="scene"/> (not transitioning). Returns null or the reason.</summary>
+    public static async Task<string?> WaitInScene(IHarnessBackend b, string instance, string scene, int timeoutMs) {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        string last = "no status";
+        while (DateTime.UtcNow < deadline) {
+            var st = await Call(b, instance, "status", null, 10000);
+            if (Ok(st)) {
+                var g = R(st)?["game"];
+                var sc = (string?) g?["scene"];
+                last = $"scene {sc}, {(string?) g?["gameState"]}{((bool?) g?["isInSceneTransition"] == true ? ", transition" : "")}";
+                if (sc == scene && (bool?) g?["isInSceneTransition"] != true && (string?) g?["gameState"] == "PLAYING" && R(st)?["hero"] != null) return null;
+                if ((string?) g?["gameState"] == "MAIN_MENU") return "instance is at the main menu";
+            } else last = Err(st);
+
+            await Task.Delay(400, FlowContext.Ct);
+        }
+
+        return $"not in {scene} after {timeoutMs} ms ({last})";
+    }
+
+    /// <summary>Warning/error log lines of an instance since an event seq, deduplicated (digits ignored).</summary>
+    public static async Task<List<string>> NewErrors(IHarnessBackend b, string instance, long since, int max = 8) {
+        var seen = new Dictionary<string, (string msg, int n)>();
+        try {
+            var ev = await b.Events(instance, since, 1000, "log");
+            foreach (var e in (ev["events"] as JsonArray ?? []).OfType<JsonObject>()) {
+                var level = (string?) e["level"] ?? "";
+                if (!(level.Contains("Warning") || level.Contains("Error") || level.Contains("Fatal"))) continue;
+                var msg = (string?) e["message"] ?? "";
+                var key = System.Text.RegularExpressions.Regex.Replace(msg, @"\d+", "#");
+                if (key.Length > 200) key = key[..200];
+                seen[key] = seen.TryGetValue(key, out var x) ? (x.msg, x.n + 1) : (Trunc(msg, 300), 1);
+            }
+        } catch (Exception e) when (e is HttpRequestException or Daemon.HubException) {
+            // best effort
+        }
+
+        return seen.Values.Take(max).Select(x => $"{x.msg}{(x.n > 1 ? $" x{x.n}" : "")}").ToList();
+    }
+
+    public static string? BaseName(string? name) {
+        if (name == null) return null;
+        var n = name.Replace("(Clone)", "").Trim();
+        while (true) {
+            var m = System.Text.RegularExpressions.Regex.Match(n, @"^(.*?)\s*\(\d+\)$");
+            if (!m.Success) break;
+            n = m.Groups[1].Value.Trim();
+        }
+
+        return n;
+    }
+
+    /// <summary>Atomic write (temp + move) so a crash never leaves a half-written state file.</summary>
+    public static void WriteAtomic(string path, string text) {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, text);
+        File.Move(tmp, path, true);
+    }
+}
+
+/// <summary>Reads "A:B,C:D" pair lists (host:client) or the plain list "a,b,c,d" (consecutive pairs).</summary>
+internal static class Pairs {
+    public static List<(string name, string host, string client)> Parse(string text) {
+        var res = new List<(string, string, string)>();
+        var items = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (items.Any(i => i.Contains(':'))) {
+            foreach (var it in items) {
+                var p = it.Split(':');
+                if (p.Length != 2) throw new CliError($"pair '{it}' must be host:client");
+                res.Add((((char) ('A' + res.Count)).ToString(), p[0], p[1]));
+            }
+        } else {
+            for (var i = 0; i + 1 < items.Length; i += 2) res.Add((((char) ('A' + res.Count)).ToString(), items[i], items[i + 1]));
+            if (items.Length % 2 == 1) throw new CliError("--pairs: odd number of instances");
+        }
+
+        if (res.Count == 0) throw new CliError("--pairs: no pairs given (e.g. pc-a:pc-a-2,pc-a-3:pc-a-4)");
+        return res;
+    }
+}

@@ -1,0 +1,230 @@
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+using HarnessCli.Flows;
+
+namespace HarnessCli;
+
+/// <summary>Selftests of the comprehensive-validation tooling against a simulated game (no game, no daemon needed).</summary>
+internal static class ValidationSelfTest {
+    private static int _failures;
+    private static void Check(bool ok, string what) { Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}"); if (!ok) _failures++; }
+
+    /// <summary>Simulated instances: shared per-scene entity tables, scene host = first to enter, kill/damage visible everywhere.</summary>
+    private sealed class FakeGame : IHarnessBackend {
+        public sealed class Ent { public string Name = "", Path = "", Type = ""; public int? Id; public int Hp = 5; public bool Dead; public double X, Y; }
+        public readonly Dictionary<string, string> Scene = new();
+        public readonly Dictionary<string, List<Ent>> Table = new();
+        public readonly Dictionary<string, string> SceneHost = new();
+        public readonly HashSet<string> Disconnected = new();
+        public readonly HashSet<string> Stuck = new();   // status shows a stuck transition forever (unrecoverable)
+        public readonly Dictionary<string, int> Loads = new();
+        public bool Unregistered;
+        public string Description => "fake";
+        public FakeGame(params string[] instances) { foreach (var i in instances) Scene[i] = "Bay_01"; }
+
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray(Scene.Keys.Where(k => !Disconnected.Contains(k)).Select(k => (JsonNode) new JsonObject { ["instance"] = k }).ToArray()));
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject { ["events"] = new JsonArray(), ["lastSeq"] = 0 });
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private List<Ent> Ents(string scene) {
+            if (Table.TryGetValue(scene, out var l)) return l;
+            int n = 0;
+            return Table[scene] = scene.StartsWith("Empty") ? [] : [
+                new Ent { Name = "Mossgrub (1)", Path = $"{scene}/Mossgrub (1)", Type = "Mossgrub", Id = Unregistered ? null : ++n + 100, X = 10 + n, Y = 3 },
+                new Ent { Name = "Weird Thing", Path = $"{scene}/Weird Thing", Type = "", Id = null, Hp = 3, X = 20, Y = 4 }
+            ];
+        }
+
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            if (Disconnected.Contains(instance)) throw new HttpRequestException("no such instance");
+            JsonObject Ok(JsonNode? r = null) => new() { ["ok"] = true, ["result"] = r ?? new JsonObject() };
+            JsonObject Err(string c, string m) => new() { ["ok"] = false, ["error"] = new JsonObject { ["code"] = c, ["message"] = m } };
+            var scene = Scene[instance];
+            switch (command) {
+                case "status":
+                    return Task.FromResult(Ok(new JsonObject {
+                        ["game"] = new JsonObject { ["scene"] = scene, ["gameState"] = "PLAYING", ["isInSceneTransition"] = Stuck.Contains(instance) },
+                        ["hero"] = new JsonObject { ["health"] = 5 }, ["ssmp"] = new JsonObject { ["present"] = true, ["connected"] = true, ["isSceneHost"] = SceneHost.GetValueOrDefault(scene) == instance }
+                    }));
+                case "scene/load": {
+                    var s = (string) args!["scene"]!;
+                    if (s.StartsWith("Bad")) return Task.FromResult(Err("scene_not_found", "no such scene " + s));
+                    if (SceneHost.GetValueOrDefault(Scene[instance]) == instance) SceneHost.Remove(Scene[instance]);
+                    Scene[instance] = s;
+                    Loads[instance] = Loads.GetValueOrDefault(instance) + 1;
+                    if (!SceneHost.ContainsKey(s)) SceneHost[s] = instance;
+                    Ents(s);
+                    return Task.FromResult(Ok());
+                }
+                case "ssmp/status": return Task.FromResult(Ok(new JsonObject { ["connected"] = true, ["isSceneHost"] = SceneHost.GetValueOrDefault(scene) == instance, ["username"] = instance }));
+                case "entities": {
+                    var name = (string?) args?["name"];
+                    var list = new JsonArray();
+                    var destroyed = new JsonArray();
+                    foreach (var e in Ents(scene).Where(e => name == null || e.Name.Contains(name))) {
+                        var o = new JsonObject {
+                            ["name"] = e.Name, ["baseName"] = e.Name.Split(' ')[0], ["path"] = e.Path, ["hp"] = e.Hp, ["initHp"] = 5, ["active"] = !e.Dead, ["isDead"] = e.Dead,
+                            ["position"] = new JsonObject { ["x"] = e.X, ["y"] = e.Y }, ["enemyType"] = "Enemy", ["isBossGuess"] = false, ["components"] = new JsonArray(), ["fsms"] = new JsonArray("Control"), ["anim"] = "idle"
+                        };
+                        if (e.Id != null) { o["ssmpId"] = e.Id; o["ssmpType"] = e.Type; }
+                        list.Add(o);
+                    }
+
+                    return Task.FromResult(Ok(new JsonObject { ["entities"] = list, ["destroyed"] = destroyed }));
+                }
+                case "entities/damage": {
+                    var id = (int?) Hx.Long(args?["ssmpId"]);
+                    var e = Ents(scene).FirstOrDefault(x => x.Id == id);
+                    if (e == null) return Task.FromResult(Err("not_found", "no entity"));
+                    e.Hp = Math.Max(0, e.Hp - (int) Hx.Long(args!["amount"])!.Value);
+                    e.Dead = e.Hp == 0;
+                    return Task.FromResult(Ok(new JsonObject { ["hpAfter"] = e.Hp, ["isDead"] = e.Dead }));
+                }
+                case "scenedata/list-candidates":
+                    return Task.FromResult(Ok(new JsonObject { ["items"] = new JsonArray(
+                        new JsonObject { ["id"] = "Battle Scene", ["scene"] = scene, ["type"] = "bool", ["current"] = false },
+                        new JsonObject { ["id"] = "Collectable Item Pickup", ["scene"] = scene, ["type"] = "bool", ["current"] = false }) }));
+                case "fsm/list": return Task.FromResult(Ok(new JsonObject { ["fsms"] = new JsonArray(new JsonObject { ["fsmName"] = "Control", ["activeState"] = "Idle" }) }));
+                case "perf": return Task.FromResult(Ok(new JsonObject { ["fpsAvg"] = 58.4 }));
+                case "saves/hash": return Task.FromResult(Ok(new JsonObject { ["files"] = new JsonArray(new JsonObject { ["name"] = "user1.dat", ["size"] = 10, ["sha256"] = "aa", ["mtime"] = "t" }) }));
+                case "ssmp/command":
+                    if ((string?) args?["text"] == "/unstick") Stuck.Remove(instance);
+                    return Task.FromResult(Ok());
+                default: return Task.FromResult(Ok());
+            }
+        }
+    }
+
+    public static int Run() {
+        _failures = 0;
+        var tmp = Path.Combine(Path.GetTempPath(), "harness-selftest-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        Environment.SetEnvironmentVariable("HARNESS_REPORT_DIR", Path.Combine(tmp, "reports"));
+        try {
+            RunAsync(tmp).GetAwaiter().GetResult();
+        } catch (Exception e) {
+            Check(false, "validation selftest threw " + e);
+        } finally {
+            try { Directory.Delete(tmp, true); } catch (IOException) { }
+        }
+
+        return _failures;
+    }
+
+    private static Dictionary<string, string> V(params (string, string)[] kv) => kv.ToDictionary(x => x.Item1, x => x.Item2);
+
+    private static async Task RunAsync(string tmp) {
+        var sink = new StringWriter();
+        // 1. Classifier + scene list
+        var classes = SaveClasses.Load(null, null);
+        if (classes.Loaded) {
+            Check(classes.ClassifyItem("Bone_04", "Collectable Item Pickup", "bool").cls == "personal", "classifier: pickup item is personal");
+            Check(classes.ClassifyItem("Tut_03", "Battle Scene", "bool").cls == "world", "classifier: Battle Scene is world");
+        } else Console.WriteLine("skip SSMP design tables not present (classifier checks)");
+        var sceneFile = Path.Combine(tmp, "scenes.txt");
+        File.WriteAllText(sceneFile, "Bay_01\nBone_04 right1\n!Memory_X # excl\n?Maybe_01\nBad_01\nEmpty_01\nCog_07\n");
+        var fake = new FakeGame("pc-a", "pc-a-2", "pc-a-3", "pc-a-4");
+        var list = await SceneList.Load(fake, V(("sceneFile", sceneFile)), "pc-a", sink);
+        Check(list.Count == 5 && list[1].gate == "right1" && list.All(s => s.scene != "Memory_X" && s.scene != "Maybe_01"), $"scene list: excluded/unverified dropped, gate parsed ({list.Count} scenes)");
+
+        // 2. Census with 2 concurrent instances; one scene fails to load
+        var census = Path.Combine(tmp, "census");
+        var cv = V(("instances", "pc-a,pc-a-2"), ("sceneFile", sceneFile), ("out", census), ("settleMs", "10"), ("safeScene", "none"), ("god", "false"));
+        var code = await Program.RunNewBuiltin("census", cv, null, fake, sink);
+        var doc = JsonNode.Parse(File.ReadAllText(Path.Combine(census, "census.json")))!;
+        Check(doc["totals"]!["scenes"]!.GetValue<int>() == 5 && doc["totals"]!["failed"]!.GetValue<int>() == 1 && code == 1, "census: 5 scenes, 1 failed (Bad_01), exit 1");
+        Check(fake.Loads.GetValueOrDefault("pc-a") > 0 && fake.Loads.GetValueOrDefault("pc-a-2") > 0, $"census: both instances worked (pc-a {fake.Loads["pc-a"]}, pc-a-2 {fake.Loads["pc-a-2"]})");
+        var types = (doc["types"] as JsonArray)!.OfType<JsonObject>().ToList();
+        var mg = types.FirstOrDefault(t => (string?) t["type"] == "Mossgrub");
+        Check(mg != null && mg["registered"]!.GetValue<string>() == "yes" && mg["count"]!.GetValue<int>() == 3, "census: type Mossgrub x3 registered yes");
+        Check(types.Any(t => (string?) t["type"] == "?Weird") && (doc["unregisteredTypes"] as JsonArray)!.Count == 1, "census: unregistered type ranked (?Weird)");
+        Check(File.ReadAllText(Path.Combine(census, "census.md")).Contains("Unregistered types"), "census.md written");
+        var before = fake.Loads["pc-a"] + fake.Loads["pc-a-2"];
+        await Program.RunNewBuiltin("census", cv, null, fake, sink);
+        Check(fake.Loads["pc-a"] + fake.Loads["pc-a-2"] == before, "census resume: finished scenes are not visited again");
+
+        // 3. entity-type-check
+        var ev = V(("hostInstance", "pc-a"), ("clientInstance", "pc-a-2"), ("type", "Mossgrub"), ("census", Path.Combine(census, "census.json")), ("observeMs", "1500"), ("sampleMs", "500"), ("settleMs", "10"), ("god", "false"));
+        FlowContext.Current = new FlowResult();
+        var ec = await Program.RunNewBuiltin("entity-type-check", ev, null, fake, sink);
+        Check(ec == 0, "entity-type-check passes on the simulated synced entity: " + FlowContext.Result.Evidence);
+        FlowContext.Current = new FlowResult();
+        var ev2 = V(("hostInstance", "pc-a"), ("clientInstance", "pc-a-2"), ("type", "?Weird"), ("census", Path.Combine(census, "census.json")), ("observeMs", "1000"), ("sampleMs", "500"), ("settleMs", "10"), ("god", "false"));
+        var ec2 = await Program.RunNewBuiltin("entity-type-check", ev2, null, fake, sink);
+        Check(ec2 == 1 && FlowContext.Result.Issues.Any(i => i.Contains("not registered")), "entity-type-check fails for an unregistered type");
+
+        // 4. gen-plan entity-matrix with two pairs, then a session on 4 instances
+        var plan = Path.Combine(tmp, "plan.json");
+        var rc = PlanGen.Command(new Args(["entity-matrix", "--census", Path.Combine(census, "census.json"), "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--out", plan, "--no-bringup", "--observe-ms", "3000"]));
+        var planDoc = JsonNode.Parse(File.ReadAllText(plan))!;
+        Check(rc == 0 && (planDoc["steps"] as JsonArray)!.Count(s => s!["pool"] != null) == 2 && (planDoc["pools"]!["pairs"] as JsonArray)!.Count == 2, "gen-plan entity-matrix: one pooled step per type, 2 pairs");
+        // patch the plan so the fake runs quickly
+        var text = File.ReadAllText(plan).Replace("\"settleMs\"", "\"settleMs\"");
+        var fake2 = new FakeGame("pc-a", "pc-a-2", "pc-a-3", "pc-a-4");
+        var sargs = new Args([plan, "--state", Path.Combine(tmp, "state.json")]);
+        var sout = new StringWriter();
+        var sc = await new Session().Run(fake2, sargs, sout);
+        var report = JsonNode.Parse(File.ReadAllText(Path.Combine(tmp, "plan-report-dummy.json".Replace("plan-report-dummy", "entity-matrix.report"))))!;
+        var units = (report["steps"] as JsonArray)!.Select(s => (string?) s!["unit"]).Distinct().Where(u => u != null).ToList();
+        Check((report["steps"] as JsonArray)!.Count(x => ((string) x!["id"]!).StartsWith("ent-")) == 2 && sc == 1, $"session ran 2 entity steps (unregistered ?Weird fails by design), exit {sc}; {report["summary"]}");
+        Check(units.Count == 2, $"pool: both pairs took work ({string.Join(",", units)}), fps recorded: {report["fpsPerUnit"]!.ToJsonString().Length > 4}");
+        Console.WriteLine("   console: " + string.Join(" / ", sout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Take(4)));
+        var resumed = new StringWriter();
+        await new Session().Run(fake2, new Args([plan, "--state", Path.Combine(tmp, "state.json"), "--resume"]), resumed);
+        Check(System.Text.RegularExpressions.Regex.IsMatch(resumed.ToString(), @"[34] step\(s\) already finished"), "session --resume skips finished steps");
+
+        // 5. dead pair: pair B's host is stuck forever -> to-main-menu cannot run in the fake? it can; so disconnect it instead
+        var fake3 = new FakeGame("pc-a", "pc-a-2", "pc-a-3", "pc-a-4");
+        fake3.Disconnected.Add("pc-a-4");
+        var s3 = Path.Combine(tmp, "state3.json");
+        var out3 = new StringWriter();
+        await new Session().Run(fake3, new Args([plan, "--state", s3]), out3);
+        var st3 = JsonNode.Parse(File.ReadAllText(s3))!;
+        var passes = ((JsonObject) st3["steps"]!).Count(kv => (string?) kv.Value!["status"] == "pass");
+        Check(passes >= 3 && (st3["dead"] as JsonArray)!.Any(d => (string?) d == "pc-a-4"), $"dead pair: pc-a-4 marked dead, its work done by pair A ({passes} pass)");
+
+        // 6. call step with expectations + checkpoint + timeout
+        var plan2 = Path.Combine(tmp, "plan2.json");
+        File.WriteAllText(plan2, """
+        { "name": "mini", "defaults": {"timeoutMs": 3000, "recover": false},
+          "vars": {"who": "pc-a"},
+          "steps": [
+            {"id":"baseline","checkpoint":"save-integrity","mode":"baseline","instance":"pc-a"},
+            {"id":"st","call":{"instance":"${who}","command":"status"},"expect":[{"path":"result.game.scene","value":"Bay_01"}]},
+            {"id":"bad","call":{"instance":"${who}","command":"status"},"expect":[{"path":"result.game.scene","value":"Nope"}]},
+            {"id":"verify","checkpoint":"save-integrity","mode":"verify","instance":"pc-a"}
+          ] }
+        """);
+        var out4 = new StringWriter();
+        var fake4 = new FakeGame("pc-a");
+        var c4 = await new Session().Run(fake4, new Args([plan2, "--state", Path.Combine(tmp, "s4.json")]), out4);
+        var r4 = JsonNode.Parse(File.ReadAllText(Path.Combine(tmp, "mini.report.json")))!;
+        Check(c4 == 1 && r4["summary"]!.GetValue<string>().Contains("1 fail") && r4["summary"]!.GetValue<string>().Contains("3 pass"), "session: call assertions + save-integrity checkpoints (" + r4["summary"] + ")");
+        var lines = out4.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Count(l => l.StartsWith('['));
+        Check(lines == 4, $"console: one line per step ({lines})");
+
+        // 7. world / boss plan generators (no game)
+        var wp = Path.Combine(tmp, "world.json");
+        if (classes.Loaded) {
+            PlanGen.Command(new Args(["world-matrix", "--out", wp, "--kinds", "world,personal", "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--batch", "25"]));
+            var wd = JsonNode.Parse(File.ReadAllText(wp))!;
+            var wsteps = (wd["steps"] as JsonArray)!.OfType<JsonObject>().Where(s => (string?) s["flow"] == "world-flag-batch").ToList();
+            Check(wsteps.Count > 5 && wsteps.All(s => s["pool"] == null) && wsteps.All(s => ((string) s["vars"]!["clients"]!).Split(',').Length == 3), $"world-matrix: {wsteps.Count} serialized batches, clients = all other instances");
+        }
+
+        var bp = Path.Combine(tmp, "boss.json");
+        var bossesFile = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"));
+        if (File.Exists(bossesFile)) {
+            PlanGen.Command(new Args(["boss-matrix", "--out", bp, "--pairs", "pc-a:pc-a-2", "--no-bringup"]));
+            var bd = JsonNode.Parse(File.ReadAllText(bp))!;
+            var bs = (bd["steps"] as JsonArray)!.OfType<JsonObject>().ToList();
+            Check(bs.Count(s => s["group"] != null) > 0 && bs.Count(s => s["group"] != null) % 3 == 0 && (bd["unplanned"] as JsonArray)!.Count > 0, $"boss-matrix: {bs.Count(s => s["group"] != null) / 3} bosses x3 steps in groups, unknown ones listed as unplanned");
+        } else Console.WriteLine("skip bosses.json not next to the binary");
+        // validate the shipped flows
+        foreach (var f in new[] { "census", "entity-type-check", "world-flag-batch" }) {
+            Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "flows", f + ".json")), $"flow {f}.json shipped");
+        }
+    }
+}

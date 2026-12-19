@@ -1,0 +1,17 @@
+// Built-in flow (HarnessCli/Flows/WorldFlagBatch.cs): a batch of flags in one step.
+// mode=world: bool PlayerData flags of class "world": the host sends `/worlddata set pd <flag> <opposite of the first client's value> <player>`
+//   for every player; after {propagateMs} every client must show the new value; then the first client leaves (to-main-menu) and
+//   rejoins ({rejoin}, {rejoinSlot}; the late joiner must show it too); then the flags are put back (restore).
+// mode=personal: personal bool flags changed on the host with playerdata/set must NOT change on any client (live, and after
+//   the rejoin if rejoin=true); undone with playerdata/undo.
+// mode=items: persistent scene items, keys "Scene|id", via `/worlddata set <scene> "<id>" <value>`, read with scenedata/get.
+// Server-wide: it affects every instance on the server, so batches run one at a time (the session plan does not pool them).
+//   harness flow world-flag-batch --var mode=world --var keys=defeatedMossMother,openedCitadelSpaLeft --var clients=pc-a-2
+{
+  "name": "world-flag-batch",
+  "builtin": "world-flag-batch",
+  "multiInstance": true,
+  "description": "Batch of world/personal flags or scene items: set on the host/server, assert on clients and a late joiner (personal must not sync).",
+  "vars": { "mode": "world", "hostInstance": "pc-a", "clients": "", "clientInstance": "pc-a-2", "keys": "", "rejoin": "", "rejoinSlot": "2", "address": "127.0.0.1",
+            "port": "26960", "propagateMs": "3500", "restore": "true" }
+}

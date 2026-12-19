@@ -121,6 +121,13 @@ internal sealed class EntityCommands {
         d["fsms"] = new JArray(go.GetComponents<PlayMakerFSM>().Where(f => f != null).Select(f => f.FsmName).Distinct());
         d["parent"] = go.transform.parent != null ? go.transform.parent.name : null;
         d["baseName"] = BaseName(go.name);
+        // Animation sample (tk2d clip or Animator state hash) to compare across instances.
+        try {
+            var tk = go.GetComponentInChildren<tk2dSpriteAnimator>();
+            if (tk != null && tk.CurrentClip != null) d["anim"] = tk.CurrentClip.name;
+        } catch {
+            // best effort
+        }
     }
 
     /// <summary>Object name without Unity's clone/duplicate suffixes: "Mosscreep (3)(Clone)" -> "Mosscreep".</summary>

@@ -58,6 +58,7 @@ test.
 | `SSMPTestHarness/` | BepInEx 5 plugin (netstandard2.1). Soft dependency on SSMP (reflection only). |
 | `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
 | `SSMPTestHarness/Shared/` | Unity-free logic (UI row labels, geometry, ASCII grid) compiled into both; `harness selftest` tests it. |
+| `scenes/`, `data/` | `scenes/all-scenes.txt` (census scene list), `data/bosses.json` (boss matrix table); shipped next to the binary. `tools/` generates them (`gen_scenes.py`, `gen_bosses.py`, `DllScan`). |
 | `flows/` | Reusable, state-verified flows (`harness flow NAME`, list: `harness flows`). Shipped next to the binary. |
 | `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
 | `docs/nginx-ssmp-harness.conf` | Example nginx site (exposes only `/agent/`). |
@@ -240,6 +241,9 @@ list of valid names instead of being ignored.
 | `boss-candidates` | `bossPattern=defeat\|boss\|killed` | Read-only: prints PlayerData bool (and int) fields matching the pattern as `name = value` lines (`false` = not defeated), to pick a live boss. Arenas may also depend on `scenedata/get`. |
 | `three-player-up` | `thirdInstance=pc-a-3`, `thirdSlot=3`, usernames `Saltymate8`/`Fiance`/`Third`, rest as `two-player-up` | Host + join + join, then `check-pair` with the third player (everyone lists everyone, earlier players still connected). The third game instance is SSMP slot 2, i.e. `pc-a-3`. `check-pair` takes optional `thirdInstance`/`thirdUsername`.  Also takes `joinNewGame` and `adoptStory` (passed to `join`). |
 | `entity-coverage-sweep` | `hostInstance`, `clientInstance`, `thirdInstance=""`, `scenes=""` (`A,B:gate`), `sceneFile=coverage-default.txt`, `startAt`, `maxScenes=0`, `settleMs=3000`, `god=true`, `safeScene=Bay_01`, `safeGate=left1`, `allowMemory=false`, `autoRecover=false`, `maxRecoveries=2`, `registry` | **Built-in** (code, not steps). For each scene: host `scene/load`, clients `scene/load` the same scene+gate (no `/tp`), wait until all are there and exactly one is scene host, settle, `/netstats`, two `entities {details}` samples 1 s apart per instance, `perf`. Records synced/unsynced counts, UNSYNCED HealthManagers (no ssmpId: name, path, hp, components, FSMs, whether SSMP's entity-registry.json knows the name), ssmpId set differences vs the host, hp differences, position differences > 1.5 units in both samples, deduplicated new warning/error log lines, "Ignoring entity registry entry" warnings, `scene_host_transfer` / `test_events_suppressed` / `entity_id_collision` / `black_thread_hp_kept` / `entity_repeated_death` / `entity_health_remote` (dropped only) / `save_slot0_blocked` / `teleport_refused` events (counts of id collisions, hp kept and dropped health updates as table columns), fps and SSMP net stats (rtt, entities, entity packets/s). A failing scene is recorded and skipped. After every scene the session is checked: an instance gone, at `MAIN_MENU` or with SSMP not connected (e.g. a server timeout) stops the sweep at once ("SESSION LOST at <scene>", the row is `session-lost`) and prints the resume command (`--var startAt=<scene>`); `autoRecover=true` runs `two-player-up` / `three-player-up` instead and retries that scene (up to `maxRecoveries`). Prints one row per scene; `<report dir>/coverage-<ts>.md` (table + TODO list of unsynced types for the SSMP side + per-scene details) and `.json`, rewritten after every scene. `Memory_*` scenes are skipped unless `allowMemory=true` (leaving one left a client stuck in `EXITING_LEVEL`); at the end every instance loads `safeScene`. Default list `scenes/coverage-default.txt` (27 rooms, one per area incl. Act 3; a missing gate falls back to the room's first gate in the game itself). The header (console and report) lists the state of every OTHER connected instance (game state, scene, transition, unresponsive); a change is printed after the row where it happens, so a stuck instance that slows the fps columns is visible. |
+| `census` | `instances`, `sceneFile=all-scenes.txt`, `scenes`, `includeUnverified`, `includeExcluded`, `startAt`, `maxScenes`, `retryFailed`, `out`, `settleMs`, `loadTimeoutMs` | **Built-in**, concurrent room census, see *Comprehensive validation*. |
+| `entity-type-check` | `type`, `hostInstance`, `clientInstance`, `census`, `scene`, `observeMs`, ... | **Built-in**, one entity type between two instances, see *Comprehensive validation*. |
+| `world-flag-batch` | `mode=world\|personal\|items`, `hostInstance`, `clients`, `keys`, `rejoin`, `rejoinSlot` | **Built-in**, batch of world/personal flags or scene items, see *Comprehensive validation*. |
 | `save-integrity` | `mode=verify` (`baseline`), `name=default` | **Built-in.** `baseline`: `saves/hash` of the PC's default and multiplayer save folders stored in `<report dir>/save-baselines/<machine>-<name>.json`. `verify`: any changed/added/removed file in the DEFAULT (single-player) folder fails (exit 1); multiplayer-folder changes are listed as info. **Bracket every session: `harness flow save-integrity --var mode=baseline` first, `harness flow save-integrity` last.** |
 | `world-sync-check` | `actorRole=nonhost` (`host`, `both`), `worldData=true`, `serverSetCommand=""`, `scene`, `gate`, `key`, `kind=scenedata` (`playerdata`), `keyScene=${scene}`, `notDone=false`, `done=true`, `action=hit` (`interact`, `pickup`), `x`, `y`, `count=3`, `side=auto`, `aim=auto`, `timeoutMs=10000`, `key2`/`action2`/`x2`/`y2` (default: key/action/x/y), `observeOnly=false`, `observeMs=30000` | Snapshot + undo mark on both; on the server first (its stored world data overrides local values on scene entry): with `worldData=true` SSMP's admin `/worlddata set <keyScene> "<key>" <notDone>` (playerdata: `/worlddata set pd <key> <notDone> <player>` for both players) via `ssmp/command` on the host, or `serverSetCommand` instead; `world_data` is printed (optional: an SSMP without `/worlddata` falls back to the local set), then both set `key` to `notDone` locally, reload the scene (host first); reads `isSceneHost` and picks the actor: the instance that is NOT scene host (`nonhost`), the scene host (`host`), or both in turn (`both`, the second with key2/x2/y2/action2); logs who was scene host at action time; the actor is put onto the floor near (x, y) (`hero/set snapToFloor`; a new-game character cannot climb there) and does `hero/act` at (x, y) (`aim=auto`: up for a target overhead, e.g. a lever); then separately (`scenedata/get id`: the live item value): `key` reads `done` on the actor (else "action failed locally"), then on the observer (else "sync failed": changed on the actor only); SSMP must log `save_update_relayed` outcome `broadcast` (server, in the host's game) and `save_update_received` (observer, same key and scene), both searched from a mark taken before the actor moves (not from the action step); the actor's `save_update_sent` is only a warning (skipped step; SSMP may log a non-host's progress as `save_update_skipped`, which is then printed). Then `playerdata/undo` on both (runs even after a failure: `keepGoing`). Find keys with `scenedata/list-candidates`. `observeOnly=true`: snapshot both, wait `observeMs` while you act by hand, print both instances' changes. |
 | `disconnect-handover` | `scene=Bone_04`, `gate`, usernames, `clientSlot=2` | `same-scene`; the host re-enters the scene so the CLIENT becomes scene host; the client disconnects → server `scene_host_transfer` side=server reason=disconnect newHostName=host, `player_disconnect` wasSceneHost=true, host-side `scene_host_transfer` becameHost=true with no entity still `activeClient`, host `isSceneHost`; then the client rejoins (`join`) and `sync-check` (damage 5) passes.  Rejoin goes through `join` (`/joinslot`; also `joinNewGame`, `adoptStory`). |
@@ -250,6 +254,112 @@ list of valid names instead of being ignored.
 Use flows from scenarios with `{"include": "flow:host", "with": {"on": "host", "slot": "${hostSlot}"}}` (see
 *Scenario format*); `scenarios/common/bringup.json` is built that way. Flows look for `HARNESS_FLOWS`, then
 `./flows`, then `flows/` next to the binary.
+
+## Comprehensive validation (every enemy, boss and world flag)
+
+Goal: prove over several unattended sessions that every enemy type, boss and world flag syncs. A cheap driver agent only
+runs commands and reads one-line-per-step output; the work is done by `census`, `entity-type-check`, `world-flag-batch`
+and the session runner. Nothing here needs screenshots. Never run it against a live test session you do not own: it
+loads scenes, kills enemies and sets world data (all in the multiplayer save folder; bracket with save-integrity).
+
+### Session runner: `harness session PLAN.json`
+
+```sh
+harness session plan.json                 # run; state in <report dir>/sessions/<plan>.state.json
+harness session plan.json --resume        # after a crash/restart: finished steps are skipped, running ones re-run
+harness session plan.json --resume --retry-failed   # also re-run failed/timed-out/skipped-dead steps
+harness session plan.json --pairs pc-a:pc-a-2,pc-a-3:pc-a-4   # replace the plan's pool of pairs
+harness session plan.json --only ent-003-Mossgrub,ent-004-Aknid --var k=v --state FILE --out DIR --dry-run
+```
+
+Console: one line per step, `[done/total] PASS|FAIL|TIME|ERR|SKIP [unit] name  seconds  evidence`, a `!` line with the first
+issue on failures. Final report `<state dir>/<plan>.report.md` + `.json` (steps, status, evidence, issues, per-unit fps, dead
+instances). Exit 0 all passed, 1 failures, 3 default save folder changed (aborts).
+
+Plan (JSON with comments): `name`, `vars` (`${name}` interpolation in every step string, overridable with `--var`),
+`defaults` `{timeoutMs, recover, checkpointEvery, abortOnSaveChange}`, `pools`, `rebring`, `steps`. A step has an `id`
+and exactly one of:
+
+| Step | Fields |
+| --- | --- |
+| flow | `"flow": NAME` (JSON or builtin flow), `vars {}`, `instance` (role `game`) or `instances {role: name}`; per flow rules, undeclared vars are an error |
+| call | `"call": {instance, command, args, timeoutMs, save}`, `expect [assertions]` (same assertions as scenarios), `allowError` |
+| checkpoint | `"checkpoint": "save-integrity"`, `mode` baseline\|verify, `instance`; a failed verify aborts the session (exit 3). With `checkpointEvery` N a verify runs every N executed steps and, unless the plan ends with one, at the end |
+| sleep | `"sleep": ms` |
+
+Per step: `timeoutMs` (cancels cooperative flows, abandons others 30 s later), `retries` (default 1, after a successful recovery),
+`recover` (default true), `needs [instances]`.
+
+**Auto-recovery**, after a failed/timed-out step, per involved instance: healthy (gameplay, no transition, SSMP connected)?
+nothing to do. Else `/unstick` (6 s), else `to-main-menu` and the plan's `rebring[instance]` steps (e.g. host/join again),
+else the instance is **marked dead** (kept in the state file, printed) and the session continues with the others; steps that
+need a dead instance are `skipped-dead`. After a successful recovery the step is retried once.
+
+**Pools = concurrency.** Steps with `"pool": "pairs"` form a segment; the units of `pools.pairs` (`{name, vars:{hostInstance,
+clientInstance}, instances}`) take steps from one shared queue and run them **concurrently**; the unit's vars are available as
+`${hostInstance}`, `${clientInstance}`, `${unit}`. Consecutive steps with the same `group` stay together on one unit in order (a
+step marked `always` runs even if an earlier one in the group failed, e.g. restore). A unit that dies hands its remaining work
+(and the step it was on) to the other units; with no live unit left they become `skipped-dead`. Per-pair fps (from
+`entity-type-check`) is in the report: compare pair A/B and a 2-instance run to see whether 4 instances overload the PC.
+
+### Phases (what the driver agent runs)
+
+1. **Bring-up + plan generation.** All instances connected to the **one** SSMP server (first instance hosts, others join with
+   slots 1-4; slots 2-4 are copies in the multiplayer save folder):
+   `harness gen-plan bringup --pairs pc-a:pc-a-2,pc-a-3:pc-a-4 --out bringup.json && harness session bringup.json`
+   (options: `--slots 1,2,3,4 --usernames Host,Client,Third,Fourth --address 127.0.0.1`). All plans below start with the same
+   save-integrity baseline + bring-up unless `--no-bringup`.
+2. **Census** (`flows/census.json`, builtin): `harness flow census --var instances=pc-a,pc-a-2,pc-a-3,pc-a-4`. Scene list
+   `sceneFile=all-scenes.txt` (default, 500 confirmed rooms from SSMP's save data; `!` excluded = menus/cutscenes/memories, `?` = unverified:
+   `includeUnverified=true` to try them), `sceneFile=live` (the running game's `scenes/list`: build settings + map scenes), `scenes=A,B:gate`,
+   or a file path. The instances take scenes from a shared queue, **each in its own scene at the same time**. Per scene: `scene/load`
+   (gate default `left1`, the game falls back to the first gate), wait settled, every HealthManager (name/type/hp/active/dead/position/
+   components/FSMs, SSMP id + type = registered, `registryType` from entity-registry.json), persistent items (`scenedata/list-candidates`,
+   classified world/personal with save-field-classes.json rules + save-item-classes.csv), new warning/error log lines. Output
+   `<report dir>/census/census.json` (state, resumable: re-run the same command; failed scenes are retried with `retryFailed=true`) and
+   `census.md`: totals, per-type table (scenes, count, registered yes/no/partial), unregistered types ranked, scenes that failed to load.
+   An instance that dies stops; its scene goes back to the queue. Needs SSMP connected, otherwise everything counts as unregistered
+   (recorded as `ssmpConnected=false`, the md says "unknown").
+3. **Entity matrix.** `harness gen-plan entity-matrix --census census.json --pairs pc-a:pc-a-2,pc-a-3:pc-a-4 --out ent.json`
+   (`--types A,B`, `--only-registered`, `--skip-boss`, `--observe-ms 10000`) then `harness session ent.json`. One step per type running
+   `entity-type-check` (below), pooled over the pairs, each pair in a different room (an in-process room lock prevents two pairs in the
+   same room). Failures list the check: `registered`, `hp`, `drift`, `anim`, `fsm`, `damage`, `kill`, `no-repeat-death`.
+4. **Boss matrix.** `data/bosses.json` (table, generated by `tools/gen_bosses.py` from PlayerData defeated*/encountered* + scene names; fields
+   `id name scene gate enterX enterY defeatedFlags encounteredFlags battleSceneIds worldVariant prerequisites notes confidence bossEntityName`,
+   `null` = unknown, `confidence` curated-guess/name-match/unknown; 8 of 67 have a scene so far, **fill in the rest by hand**: `boss-start`,
+   `scene/map --full`, `boss-candidates`). `harness gen-plan boss-matrix [--bosses FILE] [--killers nonhost,scenehost] [--bosses-only id,id]
+   --pairs ... --out boss.json`: per boss and killer a group of `boss-start` (serverReset, otherInstance = the pair's client) -> `boss-defeat-shared` -> `boss-restore`
+   (always runs). Bosses without scene or defeated flag are listed under `unplanned` in the plan (and counted on stdout).
+5. **World flags.** `harness gen-plan world-matrix --census census.json --pairs ... --out world.json` (`--kinds world,personal,items`, `--batch 25`,
+   `--rejoin-every 1`, `--max-personal 150`, `--max-items 400`, `--include-session`, `--rejoin-slot 2`): batches of `world-flag-batch`.
+   `world` = bool PlayerData flags of class world (save-field-classes.json; merge=session ones skipped): `/worlddata set pd flag <opposite of the
+   client's value> <player>` on the host for every player -> every client shows it -> the first client leaves and **rejoins** (late joiner) and
+   shows it -> restored. `personal` = personal flags changed locally on the host must NOT change on any client (live, and after a rejoin) -> undone.
+   `items` = world scene items from the census (`/worlddata set Scene "id" v`, `scenedata/get`). **Server-wide sets reach every pair**: these
+   batches are never pooled (strictly sequential) and every assertion is scoped to the batch's keys and clients.
+6. **Close.** The session ends with a save-integrity verify automatically; read `<plan>.report.md`.
+
+Resuming after a crash/restart of the PC or the daemon: bring the instances back (`harness session bringup.json --resume`, or plain
+`harness session PLAN --resume`: the `rebring` steps rejoin an instance that is at the main menu), then `harness session PLAN --resume`.
+
+### `entity-type-check`, `census`, `world-flag-batch` flows
+
+`harness flow entity-type-check --var type=Mossgrub [--var hostInstance --var clientInstance --var census=FILE | --var scene=Bone_04]`:
+host + client in a census scene with that type (few other entities, registered first), god mode, unique scene host, then for `observeMs`
+(10 s) every `sampleMs`: registered on both (same ssmpId), hp equal, position drift (> 1.5 units twice in a row), `anim` (tk2d clip, new in
+`entities details`) and Control FSM state agree (fails only if they almost never match), client hit by 1 reflected on the host, client kill -> dead
+on both, 3 s later no `entity_repeated_death` and no revival; restores SceneData the kill changed. Bosses get read-only checks only
+(`allowBoss=true` to hit). Writes `<report dir>/entity-checks/<type>-<ts>.json`. New plugin command `scenes/list`
+(needs the plugin built from this repo; `sceneFile=all-scenes.txt` works without it).
+
+### Regenerating the data files
+
+```sh
+dotnet run --project tools/DllScan -- /srv/workspace/repos/SSMP/game-ref/Managed/Assembly-CSharp.dll strings '^[A-Z][A-Za-z]*(_[A-Za-z]+)?_[0-9]+[a-z]?(_[A-Za-z0-9]+)*$' > dll-strings.txt
+python3 tools/gen_scenes.py ../SSMP/docs/design/save-item-classes.csv dll-strings.txt scenes/all-scenes.txt
+python3 tools/gen_bosses.py ../SSMP/docs/design/save-field-classes.json ../SSMP/docs/design/save-item-classes.csv scenes/all-scenes.txt data/bosses.json   # overwrites hand edits!
+```
+The game DLL is only read, never committed. `harness selftest` runs all of the above against a simulated game.
 
 ### Driving without screenshots
 
@@ -413,6 +523,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `scenedata/list-candidates` | `scene?`, `match?` | Every `PersistentBoolItem`/`PersistentIntItem` in the loaded scene(s): `id`, `scene`, `type`, current and stored value, owner `path`, `position`, `active`, owner (and parent) component types such as `Breakable`, `Lever`, `CollectableItemPickup`, FSM names; `lines` for printing. For picking `world-sync-check` keys and positions. `activation`=`hit`\|`song`\|null (+ `songReason`): pick `hit` ones for `world-sync-check` hit actions. |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
 | `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
+| `scenes/list` | `includeExcluded=true` | Scene names the game knows (build settings + the map's GameMapScene objects), `excluded` for menus/cutscenes/memories/boss rush. |
 | `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`, `multiplayerMenuOpen`, `saveFolder` (`multiplayer`/`default`, SSMP's separate save folder), `saveDir`, `separateSaves`, `importPrompted`. |
 | `ssmp/players` | | Remote players: `id`, `username`, `isInLocalScene`, `team`, `skinId`, `crest`, `position` (when in the local scene). |
 | `ssmp/command` | `text` | Submits a chat line exactly like SSMP's chat box (client commands such as `/difficulty` and `/enemyhp` run locally, everything else goes to the server, where server commands such as `/tp` and `/set` run). |

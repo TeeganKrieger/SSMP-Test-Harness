@@ -24,6 +24,7 @@ public static class SelfTest {
         EventTail();
         Ruler();
         SaveCompare();
+        _failures += ValidationSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }

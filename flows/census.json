@@ -1,0 +1,22 @@
+// Built-in flow (HarnessCli/Flows/Census.cs): room census. Visits every scene of the list (split over the given instances,
+// which work CONCURRENTLY: each takes the next scene from a shared queue; the instances may all be connected to the same
+// SSMP server, each in a different scene) with scene/load, waits until settled, then records per scene: every HealthManager
+// entity (type = SSMP type, else entity-registry.json type of its base name, else "?BaseName"; name, path, hp, active,
+// dead, position, components, FSMs, SSMP id/registered y/n) and the persistent scene items (scenedata/list-candidates)
+// classified world/personal with SSMP's save-field-classes.json rules, plus new warning/error log lines.
+// Output: <out>/census.json (the state: finished scenes are skipped on the next run = resumable) and census.md (totals,
+// per-entity-type list with scenes/count/registered, unregistered types ranked, scenes that failed to load).
+// An instance that dies (main menu, disconnect, stuck after /unstick) stops working; its scene goes back to the queue.
+//   harness flow census [--var instances=pc-a,pc-a-2] [--var sceneFile=all-scenes.txt|live|PATH] [--var scenes=A,B:gate]
+//     [--var includeUnverified=true] [--var includeExcluded=true] [--var maxScenes=20] [--var startAt=Bone_04] [--var retryFailed=true]
+// sceneFile=live asks the running game (scenes/list). all-scenes.txt: "!" = excluded (menu/cutscene/memory/boss rush), "?" = unverified.
+// Without an SSMP connection every entity is "unregistered" (ssmpConnected=false is recorded): connect the instances first.
+{
+  "name": "census",
+  "builtin": "census",
+  "multiInstance": true,
+  "description": "Room census over many scenes with N concurrent instances: entities (SSMP registered?), persistent items -> census.json/md. Resumable.",
+  "vars": { "instances": "", "sceneFile": "all-scenes.txt", "scenes": "", "startAt": "", "maxScenes": "0", "includeUnverified": "false", "includeExcluded": "false",
+            "settleMs": "2500", "loadTimeoutMs": "60000", "out": "", "resume": "true", "retryFailed": "false", "god": "true", "items": "true",
+            "safeScene": "Bay_01", "classes": "", "registry": "" }
+}
