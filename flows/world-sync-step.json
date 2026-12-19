@@ -1,7 +1,10 @@
 // Sub-flow of world-sync-check (one direction). {host} is the instance that hosts the SSMP server, {other} the
-// client. Puts {key} into its "not done" state ({serverSetCommand} first if given, e.g. SSMP's admin /worlddata set,
-// since the server's stored world data overrides local values on scene entry; then a local scenedata/set or
-// playerdata/set on both, recorded in the undo log), reloads {scene} on {host} then {other}, reads who is SCENE host
+// client. Puts {key} into its "not done" state: on the server first (the server's stored world data overrides local
+// values on scene entry) with SSMP's admin /worlddata set (worldData=true; scenedata: `/worlddata set <keyScene>
+// "<key>" <notDone>`, playerdata: `/worlddata set pd <key> <notDone> <player>` for both players; SSMP logs world_data
+// ok=true; optional, so an SSMP without /worlddata just falls back) or {serverSetCommand} if given; then a local
+// scenedata/set or playerdata/set on both (recorded in the undo log; the hosting player's game ignores per-player
+// values from its own server, so this local set is what counts there), reloads {scene} on {host} then {other}, reads who is SCENE host
 // and picks the actor by {actorRole}: nonhost = the instance that is not scene host, host = the scene host. The actor
 // does {action} at ({x},{y}) (hero/act). Then, separately: the value changed on the ACTOR (else "action failed
 // locally"), the value changed on the OBSERVER (else "sync failed": changed on the actor only), and SSMP logged
@@ -14,13 +17,27 @@
   "params": { "host": "${hostInstance}", "other": "${clientInstance}", "actorRole": "${actorRole}", "scene": "${scene}", "gate": "${gate}",
               "kind": "${kind}", "key": "${key}", "keyScene": "${keyScene}", "notDone": "${notDone}", "done": "${done}",
               "action": "${action}", "x": "${x}", "y": "${y}", "count": "${count}", "side": "${side}", "aim": "${aim}", "timeoutMs": "${timeoutMs}",
-              "serverSetCommand": "${serverSetCommand}" },
+              "serverSetCommand": "${serverSetCommand}", "worldData": "${worldData}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "actorRole": "nonhost", "scene": "", "gate": "left1", "kind": "scenedata", "key": "",
             "keyScene": "", "notDone": "false", "done": "true", "action": "hit", "x": "0", "y": "0", "count": "3", "side": "auto",
-            "aim": "side", "timeoutMs": "10000", "serverSetCommand": "" },
+            "aim": "side", "timeoutMs": "10000", "serverSetCommand": "", "worldData": "true" },
   "steps": [
+    { "id": "${param._}wd", "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "ssmp/status", "name": "usernames", "saveAs": "${param._}who" },
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "${param.host}: ${param.serverSetCommand}", "if": "${param.serverSetCommand}",
       "args": { "text": "${param.serverSetCommand}" }, "print": "result", "optional": true },
+    { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "server: /worlddata set ${param.keyScene} \"${param.key}\" ${param.notDone}",
+      "if": [ { "left": "${param.serverSetCommand}", "op": "falsy" }, { "left": "${param.worldData}", "value": "true" }, { "left": "${param.kind}", "value": "scenedata" } ],
+      "args": { "text": "/worlddata set ${param.keyScene} \"${param.key}\" ${param.notDone}" }, "optional": true },
+    { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.key} ${param.notDone} (both players)",
+      "if": [ { "left": "${param.serverSetCommand}", "op": "falsy" }, { "left": "${param.worldData}", "value": "true" }, { "left": "${param.kind}", "value": "playerdata" } ],
+      "args": { "text": "/worlddata set pd ${param.key} ${param.notDone} ${${param._}who.${param.host}.result.username}" }, "optional": true },
+    { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.key} ${param.notDone} ${${param._}who.${param.other}.result.username}",
+      "if": [ { "left": "${param.serverSetCommand}", "op": "falsy" }, { "left": "${param.worldData}", "value": "true" }, { "left": "${param.kind}", "value": "playerdata" } ],
+      "args": { "text": "/worlddata set pd ${param.key} ${param.notDone} ${${param._}who.${param.other}.result.username}" }, "optional": true },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}wd", "name": "server: world_data set ok (else: no /worlddata in this SSMP, local set only)",
+      "if": [ { "any": [ { "left": "${param.serverSetCommand}", "op": "truthy" }, { "left": "${param.worldData}", "value": "true" } ] } ],
+      "match": { "kind": "ssmp-test", "name": "world_data" }, "where": [ { "path": "data.action", "value": "set" } ],
+      "print": "data", "timeoutMs": 3000, "optional": true },
     { "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "scenedata/set", "name": "both: ${param.keyScene}|${param.key} = ${param.notDone}",
       "if": { "left": "${param.kind}", "value": "scenedata" },
       "args": { "scene": "${param.keyScene}", "values": { "${param.key}": "${param.notDone}" } } },

@@ -1,13 +1,18 @@
 // Undo a boss-start: prints what changed in PlayerData/SceneData since the snapshot (default "boss-start"), then
 // reverts every playerdata/set and scenedata/set made since then via the plugin's undo log (playerdata/undo;
-// changes made by the game itself are only printed, not reverted) and turns god mode off. Reload the scene (or
-// go to the menu) to make scene objects re-read the restored values.
-//   harness flow boss-restore [--var snapshot=boss-start] [--var on=pc-a]
+// changes made by the game itself are only printed, not reverted) and turns god mode off; the same on
+// {otherInstance} if given. Server side (SSMP admin /worlddata; boss-start serverReset printed the previous values):
+// {serverScene}+{serverId}={serverValue} and {defeatedFlag}={defeatedValue} for {on}'s and {otherInstance}'s
+// players, each only if set. Reload the scene (or go to the menu) to make scene objects re-read the restored values.
+//   harness flow boss-restore [--var snapshot=boss-start] [--var on=pc-a] [--var otherInstance=pc-a-2]
+//     [--var serverScene=Tut_03 --var serverValue=true] [--var defeatedFlag=defeatedMossMother --var defeatedValue=true]
 {
   "name": "boss-restore",
-  "description": "Print PlayerData/SceneData changes since {snapshot}, revert harness-made changes (playerdata/undo), god mode off.",
-  "params": { "on": "game", "snapshot": "${snapshot}" },
-  "vars": { "snapshot": "boss-start" },
+  "description": "Print PlayerData/SceneData changes since {snapshot}, revert harness-made changes (playerdata/undo), god mode off; optional server-side restore.",
+  "params": { "on": "game", "snapshot": "${snapshot}", "otherInstance": "${otherInstance}", "serverScene": "${serverScene}", "serverId": "${serverId}",
+              "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}" },
+  "vars": { "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "true",
+            "defeatedFlag": "", "defeatedValue": "true" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData changes since '${param.snapshot}'",
       "args": { "diff": "changes", "snapshot": "${param.snapshot}" }, "print": "result.changes", "optional": true },
@@ -15,6 +20,20 @@
       "args": { "diff": "changes", "snapshot": "${param.snapshot}" }, "print": "result.changes", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "playerdata/undo", "name": "${param.on}: undo harness changes since '${param.snapshot}'",
       "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines" },
-    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "args": { "on": false }, "optional": true }
+    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/undo", "name": "${param.otherInstance}: undo harness changes since '${param.snapshot}'",
+      "if": "${param.otherInstance}", "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set ${param.serverScene} \"${param.serverId}\" ${param.serverValue}",
+      "if": "${param.serverScene}", "args": { "text": "/worlddata set ${param.serverScene} \"${param.serverId}\" ${param.serverValue}" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: player name", "if": "${param.defeatedFlag}", "saveAs": "${param._}me" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "ssmp/status", "name": "${param.otherInstance}: player name",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "saveAs": "${param._}other" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}me.result.username}",
+      "if": "${param.defeatedFlag}", "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}me.result.username}" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}other.result.username}",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}other.result.username}" } },
+    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "args": { "on": false }, "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode off", "if": "${param.otherInstance}",
+      "args": { "on": false }, "optional": true }
   ]
 }

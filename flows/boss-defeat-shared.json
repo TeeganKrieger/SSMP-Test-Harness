@@ -1,0 +1,51 @@
+// Boss defeat in co-op: the boss is killed while both players are in its scene; SSMP's server must share the
+// defeat flag (boss_defeat_shared, in the hosting player's game) and {defeatedFlag} must become true on BOTH.
+// Precondition: both instances in {scene} with the fight reset, e.g.
+//   harness flow boss-start --instance pc-a --var scene=Tut_03 --var bossName="Mossbone Mother" --var serverReset=true \
+//     --var defeatedFlag=defeatedMossMother --var otherInstance=pc-a-2 --var enterX=...   (and pc-a-2 in Tut_03)
+//   harness flow boss-defeat-shared --var scene=Tut_03 --var bossName="Mossbone Mother" --var defeatedFlag=defeatedMossMother
+// killer=scenehost (default) | nonhost: who deals the killing hit (entities/damage {damage} ignoring invulnerability,
+// up to {hits} times until the boss is dead or gone). A boss with phases/a scripted death may need more hits or
+// the game's own sequence; the flow then fails at the defeat event.
+{
+  "name": "boss-defeat-shared",
+  "description": "Kill the boss with both players in the scene; boss_defeat_shared on the server and the defeated flag true on both.",
+  "multiInstance": true,
+  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
+              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
+            "damage": "200", "hits": "20", "timeoutMs": "30000" },
+  "steps": [
+    { "do": "assert", "name": "bossName and defeatedFlag given",
+      "that": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ] },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both in ${param.scene}",
+      "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ],
+      "timeoutMs": 10000 },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} before",
+      "args": { "names": [ "${param.defeatedFlag}" ] }, "print": "result.values" },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host determined", "saveAs": "${param._}sh",
+      "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.client}.result.isSceneHost" } ], "timeoutMs": 15000 },
+    { "do": "set", "saveAs": "${param._}k", "value": "${param.host}",
+      "if": { "any": [ { "all": [ { "left": "${param.killer}", "value": "scenehost" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "value": true } ] },
+                       { "all": [ { "left": "${param.killer}", "value": "nonhost" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "op": "ne", "value": true } ] } ] } },
+    { "do": "set", "saveAs": "${param._}k", "value": "${param.client}",
+      "if": { "any": [ { "all": [ { "left": "${param.killer}", "value": "scenehost" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "value": true } ] },
+                       { "all": [ { "left": "${param.killer}", "value": "nonhost" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "op": "ne", "value": true } ] } ] } },
+    { "do": "log", "message": "scene host: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.client}=${${param._}sh.${param.client}.result.isSceneHost}; killer (${param.killer}) = ${${param._}k}" },
+    { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "args": { "name": "${param.bossName}" },
+      "print": "result.entities" },
+    { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead (${param.damage} per hit)",
+      "args": { "name": "${param.bossName}" },
+      "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists" } ],
+      "meanwhile": [ { "when": { "path": "result.entities[?isDead=false]", "op": "exists" }, "command": "entities/damage", "maxRuns": "${=${param.hits}}",
+                       "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
+      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
+      "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
+      "print": "data", "timeoutMs": "${=${param.timeoutMs}}" },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both",
+      "args": { "names": [ "${param.defeatedFlag}" ] },
+      "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
+                 { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": 10000 }
+  ]
+}

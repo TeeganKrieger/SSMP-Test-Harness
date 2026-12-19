@@ -11,6 +11,11 @@
 // (hp) on {on} and, if given, {otherInstance}.
 //   harness flow boss-start --var scene=Tut_03 --var gate=left1 --var bossName="Mossbone Mother" --var enterX=40 \
 //     [--var battleScene="Battle Scene"] [--var world=blackthread] [--var god=true]
+// serverReset=true (SSMP with admin /worlddata; {on} must be authorized, e.g. the hosting player): before loading,
+// `/worlddata set <scene> "<resetId>" false` (default "Battle Scene", the arena's cleared flag) and, with
+// {defeatedFlag}, `/worlddata set pd <defeatedFlag> false <player>` for {on}'s and {otherInstance}'s players; the same
+// values are also set locally on both (undo log; the hosting player's game ignores per-player values from its own
+// server). The world_data events print the previous server values (for boss-restore's server* vars).
 // Afterwards: `harness flow boss-restore` (and `harness call NAME hero/godmode '{"on":false}'`).
 // Poke FSMs: `harness call NAME fsm/send '{"match":"Battle Scene","fsm":"<fsm>","event":"<EVENT>"}'`.
 {
@@ -18,9 +23,11 @@
   "description": "Snapshot, optional world/god, load {scene}, print battle FSMs, walk to {enterX}, print FSM changes (fight started?).",
   "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
-              "waitMs": "${waitMs}", "otherInstance": "${otherInstance}" },
+              "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
+              "defeatedFlag": "${defeatedFlag}" },
   "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "false",
-            "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "" },
+            "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
+            "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: current scene", "saveAs": "${param._}st" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData snapshot 'boss-start' (also the undo mark)",
@@ -35,6 +42,36 @@
       "if": { "left": "${param.world}", "value": "blackthread" }, "args": { "values": { "blackThreadWorld": true } }, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode on",
       "if": { "left": "${param.god}", "value": "true" }, "args": { "on": true }, "print": "result" },
+    // Server-side reset (SSMP /worlddata), then the same locally on both.
+    { "id": "${param._}reset", "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: player name",
+      "if": { "left": "${param.serverReset}", "value": "true" }, "saveAs": "${param._}me" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "ssmp/status", "name": "${param.otherInstance}: player name",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "saveAs": "${param._}other" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set ${param.scene} \"${param.resetId}\" false",
+      "if": { "left": "${param.serverReset}", "value": "true" }, "args": { "text": "/worlddata set ${param.scene} \"${param.resetId}\" false" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} false ${${param._}me.result.username}",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ],
+      "args": { "text": "/worlddata set pd ${param.defeatedFlag} false ${${param._}me.result.username}" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} false ${${param._}other.result.username}",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "text": "/worlddata set pd ${param.defeatedFlag} false ${${param._}other.result.username}" } },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}reset", "name": "server: world_data set (previous values printed)",
+      "if": { "left": "${param.serverReset}", "value": "true" },
+      "match": { "kind": "ssmp-test", "name": "world_data" }, "where": [ { "path": "data.action", "value": "set" } ], "print": "data", "timeoutMs": 3000 },
+    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/get", "name": "${param.otherInstance}: undo mark 'boss-start'",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "diff": "snapshot", "snapshot": "boss-start" } },
+    { "do": "call", "on": "${param.on}", "command": "scenedata/set", "name": "${param.on}: ${param.scene}|${param.resetId} = false (local)",
+      "if": { "left": "${param.serverReset}", "value": "true" }, "args": { "scene": "${param.scene}", "values": { "${param.resetId}": false } }, "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "scenedata/set", "name": "${param.otherInstance}: ${param.scene}|${param.resetId} = false (local)",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "scene": "${param.scene}", "values": { "${param.resetId}": false } }, "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: ${param.defeatedFlag} = false (local)",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ],
+      "args": { "values": { "${param.defeatedFlag}": false } } },
+    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/set", "name": "${param.otherInstance}: ${param.defeatedFlag} = false (local)",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "values": { "${param.defeatedFlag}": false } } },
     { "include": "load-scene.json",
       "if": { "any": [ { "path": "${param._}st.result.game.scene", "op": "ne", "value": "${param.scene}" },
                        { "left": "${param.world}", "op": "ne", "value": "" } ] },
@@ -73,9 +110,9 @@
     { "do": "log", "if": "${param.bossName}",
       "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount} + ${${param._}bb.result.changedCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount}, boss FSMs changed: ${${param._}bb.result.changedCount} ${${param._}bb.result.changed})" },
     { "do": "call", "on": "${param.on}", "command": "entities", "name": "bossHp on ${param.on}", "if": "${param.bossName}",
-      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities[??name~=]", "saveAs": "${param._}bh" },
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "saveAs": "${param._}bh" },
     { "do": "call", "on": "${param.otherInstance}", "command": "entities", "name": "bossHp on ${param.otherInstance}",
       "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
-      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities[??name~=]", "optional": true }
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "optional": true }
   ]
 }

@@ -330,26 +330,40 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
             }
         }
 
-        // SSMP test events of interest in this scene window: scene host transfers, suppressed test events.
+        // SSMP test events of interest in this scene window: scene host transfers, suppressed test events, entity id
+        // collisions, black thread hp kept, repeated deaths, dropped remote health updates, slot-0 saves, refused teleports.
         var ssmpEvents = new JsonArray();
+        var counts = new JsonObject();
         foreach (var i in _instances) {
             var ev = await backend.Events(i, seqBefore, 1000, "ssmp-test");
             foreach (var e in (ev["events"] as JsonArray ?? []).OfType<JsonObject>()) {
                 var name = (string?) e["name"];
-                if (name is not ("scene_host_transfer" or "test_events_suppressed" or "player_disconnect")) continue;
+                if (name is not ("scene_host_transfer" or "test_events_suppressed" or "player_disconnect" or "entity_id_collision" or
+                    "black_thread_hp_kept" or "entity_repeated_death" or "entity_health_remote" or "save_slot0_blocked" or "teleport_refused")) continue;
                 var d = e["data"] as JsonObject;
+                // Remote health updates: only the dropped ones are interesting (applied ones are normal traffic).
+                if (name == "entity_health_remote" && (string?) d?["result"] == "applied") continue;
+                var countKey = name switch {
+                    "entity_id_collision" => "idCollisions", "black_thread_hp_kept" => "hpKept",
+                    "entity_health_remote" => "healthDropped", "entity_repeated_death" => "repeatedDeaths", _ => null
+                };
+                if (countKey != null) counts[countKey] = ((int?) counts[countKey] ?? 0) + 1;
                 ssmpEvents.Add(new JsonObject {
                     ["instance"] = i, ["name"] = name, ["side"] = (string?) d?["side"],
                     ["summary"] = name == "scene_host_transfer"
                         ? (string?) d?["side"] == "server"
                             ? $"server: {d?["scene"]} -> {d?["newHostName"]} ({d?["reason"]})"
                             : $"{(((bool?) d?["becameHost"]) == true ? "became host" : "demoted")} in {d?["scene"]}"
+                        : name == "entity_id_collision" ? $"{d?["object"]} hash {d?["stableId"]} taken by {d?["existing"]} -> id {d?["id"]}"
+                        : name == "black_thread_hp_kept" ? $"{d?["object"]} hp kept {d?["hp"]} (game set {d?["gameHp"]})"
+                        : name == "entity_health_remote" ? $"{d?["object"]} {d?["previousHp"]}->{d?["newHp"]} DROPPED (epoch {d?["epoch"]} < local {d?["localEpoch"]})"
                         : d?.ToJsonString(Json.Compact)
                 });
             }
         }
 
         row["ssmpEvents"] = ssmpEvents;
+        row["ssmpCounts"] = counts;
         row["logs"] = new JsonArray(logs.Values.Select(l => (JsonNode) l).ToArray());
         row["registryWarnings"] = new JsonArray(registryWarnings.Select(w => (JsonNode) w).ToArray());
         row["status"] = problems.Count == 0 ? "ok" : "partial";
@@ -435,6 +449,7 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         var host = (string?) r["sceneHost"] ?? "-";
         var line = $"{Trunc((string?) r["scene"], 22),-22} {(string?) r["status"],-8} {Trunc(host, 8),-8} {ents,-9} {synced,-5} {Count("unsynced"),-6} " +
                    $"{Count("idMismatches"),-6} {Count("hpMismatches"),-6} {Count("positionMismatches"),-7} {fps,-11} {Count("logs")}";
+        if (r["ssmpCounts"] is JsonObject sc && sc.Count > 0) line += "  " + string.Join(" ", sc.Select(kv => $"{kv.Key}={kv.Value}"));
         if (r["error"] != null) line += $"  {Trunc((string?) r["error"], 80)}";
         return line;
     }
@@ -460,18 +475,19 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         sb.AppendLine($"Instances: {string.Join(", ", _instances)} (host first). Scenes: {_scenes.Count}. Elapsed: {elapsed:hh\\:mm\\:ss}. " +
                       $"Positions compared at > {PositionTolerance} units in two samples 1 s apart. JSON: `{Path.GetFileName(_jsonPath)}`.");
         sb.AppendLine();
-        sb.AppendLine("| Scene | Status | Scene host | Entities | Synced (host) | Unsynced | ssmpId diffs | hp diffs | pos diffs | fps | rtt ms | SSMP entities | entity pkts/s in | warn/err |");
-        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+        sb.AppendLine("| Scene | Status | Scene host | Entities | Synced (host) | Unsynced | ssmpId diffs | hp diffs | pos diffs | fps | rtt ms | SSMP entities | entity pkts/s in | id collisions | hp kept (black thread) | hp updates dropped | warn/err |");
+        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (var r in _scenes.OfType<JsonObject>()) {
             var inst = r["instances"] as JsonObject;
             string C(string k) => (r[k] as JsonArray)?.Count.ToString(CultureInfo.InvariantCulture) ?? "-";
+            string N(string k) => r["ssmpCounts"] is JsonObject sc ? ((int?) sc[k] ?? 0).ToString(CultureInfo.InvariantCulture) : "-";
             var fps = r["perf"] is JsonObject p
                 ? string.Join("/", _instances.Select(i => Num(p[i]?["fpsAvg"]) is { } f ? Math.Round(f).ToString(CultureInfo.InvariantCulture) : "?"))
                 : "-";
             sb.AppendLine($"| {r["scene"]} | {r["status"]}{(r["error"] != null ? ": " + Md((string?) r["error"]) : "")} | {r["sceneHost"] ?? "-"} | " +
                           $"{(inst == null ? "-" : string.Join("/", _instances.Select(i => inst[i]?["entities"]?.ToString() ?? "?")))} | " +
                           $"{inst?[Host]?["synced"]?.ToString() ?? "-"} | {C("unsynced")} | {C("idMismatches")} | {C("hpMismatches")} | {C("positionMismatches")} | {fps} | " +
-                          $"{NetCol(r, "rtt")} | {NetCol(r, "entities")} | {NetCol(r, "entityIn")} | {C("logs")} |");
+                          $"{NetCol(r, "rtt")} | {NetCol(r, "entities")} | {NetCol(r, "entityIn")} | {N("idCollisions")} | {N("hpKept")} | {N("healthDropped")} | {C("logs")} |");
         }
 
         sb.AppendLine();
