@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -219,8 +219,31 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                 : v is "true" or "false" ? JsonValue.Create(v == "true") : JsonValue.Create(v);
         }
 
-        _context["vars"] = vars.DeepClone();
         foreach (var (k, v) in vars) _context[k] = v?.DeepClone();
+        // Var defaults may reference other vars ("key2": "${key}"), also chains: resolve a few rounds.
+        for (var round = 0; round < 5; round++) {
+            var changed = false;
+            foreach (var k in vars.Select(kv => kv.Key).ToList()) {
+                if (vars[k] is not JsonValue jv || jv.GetValueKind() != System.Text.Json.JsonValueKind.String) continue;
+                var str = (string) jv!;
+                if (!str.Contains("${")) continue;
+                JsonNode? applied;
+                try {
+                    applied = Interpolator.Apply(JsonValue.Create(str), _context);
+                } catch (ScenarioException) {
+                    continue;
+                }
+
+                if (JsonPath.Stringify(applied) == str) continue;
+                vars[k] = applied?.DeepClone();
+                _context[k] = applied?.DeepClone();
+                changed = true;
+            }
+
+            if (!changed) break;
+        }
+
+        _context["vars"] = vars.DeepClone();
 
         var instances = scenario["instances"] as JsonObject ?? new JsonObject();
         var resolved = new JsonObject();
@@ -482,6 +505,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             "sleep" => await SleepStep(step),
             "ssmpServer" => await SsmpServerStep(step),
             "log" => LogStep(step),
+            // "set": store an (interpolated) value under saveAs, e.g. to pick roles at runtime with "if".
+            "set" => StepOutcome.Pass(step["value"]?.DeepClone()),
             "screenshot" => await ScreenshotStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
@@ -574,6 +599,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         JsonArray failures = [];
         var actions = new JsonArray();
         var attempts = 0;
+        JsonArray? previousStable = null;
         while (true) {
             attempts++;
             var callStep = (JsonObject) step.DeepClone();
@@ -610,6 +636,22 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                 }
             }
 
+            // "stable": [paths]: the values at these paths must also be unchanged since the previous (passing) poll.
+            if (failures.Count == 0 && step["stable"] is JsonArray stablePaths) {
+                var snapshot = new JsonArray(stablePaths.Select(p => {
+                    var path = (string?) p ?? "";
+                    return JsonPath.TrySelect(subject, path, out var v) ? v?.DeepClone() : null;
+                }).ToArray());
+                var same = previousStable != null && JsonNode.DeepEquals(previousStable, snapshot);
+                previousStable = snapshot;
+                if (!same) failures.Add(new JsonObject { ["assertion"] = "stable across two polls: " + string.Join(", ", stablePaths), ["actual"] = snapshot.DeepClone() });
+            } else if (step["stable"] is JsonArray) {
+                previousStable = null;
+            }
+
+            // "quiet": {on, match, where?, ms}: no matching event from those instances within the last ms.
+            if (failures.Count == 0 && step["quiet"] is JsonObject quiet && await QuietFailure(quiet) is { } qf) failures.Add(qf);
+
             if (failures.Count == 0) {
                 if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
                 return StepOutcome.Pass(last, message: $"after {attempts} attempt(s)" +
@@ -630,6 +672,41 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
         return StepOutcome.Fail($"condition not met within {timeout} ms ({attempts} attempts" +
                                 (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + ")", failures, last);
+    }
+
+    /// <summary>
+    /// waitFor "quiet": null if none of the instances in quiet.on (string or array) sent an event matching quiet.match
+    /// (+ quiet.where) within the last quiet.ms (default 1500) by daemon receive time; else a failure entry.
+    /// </summary>
+    private async Task<JsonObject?> QuietFailure(JsonObject quiet) {
+        var ms = (int?) quiet["ms"] ?? 1500;
+        var ons = quiet["on"] is JsonArray arr ? arr.Select(x => (string?) x).OfType<string>().ToList()
+            : [(string?) quiet["on"] ?? "*"];
+        var assertions = new JsonArray();
+        foreach (var a in Assertions.FromMatch(quiet["match"] as JsonObject)) assertions.Add(a);
+        if (quiet["where"] is JsonArray where) {
+            foreach (var a in where) assertions.Add(a?.DeepClone());
+        }
+
+        foreach (var on in ons.Where(o => o.Length > 0)) {
+            var source = on == "*" ? null : ResolveInstance(on);
+            var resp = await backend.Events(source, -1, 500);
+            DateTime? newest = null;
+            foreach (var e in (resp["events"] as JsonArray ?? []).OfType<JsonObject>()) {
+                if (Check(e, assertions).Count != 0) continue;
+                if (DateTime.TryParse((string?) e["receivedAt"], null, System.Globalization.DateTimeStyles.RoundtripKind, out var t) &&
+                    (newest == null || t > newest)) newest = t;
+            }
+
+            if (newest != null && (DateTime.UtcNow - newest.Value.ToUniversalTime()).TotalMilliseconds < ms) {
+                return new JsonObject {
+                    ["assertion"] = $"quiet: no matching event from {on} for {ms} ms",
+                    ["actual"] = $"last one {(int) (DateTime.UtcNow - newest.Value.ToUniversalTime()).TotalMilliseconds} ms ago"
+                };
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Runs the first matching "meanwhile" action of a waitFor; returns false if none matched.</summary>

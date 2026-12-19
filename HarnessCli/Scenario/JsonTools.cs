@@ -356,6 +356,8 @@ public static class Calc {
                 "abs" => Math.Abs(args[0]),
                 "min" => args.Min(),
                 "max" => args.Max(),
+                // if(c, a, b): a when c is non-zero, else b (both are evaluated).
+                "if" when args.Count == 3 => args[0] != 0 ? args[1] : args[2],
                 _ => throw new ScenarioException($"${{={t}}}: unknown function '{name}'")
             };
         }

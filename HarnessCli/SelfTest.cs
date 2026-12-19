@@ -238,6 +238,7 @@ public static class SelfTest {
         Check(Math.Abs(HarnessCli.Scenario.Calc.Evaluate("1 + 25 / 100") - 1.25) < 1e-9, "1 + 25 / 100 = 1.25");
         Check(HarnessCli.Scenario.Calc.Evaluate("round(7 / 1.5 * 1.25)") == 6, $"round(7/1.5*1.25) = {HarnessCli.Scenario.Calc.Evaluate("round(7 / 1.5 * 1.25)")}");
         Check(HarnessCli.Scenario.Calc.Evaluate("round(2.5)") == 3 && HarnessCli.Scenario.Calc.Evaluate("-(2 + 3) * 2") == -10, "round half away from zero, unary minus");
+        Check(HarnessCli.Scenario.Calc.Evaluate("if(0, 1, 2) + if(3, 10, 20)") == 12, "if(c, a, b)");
         Check(HarnessCli.Scenario.Calc.Evaluate("max(1, min(4, 9), abs(-3)) % 3") == 1 && HarnessCli.Scenario.Calc.Evaluate("floor(2.7) + ceil(0.2)") == 3, "min/max/abs/floor/ceil/%");
         var threw = false;
         try {

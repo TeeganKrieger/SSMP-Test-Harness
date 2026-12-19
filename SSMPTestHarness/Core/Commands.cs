@@ -55,7 +55,7 @@ internal sealed class CommandRequest {
 
     public float? Float(string key) {
         var t = Args[key];
-        if (t == null || t.Type == JTokenType.Null) return null;
+        if (t == null || t.Type == JTokenType.Null || (t.Type == JTokenType.String && ((string?) t)?.Trim().Length == 0)) return null;
         try {
             return t.Value<float>();
         } catch (Exception) {
@@ -65,7 +65,7 @@ internal sealed class CommandRequest {
 
     public int? Int(string key) {
         var t = Args[key];
-        if (t == null || t.Type == JTokenType.Null) return null;
+        if (t == null || t.Type == JTokenType.Null || (t.Type == JTokenType.String && ((string?) t)?.Trim().Length == 0)) return null;
         try {
             return t.Value<int>();
         } catch (Exception) {
@@ -75,7 +75,7 @@ internal sealed class CommandRequest {
 
     public bool? Bool(string key) {
         var t = Args[key];
-        if (t == null || t.Type == JTokenType.Null) return null;
+        if (t == null || t.Type == JTokenType.Null || (t.Type == JTokenType.String && ((string?) t)?.Trim().Length == 0)) return null;
         try {
             return t.Value<bool>();
         } catch (Exception) {
