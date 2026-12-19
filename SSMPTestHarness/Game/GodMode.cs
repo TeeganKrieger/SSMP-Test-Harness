@@ -86,12 +86,37 @@ internal static class GodMode {
             caller = "?";
         }
 
-        _events?.Add(new JObject {
-            ["kind"] = "harness", ["name"] = "damage_prevented",
-            ["data"] = new JObject {
-                ["amount"] = amount, ["via"] = path, ["source"] = caller, ["hp"] = hp, ["lastHit"] = LastHit(), ["scene"] = GameCommands.CurrentScene()
-            }
-        });
+        Emit(path, caller, amount, hp, null);
+    }
+
+    // damage_prevented is aggregated: one event per second per (via, source) with count and summed amount (a hazard can fire 100+/min).
+    private sealed class Agg { public string Via = "", Source = ""; public int Count, Amount, Hp; public string? LastHit, Hazard; public float First; }
+    private static readonly System.Collections.Generic.Dictionary<string, Agg> Pending = new();
+
+    private static void Emit(string via, string? source, int amount, int hp, string? hazard) {
+        if (_events == null) return;
+        var key = via + "|" + source + "|" + hazard;
+        if (!Pending.TryGetValue(key, out var a)) {
+            a = Pending[key] = new Agg { Via = via, Source = source ?? "", Hazard = hazard, First = Time.realtimeSinceStartup };
+        }
+        a.Count++; a.Amount += amount; a.Hp = hp; a.LastHit = LastHit();
+    }
+
+    private static void Flush(bool force = false) {
+        if (Pending.Count == 0 || _events == null) return;
+        var now = Time.realtimeSinceStartup;
+        foreach (var kv in Pending.ToList()) {
+            var a = kv.Value;
+            if (!force && now - a.First < 1f) continue;
+            Pending.Remove(kv.Key);
+            _events.Add(new JObject {
+                ["kind"] = "harness", ["name"] = "damage_prevented",
+                ["data"] = new JObject {
+                    ["via"] = a.Via, ["source"] = a.Source, ["hazardType"] = a.Hazard, ["count"] = a.Count, ["amount"] = a.Amount,
+                    ["windowMs"] = (int) ((now - a.First) * 1000), ["hp"] = a.Hp, ["lastHit"] = a.LastHit, ["scene"] = GameCommands.CurrentScene()
+                }
+            });
+        }
     }
 
     private static string? LastHit() => _lastHit == null ? null : $"{_lastHit} ({Time.realtimeSinceStartup - _lastHitTime:0.0}s ago)";
@@ -102,6 +127,7 @@ internal static class GodMode {
     /// </summary>
     public static void Tick() {
         var pd = PlayerData.instance;
+        Flush();
         if (!On || pd == null || _events == null) { _lastHealth = -1; return; }
         if (Time.realtimeSinceStartup < _allowUntil) { _lastHealth = pd.health; return; }
         if (_lastHealth > 0 && pd.health < _lastHealth && pd.health > 0 && !(HeroController.UnsafeInstance?.cState.dead ?? false)) {
@@ -110,13 +136,7 @@ internal static class GodMode {
             pd.health = _lastHealth;
             try { EventRegister.SendEvent(EventRegisterEvents.HealthUpdate); } catch { /* HUD refresh is best effort */ }
             Prevented++;
-            _events.Add(new JObject {
-                ["kind"] = "harness", ["name"] = "damage_prevented",
-                ["data"] = new JObject {
-                    ["amount"] = amount, ["via"] = "health-watch (health field changed without TakeHealth)", ["source"] = "unknown: direct write / PlayMaker / sync",
-                    ["lastHit"] = LastHit(), ["hp"] = pd.health, ["scene"] = GameCommands.CurrentScene()
-                }
-            });
+            Emit("health-watch (health field changed without TakeHealth)", "unknown: direct write / PlayMaker / sync", amount, pd.health, null);
         }
 
         _lastHealth = pd.health;
@@ -139,13 +159,7 @@ internal static class GodMode {
 
             if (!wouldCount) return;
             Prevented++;
-            _events.Add(new JObject {
-                ["kind"] = "harness", ["name"] = "damage_prevented",
-                ["data"] = new JObject {
-                    ["amount"] = damageAmount, ["hazardType"] = hazardType.ToString(),
-                    ["source"] = go != null ? go.name : null, ["scene"] = GameCommands.CurrentScene()
-                }
-            });
+            Emit("HeroController.TakeDamage", go != null ? go.name : null, damageAmount, PlayerData.instance?.health ?? -1, hazardType.ToString());
         } catch {
             // never break damage handling
         }

@@ -11,14 +11,18 @@
 //    in {scene}: reason "death" with the other player as new host ("away"), and the victim became scene host of its
 //    respawn scene again ("back": previous_host_returned / first_in_scene when it is the same or an empty room). If the
 //    victim was not scene host, only the "away" check is skipped (death of a non-host moves nothing).
+// Arena safety: default scene is Bone_04 (a plain room, no boss). Before the hit, god mode is turned off and the flow
+// refuses to run in a boss arena with an active fight (entities fightActive>0) unless allowBossArena=true.
+// Stuck-dead host (hp 0, still not PLAYING after {timeoutMs}, 30 s): fails with "stuck dead" (state printed) and recovers
+// via the to-main-menu flow (the instance is then at the main menu; re-host/join to continue).
 // Needs two players in one SSMP session (two-player-up first); set clientInstance="" to test the death/respawn alone.
 {
   "name": "boss-death-respawn",
   "description": "Lethal enemy hit on the victim: local_death, PLAYING at the respawn scene with full HP within 30 s, server scene_host_transfer away/back.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "victim": "${victim}", "scene": "${scene}", "gate": "${gate}",
-              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "amount": "${amount}", "timeoutMs": "${timeoutMs}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "victim": "${hostInstance}", "scene": "", "gate": "left1",
+              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "amount": "${amount}", "timeoutMs": "${timeoutMs}", "allowBossArena": "${allowBossArena}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "victim": "${hostInstance}", "scene": "Bone_04", "gate": "left1", "allowBossArena": "false",
             "hostUsername": "", "clientUsername": "", "amount": "20", "timeoutMs": "30000" },
   "steps": [
     { "include": "same-scene.json", "if": [ { "left": "${param.scene}", "op": "truthy" }, { "left": "${param.client}", "op": "truthy" } ],
@@ -32,6 +36,10 @@
     { "do": "call", "on": "${${param._}r.other}", "command": "ssmp/status", "name": "other player: name, scene host?", "saveAs": "${param._}os",
       "if": "${${param._}r.other}", "optional": true },
     { "do": "call", "on": "${param.victim}", "command": "hero/godmode", "name": "${param.victim}: god mode off", "args": { "on": false }, "optional": true },
+    { "do": "call", "on": "${param.victim}", "command": "entities", "name": "${param.victim}: active boss fight here?", "saveAs": "${param._}ent", "optional": true },
+    { "do": "assert", "name": "${param.victim}: no active boss fight in the room (pass allowBossArena=true to run anyway)",
+      "if": { "left": "${param.allowBossArena}", "op": "ne", "value": "true" },
+      "that": [ { "path": "${param._}ent.result.fightActiveCount", "op": "lte", "value": 0 } ] },
     { "do": "call", "on": "${param.victim}", "command": "hero/set", "name": "${param.victim}: full health", "args": { "refillHealth": true }, "optional": true },
     { "do": "call", "on": "${param.victim}", "command": "status", "name": "${param.victim}: before", "saveAs": "${param._}st" },
     { "do": "log", "message": "victim ${param.victim} (${${param._}vs.result.username}) isSceneHost=${${param._}vs.result.isSceneHost}, scene ${${param._}st.result.game.scene}, hp ${${param._}st.result.hero.health}/${${param._}st.result.hero.maxHealth}" },
@@ -47,7 +55,13 @@
                  { "path": "result.game.gameState", "value": "PLAYING" },
                  { "path": "result.hero", "op": "exists" },
                  { "path": "result.hero.health", "valuePath": "result.hero.maxHealth" } ],
-      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 1000 },
+      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 1000, "optional": true },
+    // Stuck dead: hp 0 and no respawn within the timeout -> clear report and recovery through to-main-menu.
+    { "do": "call", "on": "${param.victim}", "command": "status", "name": "${param.victim}: stuck dead? (hp 0, not PLAYING)", "saveAs": "${param._}chk", "allowDead": true, "optional": true },
+    { "do": "log", "message": "STUCK DEAD: ${param.victim} hp ${${param._}chk.result.hero.health}, state ${${param._}chk.result.game.gameState} in ${${param._}chk.result.game.scene} after ${param.timeoutMs} ms; recovering via to-main-menu (restart the instance if that reports menu_broken)",
+      "if": [ { "path": "${param._}chk.result.hero.health", "value": 0 }, { "path": "${param._}chk.result.game.gameState", "op": "ne", "value": "PLAYING" } ] },
+    { "include": "to-main-menu.json", "if": [ { "path": "${param._}chk.result.hero.health", "value": 0 }, { "path": "${param._}chk.result.game.gameState", "op": "ne", "value": "PLAYING" } ],
+      "with": { "on": "${param.victim}" } },
     // death_respawn_stuck explains a respawn that did not happen: print it and fail with its details.
     { "do": "expectNoEvent", "on": "${param.victim}", "since": "${param._}mark", "name": "${param.victim}: no death_respawn_stuck (fails with its details)",
       "match": { "kind": "ssmp-test", "name": "death_respawn_stuck" }, "withinMs": 300 },

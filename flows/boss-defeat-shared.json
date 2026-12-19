@@ -10,7 +10,7 @@
 // restoreAfter=true (default): at the end PlayerData of both players is put back to the "boss-start" snapshot (restoreSnapshot) for
 // blackThreadWorld and {defeatedFlag} (playerdata/restore, in memory + undo log; a snapshot that does not exist on an instance is skipped), so a
 // host that ran boss-start world=normal + serverReset does not stay at blackThreadWorld=false / defeated=false. The server's per-player
-// world data is NOT touched: use boss-restore with defeatedFlag/defeatedValue for that. restoreAfter=false keeps the post-fight state.
+// world data is NOT touched: use boss-restore with defeatedFlag/defeatedValue for that. restoreAfter=false keeps the post-fight state: USE IT for persistence tests (shared kill persists after rejoin/save checks), since the restore resets the flag in memory. The restore is memory only (never writes a save).
 {
   "name": "boss-defeat-shared",
   "description": "Kill the boss with both players in the scene; boss_defeat_shared on the server and the defeated flag true on both.",

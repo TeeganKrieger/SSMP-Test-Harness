@@ -7,6 +7,9 @@
 // menu/main never saves while the default save folder is active (plugin: default_saves_protected rules, default_save_loaded).
 // Verified via status: MAIN_MENU, not connected, not hosting and, with SSMP's SeparateMultiplayerSaves, the default
 // save folder active again (ssmp.saveFolder != "multiplayer"; SSMP logs save_location_changed active=default).
+// Broken menu detection: status game.mainMenuButtons counts active interactable buttons of the main menu screen; 0 at
+// MAIN_MENU = "menu_broken" (black menu, no buttons). Then game/force-menu reload=true (reloads Menu_Title), closes the SSMP
+// menu again and re-checks; still 0 -> the flow FAILS with "menu_broken: restart the game" (the driver must restart the instance).
 {
   "name": "to-main-menu",
   "description": "Return to the main menu, leave any SSMP session (stopping a hosted server), default save folder.",
@@ -36,6 +39,15 @@
         { "path": "result.ssmp.hostingServer", "op": "ne", "value": true },
         { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true },
         { "path": "result.ssmp.saveFolder", "op": "ne", "value": "multiplayer" }
-      ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 500 }
+      ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 500 },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin", "name": "${param.on}: main menu usable (buttons)" },
+    { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: menu_broken (${${param._}fin.result.game.mainMenuButtons} buttons): reload Menu_Title",
+      "if": { "path": "${param._}fin.result.game.mainMenuBroken", "value": true },
+      "args": { "save": false, "reload": true }, "timeoutMs": 40000, "optional": true, "print": "result" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP menu again",
+      "if": [ { "path": "${param._}fin.result.game.mainMenuBroken", "value": true }, { "path": "${param._}st.result.ssmp.present", "value": true } ], "timeoutMs": 15000, "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin2", "name": "${param.on}: re-check menu buttons" },
+    { "do": "assert", "name": "${param.on}: menu_broken - main menu has no buttons even after reloading Menu_Title; restart the game instance",
+      "that": [ { "path": "${param._}fin2.result.game.mainMenuBroken", "op": "ne", "value": true } ] }
   ]
 }

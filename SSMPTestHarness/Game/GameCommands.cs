@@ -55,7 +55,7 @@ internal sealed class GameCommands {
             "stalls Unity's async scene queue, so Quit_To_Menu never loads), end pending ScenePreloader operations, start " +
             "GameManager.ReturnToMainMenu(save, forceMainMenu: true). Stage 2 (0.4*escalateMs): StopAllCoroutines on the GameManager, " +
             "drop sceneLoad (release its handle), clear isLoading/IsInSceneTransition/didEmergencyQuit, hero transition state, start " +
-            "ReturnToMainMenu again. Stage 3 (escalateMs): DoEmergencyQuit. Stage 4 (1.8*escalateMs): reset + GameManager.LoadScene(\"Menu_Title\"). " +
+            "ReturnToMainMenu again. Stage 3 (escalateMs): DoEmergencyQuit. Stage 4 (1.8*escalateMs): reset + GameManager.LoadScene(\"Menu_Title\"). reload=true: also when already at a broken main menu (no buttons), reload Menu_Title. " +
             "Result: before (diagnostics), steps, stage reached. Args: save=false, escalateMs=20000. Set timeoutMs on the call (e.g. 60000).",
             ForceMenu);
         d.RegisterSync("game/quit",
@@ -135,6 +135,8 @@ internal sealed class GameCommands {
                 ["scene"] = CurrentScene(),
                 ["menuState"] = UIManager._instance != null ? UIManager._instance.menuState.ToString() : null,
                 ["uiState"] = UIManager._instance != null ? UIManager._instance.uiState.ToString() : null,
+                ["mainMenuButtons"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MainMenuButtonCount() : null,
+                ["mainMenuBroken"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MainMenuButtonCount() == 0 : null,
                 ["activeScene"] = SceneManager.GetActiveScene().name,
                 ["isInSceneTransition"] = gm != null && Try(() => gm.IsInSceneTransition),
                 ["hasFinishedEnteringScene"] = gm != null && Try(() => gm.HasFinishedEnteringScene),
@@ -657,11 +659,35 @@ internal sealed class GameCommands {
         }
     }
 
+    /// <summary>Active, interactable Selectables under the main menu screen (0 = black/broken main menu without buttons).</summary>
+    private static int? MainMenuButtonCount() {
+        try {
+            var ui = UIManager._instance;
+            if (ui == null || ui.mainMenuScreen == null) return 0;
+            var sel = ui.mainMenuScreen.GetComponentsInChildren<UnityEngine.UI.Selectable>(false);
+            return sel.Count(x => x != null && x.isActiveAndEnabled && x.interactable);
+        } catch {
+            return null;
+        }
+    }
+
     private IEnumerator ForceMenu(CommandRequest req) {
         var gm = RequireGm();
         var before = TransitionDiagnostics(gm);
+        if (gm.GameState == GameState.MAIN_MENU && !(req.Bool("reload") ?? false)) {
+            req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before, ["mainMenuButtons"] = MainMenuButtonCount() };
+            yield break;
+        }
+
         if (gm.GameState == GameState.MAIN_MENU) {
-            req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before };
+            // reload=true: the menu is up but broken (no buttons): reload Menu_Title and wait until it has buttons.
+            var rs = new JArray();
+            InputInjector.Clear();
+            ResetTransitionState(gm, rs);
+            try { gm.LoadScene("Menu_Title"); rs.Add("GameManager.LoadScene(Menu_Title)"); } catch (Exception e) { rs.Add("LoadScene failed: " + e.Message); }
+            var t0 = Time.realtimeSinceStartup;
+            while (!req.Cancelled && Time.realtimeSinceStartup - t0 < 12f && (MainMenuButtonCount() ?? 0) == 0) yield return null;
+            req.Result = new JObject { ["reloaded"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["before"] = before };
             yield break;
         }
 

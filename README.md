@@ -733,6 +733,7 @@ Every command that can load, start, save or write a save (`save/load`, `menu/mai
 Override: arg `allowDefaultSaves=true` **and** the daemon started with `HARNESS_ALLOW_DEFAULT_SAVES=1` (default off; the daemon strips the arg from every command otherwise, and prints a red warning at startup when enabled).
 Watchdog: after `harness flow save-integrity --var mode=baseline` the daemon re-hashes the default folder when a PC connects and every 30 s, and `harness flow` re-hashes after every flow; any change prints a red `SAVE INTEGRITY` warning at once (also appended to `<report dir>/save-integrity-alerts.log`).
 `boss-defeat-shared restoreAfter=true` (default) puts `blackThreadWorld` and the defeated flag back to the `boss-start` snapshot on both players (in memory; server world data via `boss-restore defeatedFlag=...`).
+The restore is memory only (`playerdata/restore`: PlayerData in RAM plus the undo log); it never writes a save file and does not touch the server's world data. Because it resets the defeated flag in memory, **use `restoreAfter=false` for persistence tests** ("shared kill persists" after rejoin, server world data, save checks): otherwise the flag is already false again when you check it. Use the default only when the instance must stay re-fightable.
 
 
 ## Security notes
@@ -777,3 +778,10 @@ screenshot cost line. Everything else compiles but is unverified in game:
   floors, marks), `hero/set snapToFloor`, `playerdata/undo`, `fsm/list snapshot/compareTo`, the crash/log
   collector (paths of Unity crash folders and logs on the gaming PC, BepInEx's log file naming with two instances),
   `quit_requested`, and the repeat limiter under real log spam.
+
+
+## Notes: god mode events, menu health, death-respawn safety
+
+* `damage_prevented` is aggregated: one event per second per (`via`, `source`, `hazardType`) with `count`, summed `amount`, `windowMs`, last `hp`/`lastHit`. `via` is `HeroController.TakeDamage`, `PlayerData.TakeHealth`, `HeroController.TakeHealth` or `health-watch ...`.
+* `status.game.mainMenuButtons` / `mainMenuBroken` (only at MAIN_MENU): number of active, interactable buttons on the main menu screen; 0 means a black/broken menu. `to-main-menu` checks it, runs `game/force-menu reload=true` (reloads Menu_Title) and, if the menu is still broken, fails with `menu_broken ... restart the game instance`.
+* `boss-death-respawn`: default scene `Bone_04`; turns god mode off and refuses to run in a room with an active boss fight unless `allowBossArena=true`. A host stuck dead (hp 0, not PLAYING after `timeoutMs`, 30 s) is reported as `STUCK DEAD` and recovered via `to-main-menu`.
