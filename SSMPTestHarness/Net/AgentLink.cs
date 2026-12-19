@@ -47,6 +47,31 @@ internal sealed class AgentLink {
     public string TransportName => _transport.Name;
     public bool Connected => _session != null;
 
+    /// <summary>Number of command results not yet delivered to the daemon.</summary>
+    public int PendingResults => _pendingResults.Count;
+
+    private bool _goodbyeSent;
+
+    /// <summary>
+    /// Tell the daemon this process is going away so it drops the session immediately (instead of after the poll
+    /// timeout). Best effort and blocking for at most <paramref name="maxSeconds"/>: used from Application.quitting,
+    /// where coroutines no longer run, so it always goes through HttpClient.
+    /// </summary>
+    public void SendGoodbyeBlocking(float maxSeconds) {
+        if (_goodbyeSent || _session == null) return;
+        _goodbyeSent = true;
+        try {
+            var body = new JObject { ["session"] = _session, ["processId"] = _processId, ["reason"] = "quit" };
+            var call = new DotNetHttpTransport().Send("POST",
+                Url($"/agent/goodbye?session={Uri.EscapeDataString(_session)}"),
+                body.ToString(Formatting.None), _settings.Token.Value.Trim(), Math.Max(1, (int) Math.Ceiling(maxSeconds)));
+            var deadline = DateTime.UtcNow.AddSeconds(maxSeconds);
+            while (!call.Done && DateTime.UtcNow < deadline) System.Threading.Thread.Sleep(20);
+        } catch (Exception e) {
+            _logger.LogDebug($"goodbye failed: {e.Message}");
+        }
+    }
+
     public AgentLink(
         MonoBehaviour host,
         HarnessSettings settings,

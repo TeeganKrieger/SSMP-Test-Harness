@@ -104,7 +104,10 @@ internal sealed class SsmpBridge {
     }
 
     public JObject Status() {
-        var status = new JObject { ["present"] = Present, ["version"] = Version };
+        var status = new JObject {
+            ["present"] = Present, ["version"] = Version, ["connected"] = false, ["hostingServer"] = false,
+            ["saveFolder"] = null, ["multiplayerMenuOpen"] = false
+        };
         if (!Present) return status;
         try {
             var gm = GameManager;
@@ -124,6 +127,8 @@ internal sealed class SsmpBridge {
             status["username"] = username;
             status["playerCount"] = connected ? Players().Count : 0;
             status["fullSyncSetting"] = GetFullSync();
+            status["multiplayerMenuOpen"] = MultiplayerMenuOpen();
+            foreach (var kv in SaveInfo()) status[kv.Key] = kv.Value;
             try {
                 var server = Get(gm, "_serverManager");
                 // ServerManager.NetServer.IsStarted: true when this game instance hosts the SSMP server.
@@ -205,8 +210,116 @@ internal sealed class SsmpBridge {
         Invoke(RequireClientManager(), "OnChatInput", message);
     }
 
-    public void Disconnect() {
-        Invoke(RequireClientManager(), "Disconnect");
+    /// <summary>
+    /// Mirrors SSMP's own "leave" path (UiManager.OnReturnToMainMenu): raise RequestClientDisconnectEvent and, unless
+    /// <paramref name="stopServer"/> is false, RequestServerStopHostEvent (stops the in-game hosted server, leaves a
+    /// Steam lobby). Falls back to ClientManager.Disconnect() if the events have no subscribers.
+    /// </summary>
+    public JObject Disconnect(bool stopServer) {
+        var ui = RequireUiManager();
+        var result = new JObject { ["wasConnected"] = IsConnected(), ["wasHosting"] = IsHosting() };
+        var disconnect = TryGetEventDelegate(ui, "RequestClientDisconnectEvent");
+        if (disconnect != null) InvokeDelegate(disconnect);
+        else Invoke(RequireClientManager(), "Disconnect");
+        if (stopServer) {
+            var stop = TryGetEventDelegate(ui, "RequestServerStopHostEvent");
+            if (stop != null) InvokeDelegate(stop);
+            result["stopServerRaised"] = stop != null;
+        }
+
+        return result;
+    }
+
+    public bool? IsHosting() {
+        try {
+            var server = Get(RequireGameManager(), "_serverManager");
+            return TryBool(Get(server, "NetServer"), "IsStarted");
+        } catch (HarnessException) {
+            return null;
+        }
+    }
+
+    // UI button paths ----------------------------------------------------------------------------------------------
+
+    /// <summary>Same as clicking the main menu's "Start Multiplayer" button (UiManager.OnMultiplayerMenuRequested).</summary>
+    public void OpenMultiplayerMenu() => Invoke(RequireUiManager(), "OnMultiplayerMenuRequested");
+
+    /// <summary>Same as pressing Pause/Escape in the multiplayer menu (UiManager.HandlePauseKey).</summary>
+    public void CloseMultiplayerMenu() => Invoke(RequireUiManager(), "HandlePauseKey");
+
+    /// <summary>Same as SSMP's Back button on its save slot selection (UiManager.OnSaveMenuBackPressed).</summary>
+    public void SaveMenuBack() {
+        try {
+            Invoke(RequireUiManager(), "OnSaveMenuBackPressed");
+        } catch (HarnessException) {
+            // best effort
+        }
+    }
+
+    /// <summary>Whether SSMP's multiplayer menu (connect group) is shown.</summary>
+    public bool? MultiplayerMenuOpen() {
+        try {
+            var group = Get(RequireUiManager(), "_connectGroup");
+            return group == null ? null : Invoke(group, "IsActive") as bool?;
+        } catch (HarnessException) {
+            return null;
+        }
+    }
+
+    /// <summary>What the multiplayer menu's Host button raises (UiManager.OnStartHostRequested): save-folder
+    /// gating, then SSMP's save slot selection; the server starts once a slot is chosen.</summary>
+    public void HostViaUi(int port, string username, string transport) {
+        var ui = RequireUiManager();
+        var m = FindMethod(ui, "OnStartHostRequested");
+        var t = ParseEnum(m.GetParameters()[3].ParameterType, transport);
+        InvokeMethod(ui, m, "", port, username, t, null);
+    }
+
+    /// <summary>What the multiplayer menu's Connect button raises (UiManager.OnConnectRequested).</summary>
+    public void ConnectViaUi(string address, int port, string username, string transport) {
+        var ui = RequireUiManager();
+        var m = FindMethod(ui, "OnConnectRequested");
+        var t = ParseEnum(m.GetParameters()[3].ParameterType, transport);
+        InvokeMethod(ui, m, address, port, username, t, null);
+    }
+
+    private static MethodInfo FindMethod(object target, string name) =>
+        target.GetType().GetMethod(name, All) ??
+        throw new HarnessException("ssmp_api_changed", $"SSMP method '{target.GetType().FullName}.{name}' not found");
+
+    private static object? InvokeMethod(object target, MethodInfo m, params object?[] args) {
+        try {
+            return m.Invoke(target, args);
+        } catch (TargetInvocationException e) when (e.InnerException != null) {
+            throw new HarnessException("ssmp_error",
+                $"SSMP {m.Name} threw {e.InnerException.GetType().Name}: {e.InnerException.Message}");
+        }
+    }
+
+    /// <summary>Separate multiplayer save folder state (SSMP.Game.Client.Save.MultiplayerSaveLocation).</summary>
+    public JObject SaveInfo() {
+        var info = new JObject();
+        try {
+            var asm = RequirePlugin().GetType().Assembly;
+            var loc = asm.GetType("SSMP.Game.Client.Save.MultiplayerSaveLocation");
+            if (loc != null) {
+                var active = loc.GetProperty("IsMultiplayerActive", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                    ?.GetValue(null) as bool?;
+                info["saveFolder"] = active == null ? null : active.Value ? "multiplayer" : "default";
+                info["saveDir"] = loc.GetProperty("ActiveSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                    ?.GetValue(null) as string;
+            }
+
+            var settings = GameManager != null ? Get(RequireClientManager(), "_modSettings") : null;
+            if (settings != null) {
+                info["separateSaves"] = settings.GetType().GetProperty("SeparateMultiplayerSaves", All)?.GetValue(settings) as bool?;
+                info["importPrompted"] = settings.GetType().GetProperty("MultiplayerSaveImportPrompted", All)?.GetValue(settings) as bool?;
+            }
+        } catch (Exception e) when (e is HarnessException or TargetInvocationException) {
+            info["error"] = e.Message;
+        }
+
+        return info;
     }
 
     /// <summary>Raises UiManager.RequestClientConnectEvent like the multiplayer menu's Connect button.</summary>
@@ -252,6 +365,9 @@ internal sealed class SsmpBridge {
             return null;
         }
     }
+
+    private static Delegate? TryGetEventDelegate(object target, string eventName) =>
+        target.GetType().GetField(eventName, All)?.GetValue(target) as Delegate;
 
     private static Delegate GetEventDelegate(object target, string eventName) {
         var field = target.GetType().GetField(eventName, All);

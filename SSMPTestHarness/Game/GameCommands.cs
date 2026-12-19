@@ -43,6 +43,12 @@ internal sealed class GameCommands {
         d.Register("save/load",
             "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false.", SaveLoad);
         d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true.", MainMenu);
+        d.RegisterSync("game/quit",
+            "Quit the game (Application.Quit) after this result is delivered; the session is then closed (goodbye).",
+            _ => {
+                _plugin.QuitSoon();
+                return new JObject { ["quitting"] = true };
+            });
         d.RegisterSync("time", "Get/set the debug time scale (TimeManager.DebugTimeScale). Args: scale?.", TimeScale);
     }
 
@@ -55,13 +61,13 @@ internal sealed class GameCommands {
     }
 
     private static GM RequireGm() {
-        var gm = GM.instance;
+        var gm = GM.UnsafeInstance;
         if (gm == null) throw new HarnessException("not_ready", "GameManager not available");
         return gm;
     }
 
     private static HeroController RequireHero() {
-        var hc = HeroController.instance;
+        var hc = HeroController.UnsafeInstance;
         if (hc == null || hc.gameObject == null) {
             throw new HarnessException("not_in_game", "No hero (not in gameplay)");
         }
@@ -72,7 +78,7 @@ internal sealed class GameCommands {
     public static JObject Vec(Vector3 v) => new() { ["x"] = Math.Round(v.x, 3), ["y"] = Math.Round(v.y, 3) };
 
     public static string CurrentScene() {
-        var gm = GM.instance;
+        var gm = GM.UnsafeInstance;
         if (gm != null && !string.IsNullOrEmpty(gm.sceneName)) return gm.sceneName;
         return SceneManager.GetActiveScene().name;
     }
@@ -88,7 +94,7 @@ internal sealed class GameCommands {
     // Status ------------------------------------------------------------------------------------------------------------
 
     public JObject Status() {
-        var gm = GM.instance;
+        var gm = GM.UnsafeInstance;
         var status = new JObject {
             ["harness"] = new JObject {
                 ["version"] = HarnessPlugin.Version,
@@ -104,6 +110,8 @@ internal sealed class GameCommands {
                 ["unityVersion"] = Application.unityVersion,
                 ["gameState"] = gm != null ? gm.GameState.ToString() : null,
                 ["scene"] = CurrentScene(),
+                ["menuState"] = UIManager._instance != null ? UIManager._instance.menuState.ToString() : null,
+                ["uiState"] = UIManager._instance != null ? UIManager._instance.uiState.ToString() : null,
                 ["activeScene"] = SceneManager.GetActiveScene().name,
                 ["isInSceneTransition"] = gm != null && Try(() => gm.IsInSceneTransition),
                 ["hasFinishedEnteringScene"] = gm != null && Try(() => gm.HasFinishedEnteringScene),
@@ -122,7 +130,7 @@ internal sealed class GameCommands {
     }
 
     public static JObject? HeroStatus() {
-        var hc = HeroController.instance;
+        var hc = HeroController.UnsafeInstance;
         if (hc == null || hc.gameObject == null) return null;
         var pd = PlayerData.instance;
         var hero = new JObject {
@@ -198,7 +206,7 @@ internal sealed class GameCommands {
         yield return null;
         while (!req.Cancelled) {
             if (CurrentScene() == scene && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene &&
-                HeroController.instance != null) {
+                HeroController.UnsafeInstance != null) {
                 break;
             }
 
@@ -232,7 +240,7 @@ internal sealed class GameCommands {
 
         if (snapCamera) {
             try {
-                GM.instance?.cameraCtrl?.PositionToHero(true);
+                GM.UnsafeInstance?.cameraCtrl?.PositionToHero(true);
             } catch {
                 // camera snapping is cosmetic
             }
@@ -377,7 +385,7 @@ internal sealed class GameCommands {
         var slot = req.Int("slot") ?? throw new HarnessException("bad_args", "Missing 'slot' (1-4)");
         if (slot < 1 || slot > 4) throw new HarnessException("bad_args", "slot must be 1-4");
         var gm = RequireGm();
-        if ((req.Bool("skipIfInGame") ?? false) && gm.GameState != GameState.MAIN_MENU && HeroController.instance != null) {
+        if ((req.Bool("skipIfInGame") ?? false) && gm.GameState != GameState.MAIN_MENU && HeroController.UnsafeInstance != null) {
             req.Result = new JObject { ["alreadyInGame"] = true, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
             yield break;
         }
@@ -405,8 +413,8 @@ internal sealed class GameCommands {
         }
 
         while (!req.Cancelled) {
-            var g = GM.instance;
-            if (g != null && g.GameState == GameState.PLAYING && HeroController.instance != null &&
+            var g = GM.UnsafeInstance;
+            if (g != null && g.GameState == GameState.PLAYING && HeroController.UnsafeInstance != null &&
                 !g.IsInSceneTransition && g.HasFinishedEnteringScene) {
                 break;
             }
@@ -427,12 +435,12 @@ internal sealed class GameCommands {
         InputInjector.Clear();
         gm.StartCoroutine(gm.ReturnToMainMenu(req.Bool("save") ?? true));
         if (req.Bool("wait") ?? true) {
-            while (!req.Cancelled && (GM.instance == null || GM.instance.GameState != GameState.MAIN_MENU)) {
+            while (!req.Cancelled && (GM.UnsafeInstance == null || GM.UnsafeInstance.GameState != GameState.MAIN_MENU)) {
                 yield return null;
             }
         }
 
-        req.Result = new JObject { ["gameState"] = GM.instance?.GameState.ToString() };
+        req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString() };
     }
 
     // Time ------------------------------------------------------------------------------------------------------------

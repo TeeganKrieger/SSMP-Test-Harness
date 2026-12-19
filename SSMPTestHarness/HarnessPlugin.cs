@@ -58,8 +58,10 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new GameCommands(this).Register(dispatcher);
             new EntityCommands(this).Register(dispatcher);
             new MiscCommands(this).Register(dispatcher);
+            new UiCommands().Register(dispatcher);
             new SsmpCommands(this).Register(dispatcher);
 
+            Application.quitting += OnApplicationQuitting;
             Link = new AgentLink(this, Settings, dispatcher, Events, Logger, HelloInfo);
             Link.Start();
             _active = true;
@@ -116,7 +118,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
 
     /// <summary>Emits "state" events (pushed to the daemon) when key game/SSMP state changes.</summary>
     private void DetectStateChanges() {
-        var gm = GameManager.instance;
+        var gm = GameManager.UnsafeInstance;
         var gameState = gm != null ? gm.GameState.ToString() : null;
         if (gameState != _lastGameState) {
             Events.AddState("game.state", new JObject { ["from"] = _lastGameState, ["to"] = gameState });
@@ -129,7 +131,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             _lastScene = scene;
         }
 
-        var hc = HeroController.instance;
+        var hc = HeroController.UnsafeInstance;
         bool? dead = hc != null && hc.cState != null ? hc.cState.dead : null;
         if (dead != _lastDead) {
             if (dead == true) Events.AddState("hero.died", new JObject { ["scene"] = scene });
@@ -158,7 +160,27 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         }
     }
 
+    private void OnApplicationQuitting() {
+        Link?.SendGoodbyeBlocking(1.5f);
+    }
+
+    /// <summary>Quit the game once the command result that requested it has been delivered (max ~3 s).</summary>
+    internal void QuitSoon() {
+        StartCoroutine(QuitRoutine());
+    }
+
+    private System.Collections.IEnumerator QuitRoutine() {
+        yield return null; // let the dispatcher hand the result to the link first
+        var start = Time.realtimeSinceStartup;
+        while (Link != null && Link.PendingResults > 0 && Time.realtimeSinceStartup - start < 3f) yield return null;
+        yield return new WaitForSecondsRealtime(0.2f);
+        Link?.SendGoodbyeBlocking(1.5f);
+        Logger.LogInfo("Quitting the game (game/quit)");
+        Application.Quit();
+    }
+
     private void OnDestroy() {
+        Application.quitting -= OnApplicationQuitting;
         InputInjector.Clear();
     }
 }

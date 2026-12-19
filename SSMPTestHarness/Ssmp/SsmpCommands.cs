@@ -4,6 +4,7 @@ using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
 using SSMPTestHarness.Game;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace SSMPTestHarness.Ssmp;
 
@@ -17,14 +18,15 @@ internal sealed class SsmpCommands {
     }
 
     public void Register(CommandDispatcher d) {
-        d.RegisterSync("ssmp/status", "SSMP presence, connection, scene host flag.", _ => Ssmp.Status());
+        d.RegisterSync("ssmp/status",
+            "SSMP presence, connection, scene host, hosting, multiplayer menu and save folder state.", _ => Ssmp.Status());
         d.RegisterSync("ssmp/players", "Remote players known to this client (local player excluded).", _ =>
             new JObject {
                 ["connected"] = Ssmp.Present && SafeConnected(),
                 ["players"] = Ssmp.Players(),
                 ["localScene"] = GameCommands.CurrentScene(),
-                ["localPosition"] = HeroController.instance != null
-                    ? GameCommands.Vec(HeroController.instance.transform.position)
+                ["localPosition"] = HeroController.UnsafeInstance != null
+                    ? GameCommands.Vec(HeroController.UnsafeInstance.transform.position)
                     : null
             });
         d.RegisterSync("ssmp/command",
@@ -35,20 +37,32 @@ internal sealed class SsmpCommands {
                 Ssmp.SubmitChat(text);
                 return new JObject { ["submitted"] = text, ["lastEventSeq"] = _plugin.Events.LastSeq };
             });
+        d.Register("ssmp/open-menu",
+            "Open SSMP's multiplayer menu from the main menu, exactly like its 'Start Multiplayer' button. Args: wait=true.",
+            OpenMenu);
+        d.Register("ssmp/close-menu",
+            "Leave SSMP's multiplayer menu like pressing Pause in it (switches back to the default save folder).",
+            CloseMenu);
         d.Register("ssmp/connect",
-            "Connect to an SSMP server like the multiplayer menu does. Args: address, port=26960, username, " +
-            "transport=Udp, wait=true, skipIfConnected=true, slot? (save slot to load when SSMP asks for one, i.e. server " +
-            "without full sync).",
+            "Connect to an SSMP server. Args: address, port=26960, username, transport=Udp, path=ui|direct, " +
+            "slot? (save slot to pick when SSMP shows its slot selection, i.e. server without full sync), wait=true, " +
+            "skipIfConnected=true. path=ui (default) runs SSMP's Connect-button handler (save folder gating included).",
             Connect);
         d.Register("ssmp/host",
-            "Host an SSMP server in this game and connect to it. Args: port=26960, username, transport=Udp, " +
-            "slot? (when at the main menu: load this save first, as SSMP's host flow does), fullSync? (set SSMP's " +
-            "'full synchronisation' mod setting first; entity sync needs it), wait=true, skipIfConnected=true.",
+            "Host an SSMP server in this game and connect to it. Args: slot, username, port=26960, transport=Udp, " +
+            "fullSync?, path=ui|direct, wait=true, skipIfConnected=true. path=ui (default, main menu only) runs SSMP's " +
+            "Host-button handler and then picks the save slot in SSMP's slot selection; path=direct raises SSMP's " +
+            "host/connect events directly (the old path; also works in-game).",
             Host);
-        d.RegisterSync("ssmp/disconnect", "Disconnect the SSMP client.", _ => {
-            Ssmp.Disconnect();
-            return new JObject { ["disconnected"] = true };
-        });
+        d.RegisterSync("ssmp/disconnect",
+            "Leave the session like SSMP's own return-to-menu path. Args: stopServer=true (also stop a hosted server).",
+            req => {
+                if (!SafeConnected() && Ssmp.IsHosting() != true) {
+                    return new JObject { ["wasConnected"] = false, ["wasHosting"] = false, ["noop"] = true };
+                }
+
+                return Ssmp.Disconnect(req.Bool("stopServer") ?? true);
+            });
     }
 
     private bool SafeConnected() {
@@ -59,8 +73,81 @@ internal sealed class SsmpCommands {
         }
     }
 
+    private static bool AtMainMenu() {
+        var gm = GameManager.UnsafeInstance;
+        return gm != null && gm.GameState == GameState.MAIN_MENU;
+    }
+
+    private static bool SaveProfilesShown() {
+        var ui = UIManager._instance;
+        return ui != null && ui.menuState == MainMenuState.SAVE_PROFILES;
+    }
+
+    private static SaveSlotButton? SlotButton(int slot) {
+        var ui = UIManager._instance;
+        if (ui == null) return null;
+        return slot switch { 1 => ui.slotOne, 2 => ui.slotTwo, 3 => ui.slotThree, 4 => ui.slotFour, _ => null };
+    }
+
     private IEnumerator WaitConnected(CommandRequest req) {
         while (!req.Cancelled && !SafeConnected()) yield return null;
+    }
+
+    private IEnumerator OpenMenu(CommandRequest req) {
+        if (!AtMainMenu()) throw new HarnessException("wrong_state", "The multiplayer menu can only be opened from the main menu");
+        if (Ssmp.MultiplayerMenuOpen() != true) Ssmp.OpenMultiplayerMenu();
+        if (req.Bool("wait") ?? true) {
+            while (!req.Cancelled && Ssmp.MultiplayerMenuOpen() != true) yield return null;
+        }
+
+        req.Result = Ssmp.Status();
+    }
+
+    private IEnumerator CloseMenu(CommandRequest req) {
+        if (Ssmp.MultiplayerMenuOpen() != true) {
+            req.Result = new JObject { ["wasOpen"] = false };
+            yield break;
+        }
+
+        Ssmp.CloseMultiplayerMenu();
+        while (!req.Cancelled && Ssmp.MultiplayerMenuOpen() == true) yield return null;
+        req.Result = new JObject { ["wasOpen"] = true, ["ssmp"] = Ssmp.Status() };
+    }
+
+    /// <summary>Waits for SSMP's save slot selection (after the save folder swap) and picks the slot like a click.</summary>
+    private IEnumerator PickSlotWhenShown(CommandRequest req, int slot, float maxSeconds) {
+        var start = Time.realtimeSinceStartup;
+        while (!req.Cancelled && Time.realtimeSinceStartup - start < maxSeconds) {
+            if (!AtMainMenu()) yield break; // already entering the game (e.g. full sync)
+            if (SaveProfilesShown()) {
+                // Wait until the slot's preview has loaded, then check it holds a save.
+                var button = SlotButton(slot);
+                var stateStart = Time.realtimeSinceStartup;
+                while (button != null && !req.Cancelled && Time.realtimeSinceStartup - stateStart < 10f &&
+                       button.saveFileState is SaveSlotButton.SaveFileStates.NotStarted
+                           or SaveSlotButton.SaveFileStates.OperationInProgress) {
+                    yield return null;
+                }
+
+                yield return new WaitForSecondsRealtime(0.5f);
+                var state = button != null ? button.saveFileState : SaveSlotButton.SaveFileStates.LoadedStats;
+                if (state != SaveSlotButton.SaveFileStates.LoadedStats) {
+                    // Back out of SSMP's slot selection like its Back button, so the menus stay consistent.
+                    Ssmp.SaveMenuBack();
+                    throw new HarnessException("slot_unusable",
+                        $"Save slot {slot} is {state} in the active (multiplayer) save folder. Import saves " +
+                        "(importAnswer=yes in the flows, or '/mpsaves import') or pick another slot.",
+                        new JObject { ["saveFolder"] = Ssmp.SaveInfo()["saveDir"] });
+                }
+
+                if (AtMainMenu()) UIManager._instance.UIContinueGame(slot);
+                yield break;
+            }
+
+            yield return null;
+        }
+
+        throw new HarnessException("timeout", $"SSMP's save slot selection did not appear within {maxSeconds:0}s");
     }
 
     private IEnumerator Connect(CommandRequest req) {
@@ -69,6 +156,7 @@ internal sealed class SsmpCommands {
         var username = req.RequireStr("username");
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
+        var path = (req.Str("path") ?? "ui").ToLowerInvariant();
 
         if ((req.Bool("skipIfConnected") ?? true) && SafeConnected()) {
             var already = Ssmp.Status();
@@ -77,23 +165,25 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
-        Ssmp.Connect(address, port, username, transport);
+        if (path == "ui") Ssmp.ConnectViaUi(address, port, username, transport);
+        else if (path == "direct") Ssmp.Connect(address, port, username, transport);
+        else throw new HarnessException("bad_args", "path must be 'ui' or 'direct'");
+
         if (!(req.Bool("wait") ?? true)) {
-            req.Result = new JObject { ["started"] = true };
+            req.Result = new JObject { ["started"] = true, ["path"] = path };
             yield break;
         }
 
         yield return WaitConnected(req);
 
-        // Without full synchronisation SSMP opens the save-slot menu after connecting; pick the slot if given.
-        if (slot.HasValue && GameManager.instance != null && GameManager.instance.GameState == GameState.MAIN_MENU) {
-            yield return new WaitForSecondsRealtime(0.5f);
-            if (GameManager.instance.GameState == GameState.MAIN_MENU) {
-                UIManager.instance.UIContinueGame(slot.Value);
-            }
+        // Without full synchronisation SSMP shows its save slot selection after connecting; pick the slot if given.
+        if (slot.HasValue && AtMainMenu()) {
+            yield return PickSlotWhenShown(req, slot.Value, 20f);
         }
 
-        req.Result = Ssmp.Status();
+        var result = Ssmp.Status();
+        result["path"] = path;
+        req.Result = result;
     }
 
     private IEnumerator Host(CommandRequest req) {
@@ -101,7 +191,7 @@ internal sealed class SsmpCommands {
         var username = req.RequireStr("username");
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
-        var gm = GameManager.instance;
+        var path = (req.Str("path") ?? "ui").ToLowerInvariant();
 
         if ((req.Bool("skipIfConnected") ?? true) && SafeConnected()) {
             var already = Ssmp.Status();
@@ -110,23 +200,42 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
-        if (gm != null && gm.GameState == GameState.MAIN_MENU) {
-            if (!slot.HasValue) {
-                throw new HarnessException("bad_args", "At the main menu, ssmp/host needs 'slot' (save to host)");
-            }
-
-            // SSMP's UI starts the server when the save slot is chosen; mirror that order.
-            UIManager.instance.UIContinueGame(slot.Value);
-        }
-
         var fullSync = req.Bool("fullSync");
         if (fullSync.HasValue) Ssmp.SetFullSync(fullSync.Value);
 
-        Ssmp.Host(port, username, transport);
+        // The UI path needs the main menu (SSMP refuses hosting from a single-player game).
+        if (path == "ui" && !AtMainMenu()) {
+            throw new HarnessException("wrong_state",
+                "path=ui hosts from the main menu only; use path=direct to host from inside a game");
+        }
+
+        switch (path) {
+            case "ui":
+                if (!slot.HasValue) throw new HarnessException("bad_args", "path=ui needs 'slot'");
+                Ssmp.HostViaUi(port, username, transport);
+                yield return PickSlotWhenShown(req, slot.Value, 25f);
+                break;
+            case "direct":
+                if (AtMainMenu()) {
+                    if (!slot.HasValue) {
+                        throw new HarnessException("bad_args", "At the main menu, ssmp/host needs 'slot' (save to host)");
+                    }
+
+                    UIManager._instance.UIContinueGame(slot.Value);
+                }
+
+                Ssmp.Host(port, username, transport);
+                break;
+            default:
+                throw new HarnessException("bad_args", "path must be 'ui' or 'direct'");
+        }
+
         if (req.Bool("wait") ?? true) {
             yield return WaitConnected(req);
         }
 
-        req.Result = Ssmp.Status();
+        var result = Ssmp.Status();
+        result["path"] = path;
+        req.Result = result;
     }
 }

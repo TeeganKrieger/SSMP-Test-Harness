@@ -183,7 +183,7 @@ internal sealed class EntityCommands {
                 new JArray(Enum.GetNames(typeof(AttackTypes)).Cast<object>().ToArray()));
         }
 
-        var hero = HeroController.instance;
+        var hero = HeroController.UnsafeInstance;
         var fromHero = req.Bool("fromHero") ?? true;
         var hit = new HitInstance {
             // SSMP treats hits whose source is the local hero (or unknown) as local hits that it synchronises.

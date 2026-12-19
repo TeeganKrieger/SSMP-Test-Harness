@@ -32,7 +32,7 @@ internal sealed class MiscCommands {
                 return new JObject { ["logged"] = msg, ["lastEventSeq"] = _plugin.Events.LastSeq };
             });
         d.Register("screenshot",
-            "Capture the screen. Args: format=jpg|png, quality=75, maxWidth=1280. Returns base64 in 'data'.",
+            "Capture the screen. Args: format=jpg|png, quality=60, maxWidth=640. Returns base64 in 'data'.",
             Screenshot);
     }
 
@@ -58,8 +58,8 @@ internal sealed class MiscCommands {
     private IEnumerator Screenshot(CommandRequest req) {
         var format = (req.Str("format") ?? "jpg").ToLowerInvariant();
         if (format != "jpg" && format != "png") throw new HarnessException("bad_args", "format must be jpg or png");
-        var quality = Mathf.Clamp(req.Int("quality") ?? 75, 10, 100);
-        var maxWidth = Mathf.Clamp(req.Int("maxWidth") ?? 1280, 64, 7680);
+        var quality = Mathf.Clamp(req.Int("quality") ?? 60, 10, 100);
+        var maxWidth = Mathf.Clamp(req.Int("maxWidth") ?? 640, 64, 7680);
 
         // Must capture after rendering completed.
         yield return new WaitForEndOfFrame();
