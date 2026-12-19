@@ -288,6 +288,16 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                 continue;
             }
 
+            // "print": a path into the step's result (e.g. "result" or "result.gridText"); printed to stdout.
+            if ((string?) raw["print"] is { } printPath && outcome.Saved != null) {
+                if (JsonPath.TrySelect(outcome.Saved, printPath, out var printed) && printed != null) {
+                    var text = printed is JsonObject po && po["rows"] is JsonArray
+                        ? Program.MapText(po)
+                        : printed is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : printed.ToJsonString(Json.Pretty);
+                    foreach (var line in text.TrimEnd().Split('\n')) output.WriteLine("         | " + line);
+                }
+            }
+
             if (outcome.Saved != null && (string?) raw["saveAs"] is { } saveAs) {
                 _context[saveAs] = outcome.Saved.DeepClone();
             }

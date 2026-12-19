@@ -36,6 +36,8 @@ public static class Program {
           harness ssmp-server start|stop|status|input [LINE] [--path DLL] [--port 26960] [--daemon URL]
           harness validate <scenario-or-flow.json>... [--expand]
               Check files statically; --expand prints them with includes/flows expanded.
+          harness map [instance] [--json] [--cell 1] [--width 80] [--height 40] [--radius 30] [--daemon URL]
+              ASCII grid of the scene around the hero (default) or the compact JSON map (--json).
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -65,6 +67,7 @@ public static class Program {
                 "flows" => ListFlows(),
                 "status" => await Status(args),
                 "selftest" => SelfTest.Run(),
+                "map" => await MapCommand(args),
                 "token" => TokenCommand(args),
                 "--version" or "version" => PrintVersion(),
                 _ => throw new UsageException($"Unknown command '{argv[0]}'")
@@ -496,6 +499,61 @@ public static class Program {
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
     }
 
+    private static async Task<int> MapCommand(Args a) {
+        await using var backend = await Backend(a, allowInProcess: false);
+        var name = a.Positional.FirstOrDefault();
+        if (name == null) {
+            var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
+            if (connected.Count != 1) {
+                throw new CliError(connected.Count == 0 ? "No game instance connected" : $"Several instances connected ({string.Join(", ", connected)}); name one");
+            }
+
+            name = connected[0];
+        }
+
+        var json = a.Flag("json");
+        var args = new JsonObject { ["format"] = json ? "json" : "grid" };
+        foreach (var key in new[] { "cell", "width", "height", "radius" }) {
+            if (a.Option(key) is { } v && double.TryParse(v, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var d)) args[key] = d;
+        }
+
+        var resp = await backend.Call(name, "scene/map", args, 30000);
+        if ((bool?) resp["ok"] != true) {
+            Console.Error.WriteLine($"error: {resp["error"]?.ToJsonString(Json.Compact)}");
+            return 1;
+        }
+
+        var r = (JsonObject) resp["result"]!;
+        if (json) {
+            Console.WriteLine(r.ToJsonString(Json.Compact));
+            return 0;
+        }
+
+        Console.Write(MapText(r));
+        return 0;
+    }
+
+    /// <summary>Human/LLM-friendly rendering of a grid map result.</summary>
+    internal static string MapText(JsonObject r) {
+        var sb = new System.Text.StringBuilder();
+        var hero = r["hero"];
+        sb.AppendLine($"scene {r["scene"]}  bounds {r["bounds"]?.ToJsonString(Json.Compact)}  hero {hero?["pos"]?.ToJsonString(Json.Compact)} " +
+                      $"{hero?["state"]?.ToJsonString(Json.Compact)}  cell {r["cell"]}  origin(left,top) {r["origin"]?["left"]},{r["origin"]?["top"]}");
+        foreach (var row in (r["rows"] as JsonArray ?? [])) sb.AppendLine((string?) row);
+        sb.AppendLine($"legend: {r["legend"]}");
+        foreach (var t in (r["transitions"] as JsonArray ?? []).OfType<JsonObject>()) {
+            sb.AppendLine($"gate {t["name"]} ({t["side"]}) at x {t["x"]}..{Add(t["x"], t["w"])} y {t["y"]}..{Add(t["y"], t["h"])} -> {t["targetScene"]}/{t["targetGate"]}{((bool?) t["door"] == true ? " door" : "")}");
+        }
+
+        return sb.ToString();
+    }
+
+    private static string Add(JsonNode? a, JsonNode? b) =>
+        JsonPath.TryNumber(a, out var x) && JsonPath.TryNumber(b, out var y)
+            ? Math.Round(x + y, 2).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : "?";
+
     private static async Task<int> Status(Args a) {
         await using var backend = await Backend(a, allowInProcess: false);
         var names = a.Positional.Count > 0
@@ -634,7 +692,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 

@@ -1,0 +1,30 @@
+// Navigation without screenshots: load Bone_04 via left1, print the ASCII map, walk 20 units right with
+// hero/goto, then leave through a gate and assert the scene change. Single instance, no SSMP session needed.
+//   harness run scenarios/nav-smoke.json --instance game=pc-a [--var exitGate=right1]
+// Needs a save in game (e.g. after `harness flow host` or save/load).
+{
+  "name": "nav-smoke",
+  "description": "scene/map grid, hero/goto x+20, hero/goto through a gate with scene change.",
+  "instances": { "game": "pc-a" },
+  "vars": { "scene": "Bone_04", "gate": "left1", "exitGate": "left1", "walk": 20 },
+  "timeoutMs": 300000,
+  "setup": [
+    { "do": "waitInstances", "timeoutMs": 60000 },
+    { "include": "flow:load-scene", "with": { "on": "game", "scene": "${scene}", "gate": "${gate}" } }
+  ],
+  "steps": [
+    { "do": "call", "on": "game", "command": "scene/map", "name": "grid map around the hero",
+      "args": { "format": "grid", "cell": 1, "width": 80, "height": 30 }, "saveAs": "map", "print": "result",
+      "expect": [ { "path": "result.rows", "op": "exists" }, { "path": "result.transitions[?name=${exitGate}]", "op": "exists" } ] },
+    { "do": "call", "on": "game", "command": "scene/map", "name": "json map (compact)", "saveAs": "jmap",
+      "args": { "format": "json", "radius": 25 },
+      "expect": [ { "path": "result.terrain", "op": "exists" }, { "path": "result.hero.pos", "op": "exists" } ] },
+    { "do": "call", "on": "game", "command": "status", "saveAs": "before" },
+    { "do": "call", "on": "game", "command": "hero/goto", "name": "walk 20 units right",
+      "args": { "dx": "${walk}", "tolerance": 0.75 }, "timeoutMs": 45000,
+      "saveAs": "walked", "print": "result" },
+    { "do": "assert", "name": "moved right by ~20",
+      "that": [ { "path": "walked.result.final[0]", "op": "gt", "value": "${before.result.hero.position.x}" } ] },
+    { "include": "flow:goto-gate", "with": { "on": "game", "gate": "${exitGate}" } }
+  ]
+}

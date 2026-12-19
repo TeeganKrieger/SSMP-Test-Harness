@@ -57,6 +57,7 @@ test.
 | --- | --- |
 | `SSMPTestHarness/` | BepInEx 5 plugin (netstandard2.1). Soft dependency on SSMP (reflection only). |
 | `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
+| `SSMPTestHarness/Shared/` | Unity-free logic (UI row labels, geometry, ASCII grid) compiled into both; `harness selftest` tests it. |
 | `flows/` | Reusable, state-verified flows (`harness flow NAME`): to-main-menu, open-multiplayer, host, join, walk-test, reset, quit. Shipped next to the binary. |
 | `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
 | `docs/nginx-ssmp-harness.conf` | Example nginx site (exposes only `/agent/`). |
@@ -210,10 +211,74 @@ like a one-step scenario, writes a report (`reports/flow-<name>-<ts>.json`) and 
 | `smoke-solo` | `slot=1`, `importAnswer=skip`, `scene`, `gate` | **Standard single-instance regression run**: reset → host (fullSync) → stand-up → walk-test → difficulty assist → `hero/damage` 2 ⇒ `damage_taken` raw 2 applied 1 → difficulty reset → load-scene Bone_04/left1 → `entities` count > 0 → to-main-menu with `save_location_changed active=default`. |
 | `reset` | | `input/clear`, time scale 1, `/difficulty reset` (sent while still connected, so the server gets it), then `to-main-menu`. |
 | `quit` | | `game/quit`, then waits until the instance's harness session is gone (the plugin says goodbye). |
+| `goto-gate` | `gate=right1` | `stand-up`, `hero/goto {gate}`, asserts the scene changed and the hero is back in gameplay. |
 
 Use flows from scenarios with `{"include": "flow:host", "with": {"on": "host", "slot": "${hostSlot}"}}` (see
 *Scenario format*); `scenarios/common/bringup.json` is built that way. Flows look for `HARNESS_FLOWS`, then
 `./flows`, then `flows/` next to the binary.
+
+### Driving without screenshots
+
+`scene/map` describes the scene around the hero from game data, and `hero/goto` walks there with injected input.
+Together they let an agent navigate from text, without images.
+
+```sh
+harness map pc-a                              # ASCII grid around the hero + gate list (cheapest to read)
+harness map pc-a --cell 0.5 --width 120 --height 50
+harness map pc-a --json --radius 25           # compact geometry (boxes/polylines), hazards, gates, ...
+harness call pc-a hero/goto '{"dx": 20}'      # walk 20 units right (x for absolute, y optional)
+harness call pc-a hero/goto '{"gate": "right1"}' --timeout 60000   # leave through a gate, wait for the new scene
+harness flow goto-gate --var gate=left1
+harness run scenarios/nav-smoke.json --instance game=pc-a
+```
+
+Grid (`format: "grid"`, default `cell=1` unit, `width=80` x `height=40` cells centred on the hero, max 160x80);
+row 0 is the top, `origin.left/top` give the world position of the top-left corner:
+
+```
+........................................
+.....######.............................
+D.........H..........E..........^^^...D.
+########################=====###########
+```
+
+| Symbol | Meaning | Source in the game |
+| --- | --- | --- |
+| `#` | solid terrain | non-trigger colliders on the hero's ground layers, mask `0x2100` = layers 8 (`TERRAIN`) and 13 (what `HeroController` uses for ground checks); one `Physics2D.OverlapBox` per cell |
+| `=` | one-way platform | collider used by a `PlatformEffector2D` with `useOneWay` |
+| `^` | hazard | `DamageHero` with `hazardType` not `NON_HAZARD`/`ENEMY` (SPIKES, ACID, LAVA, PIT, COAL, ZAP, SINK, STEAM, RESPAWN_PIT, ...) |
+| `D` | transition | `TransitionPoint` collider (gate names: `left1`, `right1`, `top1`, `bot1`, `door...`) |
+| `B` | bench | `RestBench`, `BellBench` |
+| `I` | interactable | `NPCControlBase` and other `InteractableBase`, `Lever`, `BridgeLever`, `Breakable` |
+| `E` | enemy | alive, active `HealthManager` (collider bounds) |
+| `P` | other player | SSMP remote players in the local scene |
+| `H` | hero | hero collider bounds |
+
+The grid result also lists the gates (`transitions`: name, side, bounds, `targetScene`, `targetGate`, `door`).
+JSON (`format: "json"`, `radius=30` around the hero or `around: [x, y]`, `include` to pick parts): `scene`,
+`bounds` (`GameManager.sceneWidth/Height`, origin 0,0), `hero` (`pos`, `vel`, `box`, `facing`, `state` flags:
+onGround, jumping, falling, dashing, touchingWall, wallSliding, wallClinging, swimming, transitioning, atBench,
+noInput, ...), `terrain` (`{x,y,w,h}` boxes; `{poly:[[x,y],...]}` / `{line:[...]}` simplified with
+Douglas-Peucker at `simplify=0.25`; `oneWay`), `hazards`, `transitions`, `interactables`, `enemies` (bounds, hp,
+`ssmpId`), `players`. Coordinates are world units (the hero is about 1 unit wide and 2.5 tall).
+
+`hero/goto` is a greedy controller, not a path finder. It holds Left/Right toward the target and jumps (≈0.45 s
+press) when:
+
+* a solid wall is right ahead,
+* there is no ground ahead and the target is further on,
+* the target is above and close,
+* or progress stalls.
+
+It stops within `tolerance` (default 0.5) and fails with `stuck` after 2.5 s without progress (after two jumps),
+or with `timeout`. The error's `details` carry the final position. With `failIfNotReached=false` it returns
+`reached:false` instead.
+
+`{gate}` walks 3 units past a left/right gate, onto the centre of a bottom gate, presses Up at a door, or jumps
+under a top gate. It then waits until the new scene is entered.
+
+It does not: plan routes, use wall jumps, double jumps, dashes or the harpoon, avoid hazards or enemies, or know
+about moving platforms. Check the map first and use intermediate `x` targets.
 
 ### Local API (`/api`, loopback only)
 
@@ -247,8 +312,10 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `entities/damage` | target: `instanceId \| ssmpId \| path \| name`; `amount=1`, `attackType=Nail`, `method=hit\|takeDamage\|extra`, `direction=0`, `fromHero=true`, `ignoreInvulnerable=false` | `hit` = `HealthManager.Hit(HitInstance)` with the local hero as source (SSMP treats that as a local hit it synchronises). Returns `hpBefore`, `hpAfter`, `isDead`. |
 | `save/load` | `slot` (1-4), `via=ui\|gm`, `wait=true`, `skipIfInGame=false` | From the main menu: `UIManager.UIContinueGame(slot)` (or `GameManager.LoadGameFromUI(slot)`), waits for gameplay. |
 | `menu/main` | `save=true`, `wait=true` | `GameManager.ReturnToMainMenu`. |
+| `scene/map` | `format=json\|grid`, `radius=30`, `around=[x,y]`, `include=[...]`, `simplify=0.25`, grid: `cell=1`, `width=80`, `height=40` | See *Driving without screenshots*. |
+| `hero/goto` | `x` \| `dx` \| `gate`, `y?`, `tolerance=0.5`, `allowJump=true`, `failIfNotReached=true` | Greedy walker; see *Driving without screenshots*. Set `timeoutMs` on the call (e.g. 45000). |
 | `game/quit` | | Acknowledges, then (once the result is delivered, max ~3 s) sends `goodbye` and calls `Application.Quit()`. |
-| `ui/list` | `all=false`, `filter?` | Visible, interactable UI elements that have text: Unity `Selectable`s (Buttons, the game's MenuButtons, Toggles, ...) and anything with an `EventTrigger` reacting to click/submit (SSMP's own buttons and its "Start Multiplayer" entry). Each: `index`, `text` (all texts below it, `" \| "`-joined), `kind`, `path`, `screen` (pixel centre), `label` (leftmost non-clickable text in the same row under its parents, e.g. `"Damage dealt"` for the difficulty panel's `<`/`>`) and `row` (all such row texts, e.g. `"Damage dealt \| 150%"`). `all=true` includes hidden/disabled ones (`visible:false`/`interactable:false`). |
+| `ui/list` | `all=false`, `filter?` | Visible, interactable UI elements that have text: Unity `Selectable`s (Buttons, the game's MenuButtons, Toggles, ...) and anything with an `EventTrigger` reacting to click/submit (SSMP's own buttons and its "Start Multiplayer" entry). Each: `index`, `text` (all texts below it, `" \| "`-joined), `kind`, `path`, `screen` (pixel centre), `label` (leftmost non-clickable text in the same row, up to four parent levels up, e.g. `"Damage dealt"` for the difficulty panel's `<`/`>`), `value` (the nearest other text in the row, e.g. the stepper's `"100%"`) and `row` (all row texts, e.g. `"Damage dealt \| 100%"`). `all=true` includes hidden/disabled ones (`visible:false`/`interactable:false`). |
 | `ui/wait` | `stableMs=400`, `anyText?` (array of substrings), `text?` | Waits until the set of visible clickable elements is unchanged for `stableMs` (and one matching `anyText`/`text` is present); returns the list. Use after opening menus whose content loads asynchronously. |
 | `ui/click` | `text`, `label?`, `exact=false`, `index?` | `label` restricts to elements whose row label / row text contains it (e.g. `{"label":"Damage dealt","text":">"}` for a stepper). Case-insensitive substring match (a single whole-text match wins), or `exact`. Sends pointer enter/down/up/click/exit through `ExecuteEvents` (SSMP's `ButtonComponent` fires on pointer-up while hovered; Unity Buttons on click); falls back to `Button.onClick` / submit. `not_found` and `ambiguous` errors list the candidates in `error.details.candidates`. |
 | `time` | `scale?` (0.05–10) | Gets/sets `TimeManager.DebugTimeScale`. Speeds up waits; may affect SSMP timing, use with care. |
@@ -313,7 +380,8 @@ JSON with `//` comments and trailing commas allowed.
 Common fields: `do` (type), `id` (referenceable by `since`), `name` (label), `if` (run only if truthy),
 `skip` (skip if truthy), `continueOnFailure`, `optional` (a failed check is reported as skipped and its `saveAs`
 cleared, e.g. "wait 3 s for a dialog that may not appear"), `saveAs` (store the step's result in the context),
-`timeoutMs`. A step entry `{"include": "common/bringup.json"}` is replaced by the steps of that file (array, or
+`timeoutMs`, `print` (a path into the step's result, e.g. `"result"`, printed under the step line; a grid map
+result is rendered as text). A step entry `{"include": "common/bringup.json"}` is replaced by the steps of that file (array, or
 object with `steps`), resolved relative to the including file.
 
 | `do` | Fields | Passes when / saves |
@@ -386,6 +454,7 @@ event received from all sources during the run.
 
 | File | What it checks | Notes |
 | --- | --- | --- |
+| `nav-smoke.json` | Load Bone_04 via left1, print the grid map, JSON map, `hero/goto dx=20`, leave through `exitGate` (default left1) and assert the scene change | One instance in game; no SSMP needed. |
 | `smoke.json` | Harness basics on one instance: log capture round trip, input moves/jumps the hero, entities, screenshot | No SSMP needed. |
 | `difficulty.json` | Client runs `/difficulty assist` on itself → `difficulty_set` (`source: command`) + `difficulty_applied` (client), `difficulty_synced` (server: host log or SSMPServer); 2-mask hit → `damage_taken` raw 2 / applied 1; spikes absorbed by hazard protection; host's `/difficulty <client> normal` changes nothing (read-only view); `/difficulty reset` → no `damage_taken` | Profiles are client-owned and persisted in the client's `modsettings.json`; setup and teardown reset them. |
 | `teleport.json` | Host (admin) runs `/set allowteleport true`, non-admin client `/tp <host>` → `teleport_request`, `teleport` ok; same scene and positions within `tolerance`; with teleport off → `teleport_refused` | Set `clientScene`/`clientGate` for a cross-scene teleport. |
@@ -435,7 +504,8 @@ Verified in game: HTTPS through nginx with UnityWebRequest, `status`, `screensho
 while unfocused, `ssmp/command`, `ssmp/host` (direct and ui paths), `menu/main`, `ssmp/disconnect`, same-name
 reconnect keeping the name, `ui/list` + `ui/click` on SSMP buttons, `entities`, `entities/damage`, `hero/damage`
 (incl. hazard SPIKES), `scene/load` Bone_04/left1, flows open-multiplayer (importAnswer=yes), host (slot 1,
-fullSync) and to-main-menu. Everything else compiles but is unverified in game:
+fullSync), to-main-menu, stand-up, load-scene and smoke-solo; `ui/wait`, the `entities` `destroyed` list and the
+screenshot cost line. Everything else compiles but is unverified in game:
 
 * **Scene loading** builds a `GameManager.SceneLoadInfo` by hand; whether `BeginSceneTransition` needs more fields
   (e.g. a scene resource location) is unknown; `method=changeToScene` is the fallback. Loading without a valid gate
@@ -447,9 +517,9 @@ fullSync) and to-main-menu. Everything else compiles but is unverified in game:
 * **Two instances on one PC** (Steam relaunch, single-instance enforcement) is unverified; see above.
 * `isBossGuess` on entities is a heuristic; SSMP's own boss registry is not consulted.
 * `time` uses `TimeManager.DebugTimeScale`, which SSMP's networking may not tolerate well at high values.
-* Not yet run in game: `ui/wait`, row labels and `ui/click` by `label`, `entities` dead/`destroyed` handling,
-  `hero.atBench` and the stand-up/walk-test/difficulty/load-scene/smoke-solo flows, `ssmp/connect` `path=ui` and
-  the join flow, `game/quit` +
-  goodbye (a blocking HttpClient call inside `Application.quitting`; pinned self-signed certificates are not
-  honoured there, so goodbye then fails and the session just expires), and the flows built on them. The flows
-  were exercised against a simulated plugin only.
+* Not yet run in game: `scene/map` (layer choice, one-way detection, hazard/interactable discovery, polygon
+  simplification on real tilemap colliders), `hero/goto` (jump heuristics, stuck detection, gates, doors via Up),
+  the goto-gate flow and nav-smoke (exercised against a simulated plugin only); the row-label fix (`harness
+  selftest` checks the layout logic only); `ssmp/connect` `path=ui` and the join flow; `game/quit` + goodbye (a
+  blocking HttpClient call inside `Application.quitting`; pinned self-signed certificates are not honoured there,
+  so goodbye then fails and the session just expires).
