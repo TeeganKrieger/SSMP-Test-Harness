@@ -142,12 +142,15 @@ internal sealed class GameCommands {
             ["invulnerable"] = hc.cState?.invulnerable,
             ["onGround"] = hc.cState?.onGround,
             ["hazardRespawning"] = hc.cState?.hazardRespawning,
+            ["nearBench"] = hc.cState?.nearBench,
             ["transitionState"] = hc.transitionState.ToString(),
             ["acceptingInput"] = hc.acceptingInput,
             ["controlRelinquished"] = hc.controlReqlinquished
         };
         if (pd != null) {
             hero["health"] = pd.health;
+            // Sitting on a bench (PlayerData.atBench): no input accepted until a direction/jump press stands up.
+            hero["atBench"] = pd.atBench;
             hero["maxHealth"] = Try(() => pd.CurrentMaxHealth);
             hero["healthBlue"] = pd.healthBlue;
             hero["silk"] = pd.silk;

@@ -94,28 +94,68 @@ internal sealed class EntityCommands {
         }
     }
 
+    /// <summary>Last description of every entity listed or damaged (by instance id), to report entities that
+    /// were destroyed since (killed enemies are often deactivated or destroyed right away).</summary>
+    private static readonly Dictionary<int, JObject> LastSeen = new();
+
+    private static JObject RememberAndReturn(JObject described) {
+        Remember(described);
+        return described;
+    }
+
+    private static void Remember(JObject described) {
+        if (LastSeen.Count > 2000) LastSeen.Clear();
+        LastSeen[(int) described["instanceId"]!] = (JObject) described.DeepClone();
+    }
+
     private JToken List(CommandRequest req) {
         var includeInactive = req.Bool("includeInactive") ?? false;
         var includeDead = req.Bool("includeDead") ?? true;
         var nameFilter = req.Str("name");
         var ssmp = _plugin.Ssmp.EntityMap();
         var list = new JArray();
-        foreach (var hm in Find(includeInactive)) {
+        var present = new HashSet<int>();
+        // Always search inactive objects too: a killed enemy is usually deactivated, and includeDead (default true)
+        // should still show it. Inactive living objects only with includeInactive.
+        foreach (var hm in Find(true)) {
+            present.Add(hm.gameObject.GetInstanceID());
+            var active = hm.gameObject.activeInHierarchy;
             if (!includeDead && hm.isDead) continue;
+            if (!active && !includeInactive && !(includeDead && hm.isDead)) continue;
             if (nameFilter != null && hm.gameObject.name.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0) {
                 continue;
             }
 
-            list.Add(Describe(hm, ssmp));
+            var d = Describe(hm, ssmp);
+            Remember(d);
+            list.Add(d);
         }
 
-        return new JObject {
+        // Previously seen entities (matching the filter) whose objects no longer exist: destroyed, typically killed.
+        var destroyed = new JArray();
+        if (includeDead) {
+            foreach (var kv in LastSeen.ToList()) {
+                if (present.Contains(kv.Key)) continue;
+                var name = (string?) kv.Value["name"] ?? "";
+                if (nameFilter != null && name.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var copy = (JObject) kv.Value.DeepClone();
+                copy["destroyed"] = true;
+                destroyed.Add(copy);
+            }
+        }
+
+        var result = new JObject {
             ["scene"] = GameCommands.CurrentScene(),
             ["count"] = list.Count,
             ["entities"] = list,
             ["isSceneHost"] = SafeSceneHost()
         };
+        if (destroyed.Count > 0) result["destroyed"] = destroyed;
+        return result;
     }
+
+    /// <summary>Forget entities of unloaded scenes (called on scene change).</summary>
+    internal static void ForgetDestroyed() => LastSeen.Clear();
 
     private bool? SafeSceneHost() {
         try {
@@ -217,7 +257,7 @@ internal sealed class EntityCommands {
         }
 
         return new JObject {
-            ["target"] = Describe(hm, _plugin.Ssmp.EntityMap()),
+            ["target"] = RememberAndReturn(Describe(hm, _plugin.Ssmp.EntityMap())),
             ["method"] = method,
             ["hitResponse"] = response,
             ["hpBefore"] = before,

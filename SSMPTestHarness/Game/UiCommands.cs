@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -26,6 +27,8 @@ internal sealed class UiCommands {
         public string Kind = "";
         public bool Interactable;
         public bool Visible;
+        public string? Label;
+        public string? Row;
     }
 
     public void Register(CommandDispatcher d) {
@@ -41,18 +44,33 @@ internal sealed class UiCommands {
                 for (var i = 0; i < list.Count; i++) arr.Add(Describe(list[i], i));
                 return new JObject { ["count"] = list.Count, ["elements"] = arr };
             });
+        d.Register("ui/wait",
+            "Wait until the clickable UI has settled: the set of visible elements (texts and paths) is unchanged for " +
+            "stableMs=400 and, if given, an element matching anyText (array of substrings) / text is present. " +
+            "Returns the final list. Fails with timeout after the call's timeoutMs.",
+            WaitSettled);
         d.RegisterSync("ui/click",
             "Click a visible interactable UI element by its text. Args: text, exact=false (whole text, " +
-            "case-insensitive; otherwise substring), index? (pick among several matches, 0-based). Sends pointer " +
+            "case-insensitive; otherwise substring), label? (substring of the element's row label/row text, e.g. " +
+            "label='Damage dealt', text='>'), index? (pick among several matches, 0-based). Sends pointer " +
             "enter/down/up/click/exit like a mouse click; falls back to Button.onClick / submit.",
             req => {
                 var text = req.Str("text");
                 var exact = req.Bool("exact") ?? false;
                 var index = req.Int("index");
+                var label = req.Str("label");
                 var list = Collect(false);
+                if (!string.IsNullOrEmpty(label)) {
+                    list = list.Where(e => (e.Label != null && Contains(e.Label, label!)) ||
+                                           (e.Row != null && Contains(e.Row, label!))).ToList();
+                }
+
                 List<Element> matches;
                 if (string.IsNullOrEmpty(text)) {
-                    if (!index.HasValue) throw new HarnessException("bad_args", "ui/click needs 'text' (or 'index' into ui/list)");
+                    if (!index.HasValue && string.IsNullOrEmpty(label)) {
+                        throw new HarnessException("bad_args", "ui/click needs 'text' and/or 'label' (or 'index' into ui/list)");
+                    }
+
                     matches = list;
                 } else {
                     matches = list.Where(e => exact ? Equal(e.Text, text!) : Contains(e.Text, text!)).ToList();
@@ -64,8 +82,9 @@ internal sealed class UiCommands {
                 }
 
                 if (matches.Count == 0) {
-                    throw new HarnessException("not_found", $"No visible interactable UI element matches '{text}'",
-                        Candidates(list));
+                    throw new HarnessException("not_found",
+                        $"No visible interactable UI element matches text '{text}'{(label != null ? $" in row '{label}'" : "")}",
+                        Candidates(label != null ? Collect(false) : list));
                 }
 
                 Element target;
@@ -78,7 +97,7 @@ internal sealed class UiCommands {
                     target = matches[index.Value];
                 } else if (matches.Count > 1) {
                     throw new HarnessException("ambiguous",
-                        $"{matches.Count} UI elements match '{text}'; pass exact=true or index", Candidates(matches));
+                        $"{matches.Count} UI elements match '{text}'; pass label, exact=true or index", Candidates(matches));
                 } else {
                     target = matches[0];
                 }
@@ -91,9 +110,36 @@ internal sealed class UiCommands {
             });
     }
 
+    private IEnumerator WaitSettled(CommandRequest req) {
+        var stableMs = Mathf.Max(50, req.Int("stableMs") ?? 400);
+        var wanted = new List<string>();
+        if (req.Args["anyText"] is JArray arr) wanted.AddRange(arr.Select(t => (string?) t).OfType<string>());
+        if (req.Str("text") is { } single) wanted.Add(single);
+        string? lastSignature = null;
+        var stableSince = Time.realtimeSinceStartup;
+        List<Element> list;
+        while (true) {
+            list = Collect(false);
+            var signature = string.Join("\n", list.Select(e => e.Text + "@" + PathOf(e.Go)));
+            if (signature != lastSignature) {
+                lastSignature = signature;
+                stableSince = Time.realtimeSinceStartup;
+            }
+
+            var hasWanted = wanted.Count == 0 || list.Any(e => wanted.Any(w => Contains(e.Text, w)));
+            if (hasWanted && (Time.realtimeSinceStartup - stableSince) * 1000f >= stableMs) break;
+            if (req.Cancelled) yield break;
+            yield return new WaitForSecondsRealtime(0.05f);
+        }
+
+        var result = new JArray();
+        for (var i = 0; i < list.Count; i++) result.Add(Describe(list[i], i));
+        req.Result = new JObject { ["count"] = list.Count, ["elements"] = result };
+    }
+
     private static JObject Candidates(List<Element> list) => new() {
         ["candidates"] = new JArray(list.Take(50).Select((e, i) => (JToken) new JObject {
-            ["index"] = i, ["text"] = e.Text, ["path"] = PathOf(e.Go)
+            ["index"] = i, ["text"] = e.Text, ["label"] = e.Label, ["path"] = PathOf(e.Go)
         }))
     };
 
@@ -104,6 +150,8 @@ internal sealed class UiCommands {
             ["kind"] = e.Kind,
             ["path"] = PathOf(e.Go)
         };
+        if (e.Label != null) o["label"] = e.Label;
+        if (e.Row != null && e.Row != e.Label) o["row"] = e.Row;
         if (!e.Interactable) o["interactable"] = false;
         if (!e.Visible) o["visible"] = false;
         if (e.Go.transform is RectTransform rt) {
@@ -138,6 +186,8 @@ internal sealed class UiCommands {
             Add(result, trigger.gameObject, "EventTrigger", true, includeHidden);
         }
 
+        foreach (var e in result) FindRowLabel(e);
+
         // Stable order: top of the screen first, then left to right.
         return result.OrderByDescending(e => ScreenY(e.Go)).ThenBy(e => ScreenX(e.Go)).ToList();
     }
@@ -159,6 +209,51 @@ internal sealed class UiCommands {
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Row context for an element: texts in the same row (vertical centre within the element's height) found under
+    /// its parents (up to 4 levels), excluding its own texts and texts that belong to other clickable elements.
+    /// Label = the leftmost such text (e.g. "Damage dealt" for a stepper's "&lt;"/"&gt;"), Row = all of them.
+    /// </summary>
+    private static void FindRowLabel(Element e) {
+        if (e.Go.transform is not RectTransform rt) return;
+        var corners = new Vector3[4];
+        rt.GetWorldCorners(corners);
+        var cy = (corners[0].y + corners[2].y) / 2f;
+        var half = Mathf.Max(Mathf.Abs(corners[2].y - corners[0].y) / 2f, 1f);
+        var parent = e.Go.transform.parent;
+        for (var level = 0; level < 4 && parent != null; level++, parent = parent.parent) {
+            var found = new List<(float x, string text)>();
+            foreach (var t in parent.GetComponentsInChildren<Text>(false)) {
+                if (t == null || !t.isActiveAndEnabled || t.transform.IsChildOf(e.Go.transform)) continue;
+                if (BelongsToOtherClickable(t.transform, parent)) continue;
+                var clean = Spaces.Replace(RichText.Replace(t.text ?? "", ""), " ").Trim();
+                if (clean.Length == 0) continue;
+                var tc = new Vector3[4];
+                t.rectTransform.GetWorldCorners(tc);
+                var ty = (tc[0].y + tc[2].y) / 2f;
+                if (Mathf.Abs(ty - cy) > half) continue;
+                found.Add((tc[0].x, clean));
+            }
+
+            if (found.Count == 0) continue;
+            var ordered = found.OrderBy(f => f.x).Select(f => f.text).Distinct().ToList();
+            e.Label = ordered[0];
+            e.Row = string.Join(" | ", ordered);
+            return;
+        }
+    }
+
+    private static bool BelongsToOtherClickable(Transform t, Transform stopAt) {
+        for (var p = t; p != null && p != stopAt; p = p.parent) {
+            if (p.GetComponent<Selectable>() != null) return true;
+            var trig = p.GetComponent<EventTrigger>();
+            if (trig != null && trig.triggers.Any(x => x.eventID is EventTriggerType.PointerClick
+                    or EventTriggerType.PointerUp or EventTriggerType.Submit)) return true;
+        }
+
+        return false;
     }
 
     private static float ScreenY(GameObject go) => go.transform.position.y;

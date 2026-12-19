@@ -128,6 +128,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         var scene = GameCommands.CurrentScene();
         if (scene != _lastScene) {
             Events.AddState("scene.changed", new JObject { ["from"] = _lastScene, ["to"] = scene });
+            EntityCommands.ForgetDestroyed();
             _lastScene = scene;
         }
 
