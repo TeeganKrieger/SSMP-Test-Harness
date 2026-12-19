@@ -15,4 +15,10 @@
         <RollForward>Major</RollForward>
     </PropertyGroup>
 
+    <ItemGroup>
+        <!-- Ship the reusable flows next to the binary so `harness flow NAME` works from any directory. -->
+        <None Include="../flows/*.json" Link="flows/%(Filename)%(Extension)"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
 </Project>

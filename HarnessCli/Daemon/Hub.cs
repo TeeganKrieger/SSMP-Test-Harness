@@ -57,6 +57,7 @@ public sealed class Hub : IAsyncDisposable {
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new();
     private readonly ConcurrentDictionary<string, long> _lastEventSeqByProcess = new();
     private readonly object _helloLock = new();
+    private readonly ConcurrentDictionary<string, DateTime> _evicted = new();
     private readonly CancellationTokenSource _cts = new();
 
     public EventStore Events { get; } = new();
@@ -89,7 +90,30 @@ public sealed class Hub : IAsyncDisposable {
                 CloseSession(old, "replaced by new session of the same process");
             }
 
-            // Another live process already uses this name → give this one a unique name.
+            // Sessions of other processes that use the requested name: replace the stale ones (crashed/restarted game
+            // that never said goodbye) and, for the same machine, also one that still looks alive (typically a
+            // ghost long-poll of a process that just died). Only genuinely concurrent live processes get a "-2" name.
+            var machine = (string?) body["machine"];
+            var replaced = new List<string>();
+            var evictedRecently = _evicted.TryGetValue(processId, out var evictedAt) &&
+                                  DateTime.UtcNow - evictedAt < TimeSpan.FromMinutes(2);
+            foreach (var old in _sessions.Values
+                         .Where(s => string.Equals(s.Instance, requested, StringComparison.OrdinalIgnoreCase)).ToList()) {
+                var stale = IsStale(old);
+                var sameMachine = machine != null && string.Equals((string?) old.Hello["machine"], machine,
+                    StringComparison.OrdinalIgnoreCase);
+                // evictedRecently: this process was itself pushed out by a same-machine replacement while it was alive,
+                // so two live processes share the name; do not evict back (that would ping-pong).
+                if (stale || (sameMachine && !evictedRecently)) {
+                    if (!stale) _evicted[old.ProcessId] = DateTime.UtcNow;
+                    CloseSession(old, stale
+                        ? "replaced by a new process with the same name (old session stale)"
+                        : "replaced by a new process with the same name on the same machine");
+                    replaced.Add(old.ProcessId);
+                }
+            }
+
+            // Another live process still uses this name → give this one a unique name.
             var name = requested;
             var n = 2;
             while (_sessions.Values.Any(s => string.Equals(s.Instance, name, StringComparison.OrdinalIgnoreCase))) {
@@ -104,7 +128,8 @@ public sealed class Hub : IAsyncDisposable {
             };
             _sessions[session.SessionId] = session;
             Events.AddHarness("instance.connected", new JsonObject {
-                ["instance"] = name, ["requested"] = requested, ["hello"] = body.DeepClone()
+                ["instance"] = name, ["requested"] = requested, ["replacedProcesses"] = new JsonArray(
+                    replaced.Select(r => (JsonNode?) JsonValue.Create(r)).ToArray()), ["hello"] = body.DeepClone()
             });
             return new JsonObject {
                 ["session"] = session.SessionId,
@@ -235,6 +260,23 @@ public sealed class Hub : IAsyncDisposable {
     };
 
     // Housekeeping -----------------------------------------------------------------------------------------------------
+
+    /// <summary>A session counts as stale when no poll is open and it has not been seen for a few seconds (a live
+    /// plugin re-polls immediately), or when it has not been seen for over two poll intervals at all.</summary>
+    private static bool IsStale(AgentSession s) {
+        var idle = DateTime.UtcNow - s.LastSeen;
+        return (s.ActivePolls == 0 && idle > TimeSpan.FromSeconds(5)) || idle > TimeSpan.FromSeconds(55);
+    }
+
+    /// <summary>The plugin's process is quitting: drop its session right away.</summary>
+    public JsonObject Goodbye(string? sessionId, JsonObject? body) {
+        var s = sessionId != null && _sessions.TryGetValue(sessionId, out var found) ? found : null;
+        var processId = (string?) body?["processId"];
+        if (s == null && processId != null) s = _sessions.Values.FirstOrDefault(x => x.ProcessId == processId);
+        if (s == null) return new JsonObject { ["ok"] = true, ["known"] = false };
+        CloseSession(s, "goodbye (" + ((string?) body?["reason"] ?? "quit") + ")");
+        return new JsonObject { ["ok"] = true, ["known"] = true, ["instance"] = s.Instance };
+    }
 
     private void CloseSession(AgentSession s, string reason) {
         s.Closed = true;

@@ -11,6 +11,8 @@ public sealed class RunOptions {
     public Dictionary<string, string> VarOverrides { get; } = new();
     public string? ReportPath { get; set; }
     public bool Verbose { get; set; }
+    public bool NoScreenshots { get; set; }
+    public bool Quiet { get; set; }
 }
 
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
@@ -104,9 +106,11 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         _ct = cts.Token;
 
         BuildContext();
-        output.WriteLine($"Scenario: {name}  ({file})");
-        output.WriteLine($"Backend:  {backend.Description}");
-        output.WriteLine($"Roles:    {string.Join(", ", ((JsonObject) _context["instances"]!).Select(kv => $"{kv.Key}={kv.Value}"))}");
+        if (!options.Quiet) {
+            output.WriteLine($"Scenario: {name}  ({file})");
+            output.WriteLine($"Backend:  {backend.Description}");
+            output.WriteLine($"Roles:    {string.Join(", ", ((JsonObject) _context["instances"]!).Select(kv => $"{kv.Key}={kv.Value}"))}");
+        }
 
         string result = "passed";
         string? error = null;
@@ -167,7 +171,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             ["events"] = events
         };
 
-        output.WriteLine(
+        if (!options.Quiet) output.WriteLine(
             $"Result:   {result.ToUpperInvariant()}  ({counts.GetValueOrDefault("passed")} passed, {counts.GetValueOrDefault("failed")} failed, " +
             $"{counts.GetValueOrDefault("error")} errors, {counts.GetValueOrDefault("skipped")} skipped; " +
             $"teardown failures: {counts.GetValueOrDefault("teardown-failed") + counts.GetValueOrDefault("teardown-error")}) in {sw.Elapsed.TotalSeconds:0.0}s");
@@ -219,12 +223,12 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
 
             StepOutcome outcome;
             try {
-                if (raw["skip"] is { } skip && Assertions.Truthy(Interpolator.Apply(skip, _context))) {
+                if (raw["skip"] is { } skip && Condition(skip)) {
                     Record(phase, i, raw, "skipped", 0, "skip condition true", null, null);
                     continue;
                 }
 
-                if (raw["if"] is { } cond && !Assertions.Truthy(Interpolator.Apply(cond, _context))) {
+                if (raw["if"] is { } cond && !Condition(cond)) {
                     Record(phase, i, raw, "skipped", 0, "'if' condition false", null, null);
                     continue;
                 }
@@ -242,11 +246,28 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                 outcome = StepOutcome.Error($"{e.GetType().Name}: {e.Message}");
             }
 
+            // "optional": a failed check is not a failure; the step is reported as skipped and saveAs is cleared.
+            var optional = (bool?) raw["optional"] == true;
+            if (optional && outcome.Status == "failed") {
+                if ((string?) raw["saveAs"] is { } clear) _context.Remove(clear);
+                Record(phase, i, raw, "skipped", sw.ElapsedMilliseconds, "(optional) " + outcome.Message, null, outcome.Detail);
+                continue;
+            }
+
             if (outcome.Saved != null && (string?) raw["saveAs"] is { } saveAs) {
                 _context[saveAs] = outcome.Saved.DeepClone();
             }
 
+            JsonObject? shots = null;
+            if (outcome.Status is "failed" or "error" && phase != "teardown" && ScreenshotOnFailure) {
+                shots = await FailureScreenshots(raw, phase, i);
+            }
+
             Record(phase, i, raw, outcome.Status, sw.ElapsedMilliseconds, outcome.Message, outcome.Failures, outcome.Detail);
+            if (shots is { Count: > 0 }) {
+                ((JsonObject) _stepReports[^1]!)["screenshots"] = shots;
+                output.WriteLine($"         screenshots: {string.Join(", ", shots.Select(kv => (string?) kv.Value))}");
+            }
             if (outcome.Status is "failed" or "error" && (bool?) raw["continueOnFailure"] != true) {
                 ok = false;
                 if (abortOnFailure) return false;
@@ -256,8 +277,78 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         return ok;
     }
 
+    private bool ScreenshotOnFailure =>
+        !options.NoScreenshots && (bool?) scenario["screenshotOnFailure"] != false;
+
+    /// <summary>
+    /// A step condition ("if"/"skip"): a value (interpolated, then truthy), an assertion object
+    /// {"path", "op", "value"} evaluated against the scenario context, or an array of such assertions (all must hold).
+    /// </summary>
+    private bool Condition(JsonNode cond) {
+        // {"all": [c1, c2]} / {"any": [...]}: combinations of conditions (used when includes carry if/skip).
+        if (cond is JsonObject combo && combo.Count == 1 && combo["all"] is JsonArray all) {
+            return all.All(c => c == null || Condition(c));
+        }
+
+        if (cond is JsonObject combo2 && combo2.Count == 1 && combo2["any"] is JsonArray any) {
+            return any.Any(c => c != null && Condition(c));
+        }
+
+        var applied = Interpolator.Apply(cond, _context);
+        return applied switch {
+            JsonObject o when o.ContainsKey("op") || o.ContainsKey("path") || o.ContainsKey("left") =>
+                Assertions.Evaluate(_context, o).Pass,
+            JsonArray arr when arr.Count > 0 && arr.All(a => a is JsonObject) =>
+                arr.OfType<JsonObject>().All(a => Assertions.Evaluate(_context, a).Pass),
+            _ => Assertions.Truthy(applied)
+        };
+    }
+
+    /// <summary>Screenshots of the instances a failed step involved (or all roles), saved next to the report.</summary>
+    private async Task<JsonObject> FailureScreenshots(JsonObject raw, string phase, int index) {
+        var saved = new JsonObject();
+        List<string> roles;
+        try {
+            var on = Interpolator.Apply(raw["on"], _context);
+            roles = on switch {
+                JsonArray arr => arr.Select(n => (string) n!).ToList(),
+                JsonValue v when v.TryGetValue<string>(out var r) && r != "*" => [r],
+                _ => ((JsonObject) _context["instances"]!).Select(kv => kv.Key).ToList()
+            };
+        } catch (Exception) {
+            return saved;
+        }
+
+        var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ReportPath ?? "reports/x.json"))!, "screenshots");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        foreach (var role in roles.Distinct()) {
+            try {
+                var resp = await backend.Call(ResolveInstance(role), "screenshot", new JsonObject(), 15000);
+                if ((bool?) resp["ok"] != true || (string?) resp["result"]?["data"] is not { } data) continue;
+                Directory.CreateDirectory(dir);
+                var format = (string?) resp["result"]?["format"] ?? "jpg";
+                var path = Path.Combine(dir, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-fail-{phase}{index}-{Safe(role)}.{format}");
+                await File.WriteAllBytesAsync(path, Convert.FromBase64String(data), cts.Token);
+                saved[role] = path;
+            } catch (Exception) {
+                // best effort (instance gone, daemon unreachable, ...)
+            }
+        }
+
+        return saved;
+    }
+
+    private static string Safe(string s) => string.Concat(s.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
+
     private void Record(string phase, int index, JsonObject raw, string status, long ms, string? message, JsonArray? failures, JsonNode? detail) {
         var label = (string?) raw["name"] ?? (string?) raw["id"] ?? Describe(raw);
+        if (label.Contains("${", StringComparison.Ordinal)) {
+            try {
+                label = JsonPath.Stringify(Interpolator.ApplyString(label, _context)) ?? label;
+            } catch (Exception) {
+                // keep the raw label
+            }
+        }
         var rep = new JsonObject {
             ["phase"] = phase,
             ["index"] = index,
@@ -271,6 +362,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             ["detail"] = Truncate(detail?.DeepClone())
         };
         _stepReports.Add(rep);
+        if (options.Quiet && status is "passed" or "skipped") return;
+        if (status == "skipped" && !options.Verbose) return; // counted in the summary, listed in the report
         var tag = status switch { "passed" => "PASS", "failed" => "FAIL", "error" => "ERR ", _ => "SKIP" };
         output.WriteLine($"  [{phase}] {tag} {label} ({ms / 1000.0:0.0}s){(status != "passed" && message != null ? ": " + message : "")}");
         if (failures != null && status != "passed") {
@@ -367,15 +460,19 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var sw = Stopwatch.StartNew();
         List<string> missing;
         JsonArray instances;
+        // "absent": true waits until the instances are gone instead (e.g. after game/quit).
+        var absent = (bool?) step["absent"] == true;
         do {
             instances = await backend.Instances();
             var connected = instances.Select(i => ((string?) i?["instance"])?.ToLowerInvariant()).ToHashSet();
-            missing = names.Where(n => !connected.Contains(n.ToLowerInvariant())).ToList();
+            missing = names.Where(n => connected.Contains(n.ToLowerInvariant()) == absent).ToList();
             if (missing.Count == 0) return StepOutcome.Pass(instances);
             await Task.Delay(500, _ct);
         } while (sw.ElapsedMilliseconds < timeout);
 
-        return StepOutcome.Fail($"instances not connected after {timeout} ms: {string.Join(", ", missing)}", null, instances);
+        return StepOutcome.Fail(
+            $"instances {(absent ? "still connected" : "not connected")} after {timeout} ms: {string.Join(", ", missing)}",
+            null, instances);
     }
 
     private async Task<JsonObject> Call(string target, JsonObject step) {

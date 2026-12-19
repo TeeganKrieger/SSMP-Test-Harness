@@ -132,6 +132,11 @@ public sealed class DaemonServer : IAsyncDisposable {
             case "/agent/events":
                 RequireMethod(req, "POST");
                 return _hub.PostEvents(session, await ReadBody(req));
+            case "/agent/goodbye":
+                RequireMethod(req, "POST");
+                var bye = _hub.Goodbye(session, await ReadBody(req));
+                if ((bool?) bye["known"] == true) _log($"instance '{bye["instance"]}' said goodbye");
+                return bye;
             default:
                 throw new HubException(404, "not_found", "Unknown agent endpoint");
         }

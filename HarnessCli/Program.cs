@@ -18,15 +18,24 @@ public static class Program {
           harness serve [--listen 127.0.0.1:27960] [--token T]
               Run the daemon. Game plugins connect to /agent/ (normally via nginx); agents use /api/ locally.
           harness run <scenario.json>... [--report FILE] [--instance role=name]... [--var key=value]...
-                      [--daemon URL] [--no-daemon] [--verbose]
+                      [--daemon URL] [--no-daemon] [--verbose] [--no-screenshots]
               Run scenarios. Uses the daemon if one is running, otherwise hosts the hub in-process.
               Exit code 0 = all passed, 1 = a scenario failed, 2 = usage/infrastructure error.
           harness call <instance> <command> [json-args] [--timeout MS] [--out FILE] [--daemon URL]
               Send one command to a game instance and print the JSON response (--out writes screenshot data).
+          harness flow <name> [--instance NAME | --instance role=NAME]... [--var key=value]... [--report FILE]
+                      [--verbose] [--no-screenshots] [--daemon URL]
+              Run a reusable flow from flows/ (e.g. to-main-menu, open-multiplayer, host, join, walk-test, reset,
+              quit) on one instance (default: the only connected one). Prints one result line; exit codes as for run.
+          harness flows
+              List the available flows and their parameters.
+          harness status [instance] [--daemon URL]
+              One line per instance: game state, scene, hero position/health, SSMP state, save folder.
           harness instances [--daemon URL]
           harness events [--source NAME] [--since SEQ] [--kind KIND] [--limit N] [--follow] [--daemon URL]
           harness ssmp-server start|stop|status|input [LINE] [--path DLL] [--port 26960] [--daemon URL]
-          harness validate <scenario.json>...
+          harness validate <scenario-or-flow.json>... [--expand]
+              Check files statically; --expand prints them with includes/flows expanded.
           harness token [--regenerate]
               Print (creating if needed) the shared secret to put in the plugin config.
 
@@ -40,8 +49,8 @@ public static class Program {
             return argv.Length == 0 ? 2 : 0;
         }
 
-        var args = new Args(argv.Skip(1));
         try {
+            var args = new Args(argv.Skip(1));
             return argv[0] switch {
                 "serve" => await Serve(args),
                 "run" => await Run(args),
@@ -50,6 +59,9 @@ public static class Program {
                 "events" => await Events(args),
                 "ssmp-server" => await SsmpServer(args),
                 "validate" => Validate(args),
+                "flow" => await Flow(args),
+                "flows" => ListFlows(),
+                "status" => await Status(args),
                 "token" => TokenCommand(args),
                 "--version" or "version" => PrintVersion(),
                 _ => throw new UsageException($"Unknown command '{argv[0]}'")
@@ -57,6 +69,9 @@ public static class Program {
         } catch (UsageException e) {
             Console.Error.WriteLine($"error: {e.Message}\n");
             Console.Error.WriteLine(Usage);
+            return 2;
+        } catch (CliError e) {
+            Console.Error.WriteLine($"error: {e.Message}");
             return 2;
         } catch (HubException e) {
             Console.Error.WriteLine($"error: {e.Code}: {e.Message}");
@@ -113,30 +128,110 @@ public static class Program {
         CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true
     };
 
-    private static JsonObject LoadScenario(string path) {
+    internal static JsonObject LoadScenario(string path) {
         var node = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson);
         var scenario = node as JsonObject ?? throw new UsageException($"{path}: scenario must be a JSON object");
+        return ExpandScenario(scenario, path);
+    }
+
+    private static JsonObject ExpandScenario(JsonObject scenario, string path) {
+        var includedVars = new JsonObject();
+        var counter = 0;
         foreach (var phase in new[] { "setup", "steps", "teardown" }) {
-            if (scenario[phase] is JsonArray steps) scenario[phase] = ExpandIncludes(steps, path, 0);
+            if (scenario[phase] is JsonArray steps) scenario[phase] = ExpandIncludes(steps, path, 0, includedVars, ref counter);
+        }
+
+        // Var defaults declared by included flows apply unless the scenario sets them itself.
+        if (includedVars.Count > 0) {
+            var vars = scenario["vars"] as JsonObject ?? new JsonObject();
+            foreach (var (k, v) in includedVars) {
+                if (!vars.ContainsKey(k)) vars[k] = v?.DeepClone();
+            }
+
+            scenario["vars"] = vars;
         }
 
         return scenario;
     }
 
+    /// <summary>Directory with the reusable flows: HARNESS_FLOWS, else ./flows, else flows/ next to the binary.</summary>
+    internal static string FlowsDir() {
+        var env = Environment.GetEnvironmentVariable("HARNESS_FLOWS");
+        if (!string.IsNullOrEmpty(env)) return env;
+        if (Directory.Exists("flows")) return Path.GetFullPath("flows");
+        return Path.Combine(AppContext.BaseDirectory, "flows");
+    }
+
+    private static string ResolveInclude(string include, string file) {
+        // "flow:name" (or "flows/name" when no such relative file) refers to the shared flows directory.
+        if (include.StartsWith("flow:", StringComparison.Ordinal)) {
+            var name = include[5..];
+            return Path.Combine(FlowsDir(), name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json");
+        }
+
+        return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, include);
+    }
+
     /// <summary>
     /// Replaces {"include": "file.json"} entries with the steps of that file (a JSON array of steps, or an object
-    /// with "steps"). Paths are relative to the including file.
+    /// with "steps"). Paths are relative to the including file; "flow:NAME" points into the flows directory.
+    /// An included object may declare "params" (load-time parameters, referenced as ${param.NAME} and overridden by
+    /// the include's "with") and "vars" (runtime var defaults merged into the scenario). ${param._} is a unique
+    /// prefix per include, for ids/saveAs names inside the included steps.
     /// </summary>
-    private static JsonArray ExpandIncludes(JsonArray steps, string file, int depth) {
+    private static JsonArray ExpandIncludes(JsonArray steps, string file, int depth, JsonObject includedVars, ref int counter) {
         if (depth > 8) throw new UsageException($"{file}: includes nested too deeply");
         var result = new JsonArray();
         foreach (var step in steps) {
             if (step is JsonObject o && (string?) o["include"] is { } include) {
-                var target = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, include);
+                var target = ResolveInclude(include, file);
+                if (!File.Exists(target)) throw new UsageException($"{file}: include '{include}' not found ({target})");
                 var included = JsonNode.Parse(File.ReadAllText(target), documentOptions: ScenarioJson);
                 var inner = included as JsonArray ?? included?["steps"] as JsonArray ??
                             throw new UsageException($"{target}: include must be an array of steps or have 'steps'");
-                foreach (var s in ExpandIncludes((JsonArray) inner.DeepClone(), target, depth + 1)) result.Add(s?.DeepClone());
+                var includedObj = included as JsonObject;
+                var parameters = new Dictionary<string, JsonNode?>();
+                if (includedObj?["params"] is JsonObject declared) {
+                    foreach (var (k, v) in declared) parameters[k] = v?.DeepClone();
+                }
+
+                if (o["with"] is JsonObject with) {
+                    foreach (var (k, v) in with) {
+                        if (!parameters.ContainsKey(k) && includedObj?["params"] is JsonObject) {
+                            throw new UsageException($"{file}: include '{include}' has no parameter '{k}' " +
+                                                     $"(declared: {string.Join(", ", parameters.Keys)})");
+                        }
+
+                        parameters[k] = v?.DeepClone();
+                    }
+                }
+
+                parameters["_"] = JsonValue.Create($"{Path.GetFileNameWithoutExtension(target).Replace('-', '_')}{++counter}_");
+                if (includedObj?["vars"] is JsonObject flowVars) {
+                    foreach (var (k, v) in flowVars) {
+                        if (!includedVars.ContainsKey(k)) includedVars[k] = v?.DeepClone();
+                    }
+                }
+
+                var substituted = (JsonArray) SubstituteParams(inner.DeepClone(), parameters, target)!;
+                var expanded = ExpandIncludes(substituted, target, depth + 1, includedVars, ref counter);
+                // Steps of an include inherit "if"/"skip" (combined with their own) and continueOnFailure.
+                foreach (var s in expanded) {
+                    var copy = s?.DeepClone();
+                    if (copy is JsonObject co) {
+                        if (o["if"] is { } cond) {
+                            co["if"] = co["if"] is { } own ? new JsonObject { ["all"] = new JsonArray(cond.DeepClone(), own.DeepClone()) } : cond.DeepClone();
+                        }
+
+                        if (o["skip"] is { } skip) {
+                            co["skip"] = co["skip"] is { } own ? new JsonObject { ["any"] = new JsonArray(skip.DeepClone(), own.DeepClone()) } : skip.DeepClone();
+                        }
+
+                        if (o["continueOnFailure"] is { } cof && co["continueOnFailure"] is null) co["continueOnFailure"] = cof.DeepClone();
+                    }
+
+                    result.Add(copy);
+                }
             } else {
                 result.Add(step?.DeepClone());
             }
@@ -145,15 +240,56 @@ public static class Program {
         return result;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex ParamRef = new(@"\$\{param\.([A-Za-z0-9_]+)\}");
+
+    private static JsonNode? SubstituteParams(JsonNode? node, Dictionary<string, JsonNode?> parameters, string file) {
+        switch (node) {
+            case JsonObject obj: {
+                var copy = new JsonObject();
+                foreach (var (k, v) in obj) copy[k] = SubstituteParams(v, parameters, file);
+                return copy;
+            }
+            case JsonArray arr:
+                return new JsonArray(arr.Select(e => SubstituteParams(e, parameters, file)).ToArray());
+            case JsonValue v when v.TryGetValue<string>(out var s) && s.Contains("${param.", StringComparison.Ordinal): {
+                JsonNode? Lookup(string name) => parameters.TryGetValue(name, out var val)
+                    ? val
+                    : throw new UsageException($"{file}: unknown parameter '${{param.{name}}}'");
+                var whole = ParamRef.Match(s);
+                if (whole.Success && whole.Index == 0 && whole.Length == s.Length) {
+                    return Lookup(whole.Groups[1].Value)?.DeepClone(); // keep the typed value
+                }
+
+                return JsonValue.Create(ParamRef.Replace(s, m => {
+                    var val = Lookup(m.Groups[1].Value);
+                    return val is JsonValue jv && jv.TryGetValue<string>(out var str) ? str : val?.ToJsonString() ?? "";
+                }));
+            }
+            default:
+                return node?.DeepClone();
+        }
+    }
+
     private static int Validate(Args a) {
         if (a.Positional.Count == 0) throw new UsageException("validate needs at least one scenario file");
         var bad = 0;
         foreach (var file in a.Positional) {
             try {
-                var problems = ScenarioRunner.Validate(LoadScenario(file));
+                var scenario = LoadScenario(file);
+                // A flow (has "params") is validated as `harness flow` would run it.
+                if (scenario.ContainsKey("params")) {
+                    scenario = ExpandScenario(new JsonObject {
+                        ["name"] = $"flow {Path.GetFileNameWithoutExtension(file)}",
+                        ["instances"] = new JsonObject { ["game"] = "game" },
+                        ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(file) })
+                    }, Path.GetFullPath(file));
+                }
+
+                if (a.Flag("expand")) Console.WriteLine(scenario.ToJsonString(Json.Pretty));
+                var problems = ScenarioRunner.Validate(scenario);
                 Console.WriteLine(problems.Count == 0 ? $"OK    {file}" : $"FAIL  {file}\n  - {string.Join("\n  - ", problems)}");
                 if (problems.Count > 0) bad++;
-            } catch (Exception e) when (e is JsonException or IOException) {
+            } catch (Exception e) when (e is JsonException or IOException or UsageException or CliError) {
                 Console.WriteLine($"FAIL  {file}\n  - {e.Message}");
                 bad++;
             }
@@ -183,7 +319,7 @@ public static class Program {
             scenarios.Add((file, s));
         }
 
-        var options = new RunOptions { Verbose = a.Flag("verbose") };
+        var options = new RunOptions { Verbose = a.Flag("verbose"), NoScreenshots = a.Flag("no-screenshots") };
         foreach (var kv in a.Options("instance")) {
             var (k, v) = SplitKv(kv, "--instance");
             options.InstanceOverrides[k] = v;
@@ -261,6 +397,152 @@ public static class Program {
         return (bool?) resp["ok"] == true ? 0 : 1;
     }
 
+    private static string FlowPath(string name) {
+        if (File.Exists(name)) return name;
+        var path = Path.Combine(FlowsDir(), name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json");
+        if (!File.Exists(path)) {
+            throw new CliError($"Unknown flow '{name}' (looked in {FlowsDir()}; set HARNESS_FLOWS to override)");
+        }
+
+        return path;
+    }
+
+    private static int ListFlows() {
+        var dir = FlowsDir();
+        if (!Directory.Exists(dir)) throw new CliError($"No flows directory ({dir}); set HARNESS_FLOWS");
+        foreach (var file in Directory.GetFiles(dir, "*.json").OrderBy(f => f)) {
+            try {
+                var flow = JsonNode.Parse(File.ReadAllText(file), documentOptions: ScenarioJson) as JsonObject;
+                var vars = flow?["vars"] as JsonObject;
+                var varText = vars is { Count: > 0 }
+                    ? "  vars: " + string.Join(" ", vars.Select(kv => $"{kv.Key}={kv.Value?.ToJsonString(Json.Compact)}"))
+                    : "";
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-18} {(string?) flow?["description"]}{varText}");
+            } catch (JsonException e) {
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-18} (invalid: {e.Message})");
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>Runs one flow as a scenario whose only step includes it; role "game" is the target instance.</summary>
+    private static async Task<int> Flow(Args a) {
+        if (a.Positional.Count != 1) throw new UsageException("flow needs exactly one flow name");
+        var name = a.Positional[0];
+        var path = FlowPath(name);
+        var flowName = Path.GetFileNameWithoutExtension(path);
+
+        await using var backend = await Backend(a, allowInProcess: false);
+        var options = new RunOptions {
+            Verbose = a.Flag("verbose"), Quiet = !a.Flag("verbose"), NoScreenshots = a.Flag("no-screenshots")
+        };
+        var instances = new JsonObject();
+        foreach (var inst in a.Options("instance")) {
+            if (inst.Contains('=')) {
+                var (k, v) = SplitKv(inst, "--instance");
+                instances[k] = v;
+            } else {
+                instances["game"] = inst;
+            }
+        }
+
+        if (instances["game"] == null) {
+            var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
+            if (connected.Count != 1) {
+                throw new CliError(connected.Count == 0
+                    ? "No game instance connected"
+                    : $"Several instances connected ({string.Join(", ", connected)}); pass --instance NAME");
+            }
+
+            instances["game"] = connected[0];
+        }
+
+        foreach (var kv in a.Options("var")) {
+            var (k, v) = SplitKv(kv, "--var");
+            options.VarOverrides[k] = v;
+        }
+
+        var scenario = ExpandScenario(new JsonObject {
+            ["name"] = $"flow {flowName}",
+            ["instances"] = instances,
+            ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(path) })
+        }, Path.GetFullPath(path));
+        var problems = ScenarioRunner.Validate(scenario);
+        if (problems.Count > 0) {
+            Console.Error.WriteLine($"error: flow {flowName} is invalid:\n  - {string.Join("\n  - ", problems)}");
+            return 2;
+        }
+
+        var reportPath = a.Option("report") ?? Path.Combine("reports", $"flow-{flowName}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
+        options.ReportPath = reportPath;
+        var report = await new ScenarioRunner(backend, scenario, path, options, Console.Out).Run();
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
+        await File.WriteAllTextAsync(reportPath, report.ToJsonString(Json.Pretty));
+        var result = (string?) report["result"] ?? "error";
+        Console.WriteLine($"{result.ToUpperInvariant()} flow {flowName} on {instances["game"]} " +
+                          $"({(long?) report["durationMs"] / 1000.0:0.0}s)  report: {reportPath}");
+        return result == "passed" ? 0 : result == "error" ? 2 : 1;
+    }
+
+    private static async Task<int> Status(Args a) {
+        await using var backend = await Backend(a, allowInProcess: false);
+        var names = a.Positional.Count > 0
+            ? a.Positional.ToList()
+            : (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
+        if (names.Count == 0) {
+            Console.WriteLine("no instances connected");
+            return 1;
+        }
+
+        var exit = 0;
+        foreach (var name in names) {
+            var resp = await backend.Call(name, "status", null, 15000);
+            if ((bool?) resp["ok"] != true) {
+                Console.WriteLine($"{name}: error {resp["error"]?.ToJsonString(Json.Compact)}");
+                exit = 1;
+                continue;
+            }
+
+            Console.WriteLine($"{name}: {StatusLine((JsonObject) resp["result"]!)}");
+        }
+
+        return exit;
+    }
+
+    internal static string StatusLine(JsonObject r) {
+        var parts = new List<string>();
+        var game = r["game"];
+        parts.Add((string?) game?["gameState"] ?? "?");
+        var scene = (string?) game?["scene"] ?? (string?) game?["activeScene"];
+        if (scene != null) parts.Add(scene);
+        if ((string?) game?["gameState"] == "MAIN_MENU" && (string?) game?["menuState"] is { } menu) parts.Add($"menu={menu}");
+        if ((bool?) game?["paused"] == true) parts.Add("paused");
+        if (r["hero"] is JsonObject hero) {
+            var pos = hero["position"];
+            var hp = hero["health"] != null ? $" hp {hero["health"]}/{hero["maxHealth"]}" : "";
+            parts.Add($"hero ({Num(pos?["x"])},{Num(pos?["y"])}){hp}{((bool?) hero["dead"] == true ? " DEAD" : "")}");
+        }
+
+        if (r["ssmp"] is JsonObject ssmp) {
+            if ((bool?) ssmp["present"] != true) {
+                parts.Add("ssmp absent");
+            } else {
+                var s = (bool?) ssmp["connected"] == true ? $"ssmp connected as {ssmp["username"]} ({ssmp["playerCount"]} others)" : "ssmp offline";
+                if ((bool?) ssmp["hostingServer"] == true) s += " hosting";
+                if ((bool?) ssmp["isSceneHost"] == true) s += " sceneHost";
+                if ((bool?) ssmp["multiplayerMenuOpen"] == true) s += " mpMenu";
+                parts.Add(s);
+                if ((string?) ssmp["saveFolder"] is { } folder) parts.Add($"saves={folder}");
+            }
+        }
+
+        return string.Join(" | ", parts);
+    }
+
+    private static string Num(JsonNode? n) =>
+        n != null && JsonPath.TryNumber(n, out var d) ? d.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "?";
+
     private static async Task<int> Instances(Args a) {
         await using var backend = await Backend(a, allowInProcess: false);
         Console.WriteLine((await backend.Instances()).ToJsonString(Json.Pretty));
@@ -303,6 +585,9 @@ public static class Program {
 
 public sealed class UsageException(string message) : Exception(message);
 
+/// <summary>A user-facing error that is not about command-line syntax (printed without the usage text).</summary>
+public sealed class CliError(string message) : Exception(message);
+
 /// <summary>Shared secret storage: HARNESS_TOKEN env, --token, or ~/.config/ssmp-test-harness/token (created 0600).</summary>
 public static class TokenStore {
     public static string FilePath => Path.Combine(
@@ -336,7 +621,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 
