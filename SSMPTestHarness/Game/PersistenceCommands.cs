@@ -1,0 +1,234 @@
+using System;
+using System.Collections;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Core;
+using UnityEngine;
+
+namespace SSMPTestHarness.Game;
+
+/// <summary>
+/// Read/write save state in memory: PlayerData fields and SceneData persistent bools/ints (boss arenas are often
+/// gated by those). Nothing is written to disk here; the game saves its in-memory state normally into the active
+/// slot. Writes are refused unless SSMP's separate multiplayer save folder is active (so the user's normal saves are
+/// never touched), or allowDefaultSaves=true is passed (DANGEROUS: changes end up in the normal single-player save).
+///
+/// From the game (build 1.1.33404): PlayerData keeps its state in public instance fields; GetBool/SetBool,
+/// GetInt/SetInt, GetFloat/SetFloat, GetString/SetString access them by name (reflection or the field-access
+/// optimisers). SceneData.instance.PersistentBools / PersistentInts are PersistentItemDataCollection&lt;T&gt; keyed by
+/// (SceneName, ID) with TryGetValue/SetValue/Mutate; PersistentBoolItem objects read them when a scene loads.
+/// </summary>
+internal sealed class PersistenceCommands {
+    private const int MaxEntries = 1000;
+    private readonly HarnessPlugin _plugin;
+
+    public PersistenceCommands(HarnessPlugin plugin) {
+        _plugin = plugin;
+    }
+
+    public void Register(CommandDispatcher d) {
+        d.RegisterSync("playerdata/get",
+            "PlayerData field values. Args: names? [..] (exact), match? (regex, case-insensitive, e.g. \"^defeated|Defeated\"), " +
+            "type? bool|int|float|string. Lists/complex values are summarised. Without names/match: all bool/int/float/string fields.",
+            PlayerDataGet);
+        d.RegisterSync("playerdata/set",
+            "Set PlayerData fields in memory (bool/int/float/string via SetBool/SetInt/SetFloat/SetString). Args: values {name: value}, " +
+            "allowDefaultSaves=false. Refused unless SSMP's multiplayer save folder is active; allowDefaultSaves=true is DANGEROUS " +
+            "(the next save writes the change into the normal save slot).",
+            PlayerDataSet);
+        d.RegisterSync("scenedata/get",
+            "SceneData persistent bools/ints. Args: scene? (default: current scene; \"*\" = all scenes), match? (regex on the item id), " +
+            "type? bool|int.",
+            SceneDataGet);
+        d.RegisterSync("scenedata/set",
+            "Set SceneData persistent items in memory. Args: scene? (default current), values {id: bool|int}, allowDefaultSaves=false " +
+            "(same safety rule as playerdata/set). Objects read these when the scene loads: reload the scene to see the effect.",
+            SceneDataSet);
+    }
+
+    // Safety ----------------------------------------------------------------------------------------------------------
+
+    private JObject RequireWritable(CommandRequest req) {
+        var info = _plugin.Ssmp.SaveInfo();
+        var mp = (string?) info["saveFolder"] == "multiplayer" && (bool?) info["separateSaves"] == true;
+        if (mp) return info;
+        if (req.Bool("allowDefaultSaves") == true) {
+            _plugin.Log.LogWarning($"[{req.Command}] writing with allowDefaultSaves=true (save folder: {info["saveFolder"] ?? "unknown"})");
+            return info;
+        }
+
+        throw new HarnessException("unsafe_save_folder",
+            $"{req.Command} refused: SSMP's separate multiplayer save folder is not active (saveFolder={info["saveFolder"] ?? "unknown"}, " +
+            $"separateSaves={info["separateSaves"] ?? "unknown"}). Host/join first, or pass allowDefaultSaves=true (DANGEROUS: " +
+            "the change is saved into the normal save slot).", info);
+    }
+
+    // PlayerData ------------------------------------------------------------------------------------------------------
+
+    private static PlayerData RequirePlayerData() =>
+        PlayerData.instance ?? throw new HarnessException("not_in_game", "PlayerData.instance is null");
+
+    private static string? TypeName(Type t) =>
+        t == typeof(bool) ? "bool" : t == typeof(int) ? "int" : t == typeof(float) ? "float" : t == typeof(string) ? "string" : null;
+
+    private static JToken? Summarise(object? v) {
+        switch (v) {
+            case null: return null;
+            case bool or int or float or string: return JToken.FromObject(v);
+            case Enum e: return e.ToString();
+            case ICollection c: return $"{v.GetType().Name} (count {c.Count})";
+            default:
+                var s = v.ToString();
+                return s.Length > 120 ? s.Substring(0, 117) + "..." : s;
+        }
+    }
+
+    private JToken PlayerDataGet(CommandRequest req) {
+        var pd = RequirePlayerData();
+        var names = (req.Args["names"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
+        var match = req.Str("match");
+        var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
+        var type = req.Str("type")?.ToLowerInvariant();
+        var values = new JObject();
+        var missing = new JArray();
+        var fields = pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
+        if (names != null) {
+            foreach (var n in names) {
+                var f = fields.FirstOrDefault(x => x.Name == n);
+                if (f == null) missing.Add(n);
+                else values[n] = Summarise(f.GetValue(pd));
+            }
+        }
+
+        if (regex != null || names == null) {
+            foreach (var f in fields.OrderBy(x => x.Name, StringComparer.Ordinal)) {
+                if (values.Count >= MaxEntries) break;
+                var tn = TypeName(f.FieldType);
+                if (regex == null && tn == null) continue; // without a filter only simple values
+                if (type != null && tn != type) continue;
+                if (regex != null && !regex.IsMatch(f.Name)) continue;
+                values[f.Name] = Summarise(f.GetValue(pd));
+            }
+        }
+
+        var result = new JObject { ["count"] = values.Count, ["values"] = values, ["saveFolder"] = _plugin.Ssmp.SaveInfo()["saveFolder"] };
+        if (missing.Count > 0) result["unknown"] = missing;
+        if (values.Count >= MaxEntries) result["truncated"] = true;
+        return result;
+    }
+
+    private JToken PlayerDataSet(CommandRequest req) {
+        var values = req.Args["values"] as JObject ?? throw new HarnessException("bad_args", "playerdata/set needs values {name: value}");
+        var pd = RequirePlayerData();
+        var info = RequireWritable(req);
+        // Validate everything first: all or nothing.
+        var plan = values.Properties().Select(p => {
+            var f = pd.GetType().GetField(p.Name, BindingFlags.Public | BindingFlags.Instance) ??
+                    throw new HarnessException("not_found", $"PlayerData has no public field '{p.Name}'");
+            var tn = TypeName(f.FieldType) ??
+                     throw new HarnessException("bad_args", $"PlayerData.{p.Name} is {f.FieldType.Name}; only bool/int/float/string can be set");
+            return (p.Name, tn, p.Value, before: f.GetValue(pd));
+        }).ToList();
+        var changed = new JObject();
+        foreach (var (name, tn, value, before) in plan) {
+            try {
+                switch (tn) {
+                    case "bool": pd.SetBool(name, value.Value<bool>()); break;
+                    case "int": pd.SetInt(name, value.Value<int>()); break;
+                    case "float": pd.SetFloat(name, value.Value<float>()); break;
+                    default: pd.SetString(name, value.Type == JTokenType.Null ? null : value.Value<string>()); break;
+                }
+            } catch (FormatException) {
+                throw new HarnessException("bad_args", $"PlayerData.{name} is {tn}; cannot use {value.ToString(Newtonsoft.Json.Formatting.None)}");
+            }
+
+            changed[name] = new JObject {
+                ["before"] = Summarise(before),
+                ["after"] = Summarise(pd.GetType().GetField(name)!.GetValue(pd))
+            };
+        }
+
+        _plugin.Log.LogInfo($"[playerdata/set] {changed.ToString(Newtonsoft.Json.Formatting.None)}");
+        return new JObject { ["changed"] = changed, ["saveFolder"] = info["saveFolder"], ["note"] = "in memory; saved with the game's next save" };
+    }
+
+    // SceneData -------------------------------------------------------------------------------------------------------
+
+    private static string SceneArg(CommandRequest req) {
+        var scene = req.Str("scene");
+        if (!string.IsNullOrEmpty(scene)) return scene!;
+        return GameCommands.CurrentScene() ?? throw new HarnessException("bad_args", "No current scene; pass scene");
+    }
+
+    private JToken SceneDataGet(CommandRequest req) {
+        var sd = SceneData.instance ?? throw new HarnessException("not_in_game", "SceneData.instance is null");
+        var scene = SceneArg(req);
+        var all = scene == "*";
+        var match = req.Str("match");
+        var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
+        var type = req.Str("type")?.ToLowerInvariant();
+        var items = new JArray();
+
+        void Add<T>(PersistentItemData<T> item, string tn) {
+            if (items.Count >= MaxEntries || item == null) return;
+            if (!all && item.SceneName != scene) return;
+            if (regex != null && !regex.IsMatch(item.ID ?? "")) return;
+            items.Add(new JObject {
+                ["scene"] = item.SceneName, ["id"] = item.ID, ["type"] = tn, ["value"] = JToken.FromObject(item.Value!),
+                ["semiPersistent"] = item.IsSemiPersistent, ["mutator"] = item.Mutator.ToString()
+            });
+        }
+
+        // Mutate only iterates here (the action changes nothing): it is the collection's public way to visit items.
+        if (type is null or "bool") sd.PersistentBools?.Mutate(i => Add(i, "bool"));
+        if (type is null or "int") sd.PersistentInts?.Mutate(i => Add(i, "int"));
+        var result = new JObject { ["scene"] = scene, ["count"] = items.Count, ["items"] = items };
+        if (items.Count >= MaxEntries) result["truncated"] = true;
+        return result;
+    }
+
+    private JToken SceneDataSet(CommandRequest req) {
+        var values = req.Args["values"] as JObject ?? throw new HarnessException("bad_args", "scenedata/set needs values {id: bool|int}");
+        var sd = SceneData.instance ?? throw new HarnessException("not_in_game", "SceneData.instance is null");
+        var scene = SceneArg(req);
+        if (scene == "*") throw new HarnessException("bad_args", "scenedata/set needs one scene");
+        var info = RequireWritable(req);
+        foreach (var p in values.Properties()) {
+            if (p.Value.Type is not (JTokenType.Boolean or JTokenType.Integer)) {
+                throw new HarnessException("bad_args", $"{p.Name}: value must be a bool or an int");
+            }
+        }
+
+        var changed = new JObject();
+        foreach (var p in values.Properties()) {
+            JToken? before = null;
+            if (p.Value.Type == JTokenType.Boolean) {
+                var v = p.Value.Value<bool>();
+                if (sd.PersistentBools.TryGetValue(scene, p.Name, out var item)) {
+                    before = item.Value;
+                    item.Value = v;
+                } else {
+                    sd.PersistentBools.SetValue(new PersistentItemData<bool> { SceneName = scene, ID = p.Name, Value = v });
+                }
+            } else {
+                var v = p.Value.Value<int>();
+                if (sd.PersistentInts.TryGetValue(scene, p.Name, out var item)) {
+                    before = item.Value;
+                    item.Value = v;
+                } else {
+                    sd.PersistentInts.SetValue(new PersistentItemData<int> { SceneName = scene, ID = p.Name, Value = v });
+                }
+            }
+
+            changed[p.Name] = new JObject { ["before"] = before, ["after"] = p.Value.DeepClone(), ["created"] = before == null };
+        }
+
+        _plugin.Log.LogInfo($"[scenedata/set] {scene} {changed.ToString(Newtonsoft.Json.Formatting.None)}");
+        return new JObject {
+            ["scene"] = scene, ["changed"] = changed, ["saveFolder"] = info["saveFolder"],
+            ["note"] = "in memory; objects read it when the scene loads (reload the scene), saved with the game's next save"
+        };
+    }
+}

@@ -16,12 +16,38 @@ namespace SSMPTestHarness.Game;
 /// scene change.
 /// </summary>
 internal sealed class NavigationCommands {
-    private const float JumpHoldSeconds = 0.45f; // close to a full-height jump
+    /// <summary>Jump physics of the current hero (see <see cref="JumpPhysics"/>): fields set on the hero prefab.</summary>
+    internal static JumpPhysics Physics(HeroController hero) {
+        try {
+            var rb = hero.GetComponent<Rigidbody2D>();
+            var scale = hero.DEFAULT_GRAVITY > 0 ? hero.DEFAULT_GRAVITY : rb != null ? rb.gravityScale : 0f;
+            return new JumpPhysics(hero.JUMP_SPEED, hero.JUMP_STEPS, Time.fixedDeltaTime, Mathf.Abs(Physics2D.gravity.y) * scale);
+        } catch (Exception) {
+            return default;
+        }
+    }
+
+    private static (bool? wallJump, bool? doubleJump) Abilities() {
+        var pd = PlayerData.instance;
+        return pd == null ? (null, null) : (pd.hasWalljump, pd.hasDoubleJump);
+    }
+
+    internal static JObject PhysicsInfo(HeroController hero) {
+        var jp = Physics(hero);
+        var (wj, dj) = Abilities();
+        return new JObject {
+            ["maxJumpHeight"] = jp.Valid ? Geometry.R(jp.MaxHeight) : null,
+            ["jumpHoldSeconds"] = Geometry.R(jp.HoldSeconds),
+            ["jumpSpeed"] = jp.JumpSpeed, ["jumpSteps"] = jp.JumpSteps, ["gravity"] = Geometry.R(jp.Gravity),
+            ["fixedDeltaTime"] = jp.FixedDt, ["hasWalljump"] = wj, ["hasDoubleJump"] = dj
+        };
+    }
 
     private sealed class Outcome {
         public bool Reached;
         public string Reason = "";
         public int Jumps;
+        public int WallJumps;
     }
 
     private readonly HarnessPlugin _plugin;
@@ -34,8 +60,10 @@ internal sealed class NavigationCommands {
         d.Register("hero/goto",
             "Walk the hero with injected input. Args: x (or dx relative to the hero), y?, tolerance=0.5, allowJump=true, failIfNotReached=true " +
             "(timeoutMs is the call's). Or gate=NAME (e.g. right1): walk out through that transition and wait for " +
-            "the scene change. Greedy: jumps at walls/gaps/when the target is above; reports stuck/timeout with the " +
-            "final position. No pathfinding, no wall jumps, dashes or climbing.",
+            "the scene change. Greedy: full-height jumps (Jump held until the apex, computed from HeroController's " +
+            "JUMP_SPEED/JUMP_STEPS/gravity) at walls/gaps/when the target is above; wall jumps when on a wall and the " +
+            "way is up (needs the ability); reports stuck/timeout with the final position, the reason and the max " +
+            "jump height. No pathfinding, dashes or double jumps.",
             Goto);
     }
 
@@ -74,6 +102,8 @@ internal sealed class NavigationCommands {
             ["target"] = new JArray(tx, ty.HasValue ? ty.Value : null),
             ["distanceX"] = Geometry.R(Mathf.Abs(tx - end.x)),
             ["jumps"] = outcome.Jumps,
+            ["wallJumps"] = outcome.WallJumps,
+            ["physics"] = PhysicsInfo(SceneMapCommands.RequireHero()),
             ["scene"] = SceneMapCommands.ActiveSceneName()
         };
         if (!outcome.Reached && (req.Bool("failIfNotReached") ?? true)) {
@@ -92,6 +122,12 @@ internal sealed class NavigationCommands {
         Func<bool>? stopWhen, Outcome outcome) {
         var progress = new GotoProgress();
         var startY = HeroController.UnsafeInstance != null ? Pos(HeroController.UnsafeInstance).y : 0f;
+        var physics = HeroController.UnsafeInstance != null ? Physics(HeroController.UnsafeInstance) : default;
+        var hold = physics.HoldSeconds;
+        // No new jump while the previous one is still held (a held button gives no new press edge).
+        progress.JumpCooldown = hold + 0.1f;
+        var jumpHeldUntil = 0f;
+        var (hasWallJump, _) = Abilities();
         try {
             while (true) {
                 if (req.Cancelled) {
@@ -117,7 +153,7 @@ internal sealed class NavigationCommands {
                 var dist = Mathf.Abs(dx);
                 var dir = dx > 0 ? 1 : -1;
                 if (now > deadline) {
-                    outcome.Reason = "timeout; " + Hint(hero, dir, progress.IdleSeconds(now), startY);
+                    outcome.Reason = "timeout; " + Hint(hero, dir, progress.IdleSeconds(now), startY, physics, outcome.WallJumps);
                     yield break;
                 }
 
@@ -145,18 +181,36 @@ internal sealed class NavigationCommands {
                 var measure = dist + (ty.HasValue && ty.Value - pos.y > 1.5f ? ty.Value - pos.y : 0f);
                 var decision = progress.Update(now, measure, hero.cState.onGround, allowJump);
                 if (decision == GotoProgress.Decision.Stuck) {
-                    outcome.Reason = Hint(hero, dir, progress.IdleSeconds(now), startY);
+                    outcome.Reason = Hint(hero, dir, progress.IdleSeconds(now), startY, physics, outcome.WallJumps);
                     yield break;
                 }
 
                 var jump = decision == GotoProgress.Decision.Jump;
-                if (!jump && allowJump && hero.cState.onGround && progress.JumpReady(now) &&
+                var released = now > jumpHeldUntil + 0.05f;
+                if (!jump && allowJump && hero.cState.onGround && progress.JumpReady(now) && released &&
                     progress.JumpsSinceProgress < 4 && JumpReason(hero, dir, dx, ty) != null) {
                     progress.NoteJump(now);
                     jump = true;
                 }
 
-                if (jump) InputInjector.Hold("Jump", JumpHoldSeconds);
+                // Wall jump: on a wall in the air (sliding/clinging/touching) while the way on is up: a wall ahead
+                // in the walking direction or a target above. Walking stays held toward the wall, so after the
+                // kick-off (WJ lock) the hero comes back to it, higher.
+                var onWall = !hero.cState.onGround &&
+                             (hero.cState.wallSliding || hero.cState.wallClinging || hero.cState.touchingWall);
+                if (!jump && allowJump && onWall && hasWallJump != false && released && progress.JumpReady(now) &&
+                    progress.JumpsSinceProgress < 6 &&
+                    (WallAhead(hero, dir) || (ty.HasValue && ty.Value - pos.y > 1f))) {
+                    progress.NoteJump(now);
+                    outcome.WallJumps++;
+                    jump = true;
+                }
+
+                if (jump && released) {
+                    InputInjector.Hold("Jump", hold);
+                    jumpHeldUntil = now + hold;
+                }
+
                 outcome.Jumps = progress.Jumps;
                 yield return null;
             }
@@ -168,7 +222,7 @@ internal sealed class NavigationCommands {
     }
 
     /// <summary>Terrain probes for a stuck/timeout message: wall ahead (x, height), gap ahead, level change.</summary>
-    private static string Hint(HeroController hero, int dir, float idle, float startY) {
+    private static string Hint(HeroController hero, int dir, float idle, float startY, JumpPhysics physics, int wallJumps) {
         var col = hero.GetComponent<Collider2D>();
         var pos = Pos(hero);
         float? wallX = null;
@@ -197,7 +251,8 @@ internal sealed class NavigationCommands {
         }
 
         return GotoProgress.StuckHint(idle, wallX, wallHeight, gap, startY, pos.y, hero.cState.onGround,
-            hero.cState.touchingWall || hero.cState.wallClinging || hero.cState.wallSliding);
+            hero.cState.touchingWall || hero.cState.wallClinging || hero.cState.wallSliding,
+            physics.Valid ? physics.MaxHeight : (float?) null, Abilities().wallJump, wallJumps);
     }
 
     private static RaycastHit2D? FirstSolid(int count, RaycastHit2D[] hits) {
@@ -208,6 +263,21 @@ internal sealed class NavigationCommands {
         return null;
     }
 
+    /// <summary>A solid (not one-way) wall within <paramref name="reach"/> units ahead of the body, near the feet.</summary>
+    private static bool WallAhead(HeroController hero, int dir, float reach = 0.6f) {
+        var col = hero.GetComponent<Collider2D>();
+        if (col == null) return false;
+        var b = col.bounds;
+        var hits = new RaycastHit2D[4];
+        var origin = new Vector2(b.center.x, b.min.y + 0.4f);
+        var n = Physics2D.Raycast(origin, new Vector2(dir, 0), SceneMapCommands.SolidFilter(), hits, b.extents.x + reach);
+        for (var i = 0; i < n; i++) {
+            if (!SceneMapCommands.IsOneWay(hits[i].collider) && Mathf.Abs(hits[i].normal.x) > 0.7f) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Why to jump now, or null: terrain ahead at body height, a gap ahead, or the target is above.</summary>
     private static string? JumpReason(HeroController hero, int dir, float dx, float? ty) {
         var col = hero.GetComponent<Collider2D>();
@@ -216,12 +286,9 @@ internal sealed class NavigationCommands {
         var filter = SceneMapCommands.SolidFilter();
         var hits = new RaycastHit2D[4];
 
-        // Wall: a solid (not one-way) collider within ~0.6 units ahead, slightly above the feet.
-        var origin = new Vector2(b.center.x, b.min.y + 0.4f);
-        var n = Physics2D.Raycast(origin, new Vector2(dir, 0), filter, hits, b.extents.x + 0.6f);
-        for (var i = 0; i < n; i++) {
-            if (!SceneMapCommands.IsOneWay(hits[i].collider) && Mathf.Abs(hits[i].normal.x) > 0.7f) return "wall";
-        }
+        // Wall: take off close to it (within ~0.5 units of the body) so the full rise happens at the wall, not
+        // before it; the run speed carries the hero forward during the rise.
+        if (WallAhead(hero, dir, 0.5f)) return "wall";
 
         // Gap: nothing solid below a point ahead (only if the target is further than the gap).
         if (Mathf.Abs(dx) > 1.5f) {
@@ -270,7 +337,7 @@ internal sealed class NavigationCommands {
                     InputInjector.Hold("Up", 0.2f);
                     yield return new WaitForSecondsRealtime(0.4f);
                 } else if (!Leaving() && side == GatePosition.top) {
-                    InputInjector.Hold("Jump", JumpHoldSeconds);
+                    InputInjector.Hold("Jump", Physics(HeroController.UnsafeInstance ?? hero).HoldSeconds);
                     yield return new WaitForSecondsRealtime(0.6f);
                 }
 

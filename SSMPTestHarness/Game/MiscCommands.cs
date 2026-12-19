@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
@@ -22,7 +23,8 @@ internal sealed class MiscCommands {
             ["pong"] = true, ["frame"] = Time.frameCount, ["instance"] = _plugin.Link?.InstanceName
         });
         d.RegisterSync("events",
-            "Read the local event buffer. Args: since=0, limit=500, kind? (log|ssmp-test|state), contains? (substring).",
+            "Read the local event buffer. Args: limit=500, since? (absent: newest {limit} = tail; given: the {limit} after it), " +
+            "kind? (log|ssmp-test|state), contains? (substring).",
             Events);
         d.RegisterSync("log",
             "Write a marker line into the BepInEx log (and thus the event stream). Args: message.",
@@ -37,22 +39,30 @@ internal sealed class MiscCommands {
     }
 
     private JToken Events(CommandRequest req) {
-        var since = req.Args.Value<long?>("since") ?? 0;
+        // Without "since" the newest {limit} matching events are returned (tail); with "since" the oldest {limit}
+        // after it (paging forward: pass the returned lastSeq as the next since). Either way in ascending seq order.
+        var sinceGiven = req.Args["since"] != null && req.Args["since"]!.Type != JTokenType.Null;
+        var since = sinceGiven ? req.Args.Value<long>("since") : 0;
         var limit = Mathf.Clamp(req.Int("limit") ?? 500, 1, 5000);
         var kind = req.Str("kind");
         var contains = req.Str("contains");
         var raw = _plugin.Events.Since(since, int.MaxValue);
-        var list = new JArray();
+        var matching = new List<JObject>();
         long last = since;
         foreach (var e in raw) {
             last = e.Value<long>("seq");
             if (kind != null && e.Value<string>("kind") != kind) continue;
             if (contains != null && e.ToString().IndexOf(contains, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            list.Add(e);
-            if (list.Count >= limit) break;
+            matching.Add(e);
+            if (sinceGiven && matching.Count >= limit) break;
         }
 
-        return new JObject { ["events"] = list, ["lastSeq"] = last, ["latestSeq"] = _plugin.Events.LastSeq };
+        var truncated = matching.Count > limit;
+        if (!sinceGiven && truncated) matching = matching.GetRange(matching.Count - limit, limit);
+        return new JObject {
+            ["events"] = new JArray(matching), ["lastSeq"] = last, ["latestSeq"] = _plugin.Events.LastSeq,
+            ["order"] = sinceGiven ? "oldest-first after since" : "newest (tail), ascending", ["truncated"] = truncated
+        };
     }
 
     private IEnumerator Screenshot(CommandRequest req) {

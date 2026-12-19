@@ -59,22 +59,36 @@ internal sealed class GotoProgress {
     }
 
     /// <summary>Human-readable reason for a stuck result from what the terrain probes found.</summary>
+    /// <param name="maxJumpHeight">Computed full-jump height (see <see cref="JumpPhysics"/>), if known.</param>
+    /// <param name="wallJump">Whether the hero has the wall jump (PlayerData.hasWalljump), if known.</param>
     public static string StuckHint(float idleSeconds, float? wallX, float? wallHeight, bool gapAhead, float startY, float y,
-        bool onGround, bool touchingWall) {
+        bool onGround, bool touchingWall, float? maxJumpHeight = null, bool? wallJump = null, int wallJumps = 0) {
         var parts = new System.Collections.Generic.List<string>();
+        var jumpInfo = maxJumpHeight is { } mj && !float.IsNaN(mj) ? $"max jump ≈ {mj:0.0} units" : null;
         if (wallX.HasValue) {
-            parts.Add(wallHeight.HasValue
+            var wall = wallHeight.HasValue
                 ? $"blocked by a wall at x≈{wallX.Value:0.#} about {wallHeight.Value:0.#} units high"
-                : $"blocked by a wall at x≈{wallX.Value:0.#} higher than a jump");
+                : $"blocked by a wall at x≈{wallX.Value:0.#} more than 10 units high";
+            if (jumpInfo != null) {
+                var verdict = wallHeight.HasValue && wallHeight.Value <= maxJumpHeight!.Value - 0.3f
+                    ? "should be jumpable (take-off/ledge problem?)"
+                    : "too high for a single jump";
+                wall += $" ({jumpInfo}: {verdict})";
+            }
+
+            parts.Add(wall);
         } else if (gapAhead) {
             parts.Add("no ground ahead (gap or drop)");
         } else {
             parts.Add("no visible obstacle (slope, moving object, enemy or input not applied?)");
+            if (jumpInfo != null) parts.Add(jumpInfo);
         }
 
         if (y < startY - 1.5f) parts.Add($"on a lower level than the start (y {y:0.#} vs {startY:0.#})");
         else if (y > startY + 1.5f) parts.Add($"on a higher level than the start (y {y:0.#} vs {startY:0.#})");
         if (!onGround) parts.Add(touchingWall ? "hanging on a wall" : "not on the ground");
+        if (wallJump == false && (touchingWall || wallX.HasValue)) parts.Add("no wall jump ability");
+        else if (wallJumps > 0) parts.Add($"{wallJumps} wall jump(s) tried");
         return $"stuck: no progress for {idleSeconds:0.#}s; " + string.Join("; ", parts);
     }
 }
