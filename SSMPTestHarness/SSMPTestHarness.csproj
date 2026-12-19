@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+    Imports local build properties only if present in order to allow CI builds. The file is gitignored.
+    Copy 'LocalBuildProperties_example.props' to 'LocalBuildProperties.props' and adjust the OutputDirectory
+    entries to have the build copied into your game's BepInEx/plugins folder.
+    -->
+    <Import Condition="Exists('LocalBuildProperties.props')" Project="LocalBuildProperties.props"/>
+
+    <PropertyGroup>
+        <TargetFramework>netstandard2.1</TargetFramework>
+        <LangVersion>latest</LangVersion>
+        <Nullable>enable</Nullable>
+        <!--Allow access of private members at runtime (publicized game assemblies).-->
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=source</PathMap>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <NoWarn>$(NoWarn);CS1591</NoWarn>
+        <PackageLicenseExpression>LGPL-2.1-or-later</PackageLicenseExpression>
+        <RootNamespace>SSMPTestHarness</RootNamespace>
+        <DebugSymbols>true</DebugSymbols>
+        <DebugType>portable</DebugType>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <!--These properties control the generated PluginInfo (BepInAutoPlugin).-->
+        <AssemblyTitle>SSMPTestHarness</AssemblyTitle>
+        <Product>SSMP Test Harness</Product>
+        <Version>0.1.0</Version>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="BepInEx.Analyzers" Version="1.0.8" PrivateAssets="all"/>
+        <PackageReference Include="BepInEx.Core" Version="5.4.21" IncludeAssets="compile" PrivateAssets="all"/>
+        <PackageReference Include="Hamunii.BepInEx.AutoPlugin" Version="2.1.0" PrivateAssets="all"/>
+        <PackageReference Include="UnityEngine.Modules" Version="6000.0.50" IncludeAssets="compile" PrivateAssets="all"/>
+        <!--If you're unable resolve this dependency, check that you're using the nuget v3 package feed instead of v2.-->
+        <PackageReference Include="Silksong.GameLibs" Version="*-*" PrivateAssets="all"/>
+    </ItemGroup>
+
+    <!-- The plugin is a single DLL; SSMP is integrated via reflection only, so there is no compile-time reference. -->
+    <Target Name="CopyMod" AfterTargets="PostBuildEvent" Condition="'@(OutputDirectory)' != ''">
+        <ItemGroup>
+            <Binaries Include="$(TargetPath)"/>
+            <Binaries Include="$(TargetDir)/$(TargetName).pdb"/>
+        </ItemGroup>
+
+        <Copy SourceFiles="@(Binaries)" DestinationFolder="%(OutputDirectory.Identity)/"/>
+    </Target>
+</Project>

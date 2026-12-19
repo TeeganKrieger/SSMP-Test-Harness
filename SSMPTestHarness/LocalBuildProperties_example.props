@@ -1,0 +1,7 @@
+<Project>
+    <ItemGroup>
+        <!-- Copy this file to 'LocalBuildProperties.props' (gitignored). Each OutputDirectory gets a copy of the built
+         plugin after every build, e.g. your game's BepInEx plugins folder. -->
+        <OutputDirectory Include="C:/Program Files (x86)/Steam/steamapps/common/Hollow Knight Silksong/BepInEx/plugins/SSMPTestHarness"/>
+    </ItemGroup>
+</Project>

@@ -1,0 +1,96 @@
+using System;
+using BepInEx.Configuration;
+
+namespace SSMPTestHarness;
+
+/// <summary>Push policy for log lines sent to the daemon without being asked.</summary>
+public enum LogPushMode {
+    /// <summary>Only [SSMP-TEST] events, harness state changes and harness messages.</summary>
+    SsmpTestOnly,
+
+    /// <summary>The above plus every Warning/Error/Fatal log line (default).</summary>
+    Warnings,
+
+    /// <summary>Every log line.</summary>
+    All
+}
+
+public enum TransportMode {
+    /// <summary>UnityWebRequest, falling back to HttpClient if the game refuses plain http.</summary>
+    Auto,
+    UnityWebRequest,
+    HttpClient
+}
+
+/// <summary>BepInEx configuration of the harness (BepInEx/config/ssmp-test-harness.cfg).</summary>
+internal sealed class HarnessSettings {
+    public ConfigEntry<bool> Enabled { get; }
+    public ConfigEntry<string> ServerUrl { get; }
+    public ConfigEntry<string> Token { get; }
+    public ConfigEntry<string> InstanceName { get; }
+    public ConfigEntry<string> CertificateSha256 { get; }
+    public ConfigEntry<TransportMode> Transport { get; }
+    public ConfigEntry<LogPushMode> PushLogs { get; }
+    public ConfigEntry<int> EventBufferSize { get; }
+    public ConfigEntry<bool> KeepRunningInBackground { get; }
+    public ConfigEntry<bool> AllowCheats { get; }
+
+    public HarnessSettings(ConfigFile config) {
+        Enabled = config.Bind("General", "Enabled", false,
+            "Master switch. The harness lets a remote test server control this game (load scenes, inject input, " +
+            "damage enemies, run SSMP commands). Leave disabled unless you are running automated tests.");
+
+        ServerUrl = config.Bind("Connection", "ServerUrl", "",
+            "Base URL of the harness daemon, e.g. https://ssmp-harness.atlas.internal or http://192.168.1.10:27960. " +
+            "The plugin connects OUTBOUND to <ServerUrl>/agent/...; no port is opened on this PC.");
+
+        Token = config.Bind("Connection", "Token", "",
+            "Shared secret printed by 'harness token' on the server. Required; the plugin stays idle without it.");
+
+        InstanceName = config.Bind("Connection", "InstanceName", "",
+            "Name of this game instance as seen by scenarios (e.g. pc-a). Empty = machine name. " +
+            "Override per process with the command line argument --harness-instance=<name> or the environment " +
+            "variable SSMP_HARNESS_INSTANCE (needed when two game instances share one BepInEx install).");
+
+        CertificateSha256 = config.Bind("Connection", "CertificateSha256", "",
+            "Optional SHA-256 fingerprint (hex, colons allowed) of the server's TLS certificate. When set, exactly " +
+            "this certificate is accepted instead of validating against the Windows certificate store.");
+
+        Transport = config.Bind("Connection", "Transport", TransportMode.Auto,
+            "HTTP implementation. Auto = UnityWebRequest, switching to HttpClient if the game refuses plain http.");
+
+        PushLogs = config.Bind("Events", "PushLogs", LogPushMode.Warnings,
+            "Which log lines are pushed to the daemon automatically. [SSMP-TEST] events and state changes are " +
+            "always pushed. Everything is kept in the local buffer and can be fetched with the 'events' command.");
+
+        EventBufferSize = config.Bind("Events", "EventBufferSize", 20000,
+            "Number of events kept in memory for the 'events' command and for resending after reconnects.");
+
+        KeepRunningInBackground = config.Bind("General", "KeepRunningInBackground", true,
+            "Keep the game (and the harness) running while the window is unfocused. Required for two instances " +
+            "on one PC and for unattended runs.");
+
+        AllowCheats = config.Bind("General", "AllowCheats", true,
+            "Allow state-changing test-setup commands (hero/set, hero/damage, entities/damage, scene/load, time). " +
+            "Disable to restrict the harness to observation, input and SSMP commands.");
+    }
+
+    /// <summary>Resolves the instance name from command line, environment, config, machine name.</summary>
+    public string ResolveInstanceName() {
+        try {
+            foreach (var arg in Environment.GetCommandLineArgs()) {
+                const string prefix = "--harness-instance=";
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && arg.Length > prefix.Length) {
+                    return arg.Substring(prefix.Length);
+                }
+            }
+        } catch {
+            // ignored
+        }
+
+        var env = Environment.GetEnvironmentVariable("SSMP_HARNESS_INSTANCE");
+        if (!string.IsNullOrWhiteSpace(env)) return env!.Trim();
+        if (!string.IsNullOrWhiteSpace(InstanceName.Value)) return InstanceName.Value.Trim();
+        return Environment.MachineName.ToLowerInvariant();
+    }
+}

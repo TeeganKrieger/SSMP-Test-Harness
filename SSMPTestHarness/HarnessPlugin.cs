@@ -1,0 +1,164 @@
+using System;
+using BepInEx;
+using BepInEx.Logging;
+using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Core;
+using SSMPTestHarness.Game;
+using SSMPTestHarness.Net;
+using SSMPTestHarness.Ssmp;
+using UnityEngine;
+
+namespace SSMPTestHarness;
+
+/// <summary>
+/// BepInEx entry point. When enabled, connects outbound to the harness daemon and executes test commands on the
+/// Unity main thread. SSMP is a soft dependency: generic game control works without it.
+/// </summary>
+[BepInAutoPlugin(id: "ssmp-test-harness")]
+[BepInDependency(SsmpBridge.SsmpGuid, BepInDependency.DependencyFlags.SoftDependency)]
+public partial class HarnessPlugin : BaseUnityPlugin {
+    internal HarnessSettings Settings { get; private set; } = null!;
+    internal EventLog Events { get; private set; } = null!;
+    internal SsmpBridge Ssmp { get; } = new();
+    internal AgentLink? Link { get; private set; }
+    internal ManualLogSource Log => Logger;
+
+    private bool _active;
+    private float _nextStateCheck;
+    private string? _lastScene;
+    private bool? _lastDead;
+    private bool? _lastSsmpConnected;
+    private bool? _lastSceneHost;
+    private string? _lastGameState;
+
+    private void Awake() {
+        Settings = new HarnessSettings(Config);
+        if (!Settings.Enabled.Value) {
+            Logger.LogInfo($"{Name} {Version} loaded but disabled (set General.Enabled = true in {Config.ConfigFilePath})");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(Settings.ServerUrl.Value) || string.IsNullOrWhiteSpace(Settings.Token.Value)) {
+            Logger.LogWarning($"{Name}: Connection.ServerUrl and Connection.Token must be set in " +
+                              $"{Config.ConfigFilePath}; harness stays idle");
+            return;
+        }
+
+        try {
+            Events = new EventLog(Settings.EventBufferSize.Value);
+            BepInEx.Logging.Logger.Listeners.Add(new EventLogListener(Events, Logger.SourceName));
+
+            try {
+                InputInjector.Patch(Id);
+            } catch (Exception e) {
+                Logger.LogError($"Input injection unavailable: {e}");
+            }
+
+            var dispatcher = new CommandDispatcher(this, Logger);
+            new GameCommands(this).Register(dispatcher);
+            new EntityCommands(this).Register(dispatcher);
+            new MiscCommands(this).Register(dispatcher);
+            new SsmpCommands(this).Register(dispatcher);
+
+            Link = new AgentLink(this, Settings, dispatcher, Events, Logger, HelloInfo);
+            Link.Start();
+            _active = true;
+            ApplyBackgroundSettings();
+            Logger.LogInfo($"{Name} {Version} enabled; instance '{Link.InstanceName}', daemon {Settings.ServerUrl.Value}, " +
+                           $"SSMP {(Ssmp.Present ? "present" : "not present")}");
+        } catch (Exception e) {
+            Logger.LogError($"{Name} failed to start: {e}");
+        }
+    }
+
+    private JObject HelloInfo() => new() {
+        ["harnessVersion"] = Version,
+        ["gameVersion"] = Application.version,
+        ["unityVersion"] = Application.unityVersion,
+        ["ssmpPresent"] = Ssmp.Present,
+        ["ssmpVersion"] = Ssmp.Version,
+        ["machine"] = Environment.MachineName,
+        ["pid"] = SafePid()
+    };
+
+    private static int SafePid() {
+        try {
+            return System.Diagnostics.Process.GetCurrentProcess().Id;
+        } catch {
+            return 0;
+        }
+    }
+
+    private void ApplyBackgroundSettings() {
+        if (!Settings.KeepRunningInBackground.Value) return;
+        try {
+            if (!Application.runInBackground) Application.runInBackground = true;
+            if (InControl.InputManager.SuspendInBackground) InControl.InputManager.SuspendInBackground = false;
+        } catch {
+            // best effort
+        }
+    }
+
+    private void Update() {
+        if (!_active) return;
+        try {
+            InputInjector.Update();
+            if (Time.realtimeSinceStartup >= _nextStateCheck) {
+                _nextStateCheck = Time.realtimeSinceStartup + 0.25f;
+                ApplyBackgroundSettings();
+                DetectStateChanges();
+            }
+        } catch (Exception e) {
+            // Never throw into the game loop; report once per distinct message.
+            Logger.LogDebug($"Harness update error: {e.Message}");
+        }
+    }
+
+    /// <summary>Emits "state" events (pushed to the daemon) when key game/SSMP state changes.</summary>
+    private void DetectStateChanges() {
+        var gm = GameManager.instance;
+        var gameState = gm != null ? gm.GameState.ToString() : null;
+        if (gameState != _lastGameState) {
+            Events.AddState("game.state", new JObject { ["from"] = _lastGameState, ["to"] = gameState });
+            _lastGameState = gameState;
+        }
+
+        var scene = GameCommands.CurrentScene();
+        if (scene != _lastScene) {
+            Events.AddState("scene.changed", new JObject { ["from"] = _lastScene, ["to"] = scene });
+            _lastScene = scene;
+        }
+
+        var hc = HeroController.instance;
+        bool? dead = hc != null && hc.cState != null ? hc.cState.dead : null;
+        if (dead != _lastDead) {
+            if (dead == true) Events.AddState("hero.died", new JObject { ["scene"] = scene });
+            _lastDead = dead;
+        }
+
+        if (!Ssmp.Present) return;
+        bool? connected = null;
+        bool? sceneHost = null;
+        try {
+            connected = Ssmp.IsConnected();
+            sceneHost = connected == true ? Ssmp.IsSceneHost() : null;
+        } catch (HarnessException) {
+            // SSMP not initialised yet
+        }
+
+        if (connected != _lastSsmpConnected) {
+            Events.AddState(connected == true ? "ssmp.connected" : "ssmp.disconnected",
+                new JObject { ["connected"] = connected });
+            _lastSsmpConnected = connected;
+        }
+
+        if (sceneHost != _lastSceneHost) {
+            Events.AddState("ssmp.sceneHost", new JObject { ["isSceneHost"] = sceneHost, ["scene"] = scene });
+            _lastSceneHost = sceneHost;
+        }
+    }
+
+    private void OnDestroy() {
+        InputInjector.Clear();
+    }
+}

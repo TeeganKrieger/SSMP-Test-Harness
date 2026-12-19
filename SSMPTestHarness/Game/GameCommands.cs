@@ -1,0 +1,451 @@
+using System;
+using System.Collections;
+using System.Linq;
+using GlobalEnums;
+using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Core;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using GM = GameManager;
+
+namespace SSMPTestHarness.Game;
+
+/// <summary>Commands that observe and control the game itself (no SSMP required).</summary>
+internal sealed class GameCommands {
+    private readonly HarnessPlugin _plugin;
+    private GameObject? _damageSource;
+
+    public GameCommands(HarnessPlugin plugin) {
+        _plugin = plugin;
+    }
+
+    public void Register(CommandDispatcher d) {
+        d.RegisterSync("status", "Game, scene, hero, SSMP and harness state.", _ => Status());
+        d.Register("scene/load",
+            "Transition to a scene. Args: scene, gate?, x?, y?, wait=true, method=transition|changeToScene.",
+            SceneLoad);
+        d.RegisterSync("hero/position", "Get the hero position; with x,y set it. Args: x?, y?, snapCamera=true.",
+            HeroPosition);
+        d.RegisterSync("hero/set",
+            "Test setup. Args: health?, silk?, invincible?, infiniteAirJump?, refillHealth?, refillSilk?, x?, y?.",
+            HeroSet);
+        d.RegisterSync("hero/damage",
+            "Damage the hero through HeroController.TakeDamage. Args: amount=1, hazard=ENEMY, side=other.",
+            HeroDamage);
+        d.Register("input",
+            "Inject inputs. Args: timeline=[{action, atMs=0, pressMs=100}], wait=true, clear=false.", Input);
+        d.RegisterSync("input/clear", "Release all injected inputs.", _ => {
+            InputInjector.Clear();
+            return new JObject { ["cleared"] = true };
+        });
+        d.RegisterSync("input/actions", "List injectable action names.",
+            _ => new JArray(InputInjector.ActionNames.Cast<object>().ToArray()));
+        d.Register("save/load",
+            "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true.", SaveLoad);
+        d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true.", MainMenu);
+        d.RegisterSync("time", "Get/set the debug time scale (TimeManager.DebugTimeScale). Args: scale?.", TimeScale);
+    }
+
+    // Helpers ---------------------------------------------------------------------------------------------------------
+
+    private void RequireCheats() {
+        if (!_plugin.Settings.AllowCheats.Value) {
+            throw new HarnessException("cheats_disabled", "AllowCheats is disabled in the harness config");
+        }
+    }
+
+    private static GM RequireGm() {
+        var gm = GM.instance;
+        if (gm == null) throw new HarnessException("not_ready", "GameManager not available");
+        return gm;
+    }
+
+    private static HeroController RequireHero() {
+        var hc = HeroController.instance;
+        if (hc == null || hc.gameObject == null) {
+            throw new HarnessException("not_in_game", "No hero (not in gameplay)");
+        }
+
+        return hc;
+    }
+
+    public static JObject Vec(Vector3 v) => new() { ["x"] = Math.Round(v.x, 3), ["y"] = Math.Round(v.y, 3) };
+
+    public static string CurrentScene() {
+        var gm = GM.instance;
+        if (gm != null && !string.IsNullOrEmpty(gm.sceneName)) return gm.sceneName;
+        return SceneManager.GetActiveScene().name;
+    }
+
+    private static T? Try<T>(Func<T> f) {
+        try {
+            return f();
+        } catch {
+            return default;
+        }
+    }
+
+    // Status ------------------------------------------------------------------------------------------------------------
+
+    public JObject Status() {
+        var gm = GM.instance;
+        var status = new JObject {
+            ["harness"] = new JObject {
+                ["version"] = HarnessPlugin.Version,
+                ["instance"] = _plugin.Link?.InstanceName,
+                ["processId"] = _plugin.Link?.ProcessId,
+                ["transport"] = _plugin.Link?.TransportName,
+                ["inputPatchError"] = InputInjector.PatchError,
+                ["injectedInputs"] = InputInjector.Describe(),
+                ["lastEventSeq"] = _plugin.Events.LastSeq
+            },
+            ["game"] = new JObject {
+                ["version"] = Application.version,
+                ["unityVersion"] = Application.unityVersion,
+                ["gameState"] = gm != null ? gm.GameState.ToString() : null,
+                ["scene"] = CurrentScene(),
+                ["activeScene"] = SceneManager.GetActiveScene().name,
+                ["isInSceneTransition"] = gm != null && Try(() => gm.IsInSceneTransition),
+                ["hasFinishedEnteringScene"] = gm != null && Try(() => gm.HasFinishedEnteringScene),
+                ["isGameplayScene"] = gm != null && Try(() => gm.IsGameplayScene()),
+                ["paused"] = gm != null && Try(() => gm.IsGamePaused()),
+                ["timeScale"] = Time.timeScale,
+                ["debugTimeScale"] = Try(() => TimeManager.DebugTimeScale),
+                ["focused"] = Application.isFocused,
+                ["frame"] = Time.frameCount,
+                ["realtime"] = Math.Round(Time.realtimeSinceStartup, 3)
+            },
+            ["hero"] = HeroStatus(),
+            ["ssmp"] = _plugin.Ssmp.Status()
+        };
+        return status;
+    }
+
+    public static JObject? HeroStatus() {
+        var hc = HeroController.instance;
+        if (hc == null || hc.gameObject == null) return null;
+        var pd = PlayerData.instance;
+        var hero = new JObject {
+            ["position"] = Vec(hc.transform.position),
+            ["velocity"] = hc.Body != null ? Vec(hc.Body.linearVelocity) : null,
+            ["facingRight"] = hc.cState?.facingRight,
+            ["dead"] = hc.cState?.dead,
+            ["transitioning"] = hc.cState?.transitioning,
+            ["invulnerable"] = hc.cState?.invulnerable,
+            ["onGround"] = hc.cState?.onGround,
+            ["hazardRespawning"] = hc.cState?.hazardRespawning,
+            ["transitionState"] = hc.transitionState.ToString(),
+            ["acceptingInput"] = hc.acceptingInput,
+            ["controlRelinquished"] = hc.controlReqlinquished
+        };
+        if (pd != null) {
+            hero["health"] = pd.health;
+            hero["maxHealth"] = Try(() => pd.CurrentMaxHealth);
+            hero["healthBlue"] = pd.healthBlue;
+            hero["silk"] = pd.silk;
+            hero["silkMax"] = Try(() => pd.CurrentSilkMax);
+            hero["invincible"] = pd.isInvincible;
+            hero["infiniteAirJump"] = pd.infiniteAirJump;
+            hero["geo"] = pd.geo;
+            hero["respawnScene"] = pd.respawnScene;
+        }
+
+        return hero;
+    }
+
+    // Scene -----------------------------------------------------------------------------------------------------------
+
+    private IEnumerator SceneLoad(CommandRequest req) {
+        RequireCheats();
+        var scene = req.RequireStr("scene");
+        var gate = req.Str("gate") ?? "";
+        var x = req.Float("x");
+        var y = req.Float("y");
+        var wait = req.Bool("wait") ?? true;
+        var method = (req.Str("method") ?? "transition").ToLowerInvariant();
+
+        var gm = RequireGm();
+        RequireHero();
+        if (gm.IsInSceneTransition) throw new HarnessException("busy", "A scene transition is already in progress");
+
+        var from = CurrentScene();
+        switch (method) {
+            case "transition":
+                gm.BeginSceneTransition(new GM.SceneLoadInfo {
+                    SceneName = scene,
+                    EntryGateName = gate,
+                    EntryDelay = 0f,
+                    Visualization = GM.SceneLoadVisualizations.Default,
+                    PreventCameraFadeOut = false,
+                    WaitForSceneTransitionCameraFade = true,
+                    AlwaysUnloadUnusedAssets = false,
+                    IsFirstLevelForPlayer = false
+                });
+                break;
+            case "changetoscene":
+                gm.ChangeToScene(scene, gate, 0f);
+                break;
+            default:
+                throw new HarnessException("bad_args", "method must be 'transition' or 'changeToScene'");
+        }
+
+        if (!wait) {
+            req.Result = new JObject { ["started"] = true, ["from"] = from, ["to"] = scene };
+            yield break;
+        }
+
+        // Give the transition a frame to start, then wait for it to finish entering the target scene.
+        yield return null;
+        while (!req.Cancelled) {
+            if (CurrentScene() == scene && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene &&
+                HeroController.instance != null) {
+                break;
+            }
+
+            yield return null;
+        }
+
+        if (x.HasValue && y.HasValue) {
+            // Let the hero settle at the entry gate first.
+            yield return new WaitForSecondsRealtime(0.2f);
+            SetHeroPosition(RequireHero(), x.Value, y.Value, true);
+        }
+
+        req.Result = new JObject { ["from"] = from, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
+    }
+
+    // Hero ------------------------------------------------------------------------------------------------------------
+
+    private static void SetHeroPosition(HeroController hc, float x, float y, bool snapCamera) {
+        var pos = new Vector3(x, y, hc.transform.position.z);
+        try {
+            hc.ResetMotion();
+        } catch {
+            // ignore
+        }
+
+        hc.transform.position = pos;
+        if (hc.Body != null) {
+            hc.Body.position = pos;
+            hc.Body.linearVelocity = Vector2.zero;
+        }
+
+        if (snapCamera) {
+            try {
+                GM.instance?.cameraCtrl?.PositionToHero(true);
+            } catch {
+                // camera snapping is cosmetic
+            }
+        }
+    }
+
+    private JToken HeroPosition(CommandRequest req) {
+        var hc = RequireHero();
+        var x = req.Float("x");
+        var y = req.Float("y");
+        if (x.HasValue != y.HasValue) throw new HarnessException("bad_args", "Provide both x and y, or neither");
+        if (x.HasValue) {
+            RequireCheats();
+            SetHeroPosition(hc, x.Value, y!.Value, req.Bool("snapCamera") ?? true);
+        }
+
+        var result = Vec(hc.transform.position);
+        result["scene"] = CurrentScene();
+        return result;
+    }
+
+    private JToken HeroSet(CommandRequest req) {
+        RequireCheats();
+        var hc = RequireHero();
+        var pd = PlayerData.instance ?? throw new HarnessException("not_in_game", "PlayerData not available");
+        var applied = new JObject();
+
+        if (req.Bool("refillHealth") == true) {
+            hc.RefillHealthToMax();
+            applied["refillHealth"] = true;
+        }
+
+        if (req.Bool("refillSilk") == true) {
+            hc.RefillSilkToMax();
+            applied["refillSilk"] = true;
+        }
+
+        var health = req.Int("health");
+        if (health.HasValue) {
+            var target = Mathf.Clamp(health.Value, 1, Math.Max(1, pd.CurrentMaxHealth));
+            var diff = target - pd.health;
+            // Use the hero's own methods so the HUD and listeners stay in sync.
+            if (diff > 0) hc.AddHealth(diff);
+            else if (diff < 0) hc.TakeHealth(-diff);
+            applied["health"] = pd.health;
+        }
+
+        var silk = req.Int("silk");
+        if (silk.HasValue) {
+            var target = Mathf.Clamp(silk.Value, 0, Math.Max(0, pd.CurrentSilkMax));
+            var diff = target - pd.silk;
+            if (diff > 0) hc.AddSilk(diff, false);
+            else if (diff < 0) hc.TakeSilk(-diff);
+            applied["silk"] = pd.silk;
+        }
+
+        var invincible = req.Bool("invincible");
+        if (invincible.HasValue) {
+            pd.isInvincible = invincible.Value;
+            applied["invincible"] = pd.isInvincible;
+        }
+
+        var airJump = req.Bool("infiniteAirJump");
+        if (airJump.HasValue) {
+            pd.infiniteAirJump = airJump.Value;
+            applied["infiniteAirJump"] = pd.infiniteAirJump;
+        }
+
+        var x = req.Float("x");
+        var y = req.Float("y");
+        if (x.HasValue && y.HasValue) {
+            SetHeroPosition(hc, x.Value, y.Value, true);
+            applied["position"] = Vec(hc.transform.position);
+        }
+
+        return new JObject { ["applied"] = applied, ["hero"] = HeroStatus() };
+    }
+
+    private JToken HeroDamage(CommandRequest req) {
+        RequireCheats();
+        var hc = RequireHero();
+        var pd = PlayerData.instance;
+        var amount = req.Int("amount") ?? 1;
+        if (amount <= 0) throw new HarnessException("bad_args", "amount must be > 0");
+        var hazard = ParseEnum<HazardType>(req.Str("hazard") ?? "ENEMY");
+        var side = ParseEnum<CollisionSide>(req.Str("side") ?? "other");
+
+        if (_damageSource == null) {
+            _damageSource = new GameObject("SSMPTestHarness.DamageSource");
+            UnityEngine.Object.DontDestroyOnLoad(_damageSource);
+        }
+
+        _damageSource.transform.position = hc.transform.position;
+        var before = pd != null ? pd.health : -1;
+        var blockedBy = pd != null && pd.isInvincible ? "PlayerData.isInvincible" :
+            hc.cState != null && hc.cState.invulnerable ? "cState.invulnerable (i-frames)" : null;
+
+        hc.TakeDamage(_damageSource, side, amount, hazard);
+
+        return new JObject {
+            ["requested"] = amount,
+            ["healthBefore"] = before,
+            // Health may be reduced asynchronously (damage pipeline/coroutines); poll status for the final value.
+            ["healthAfterCall"] = pd != null ? pd.health : -1,
+            ["likelyBlockedBy"] = blockedBy
+        };
+    }
+
+    private static T ParseEnum<T>(string value) where T : struct {
+        if (Enum.TryParse<T>(value, true, out var v)) return v;
+        throw new HarnessException("bad_args",
+            $"'{value}' is not a valid {typeof(T).Name}. Valid: {string.Join(", ", Enum.GetNames(typeof(T)))}");
+    }
+
+    // Input -----------------------------------------------------------------------------------------------------------
+
+    private IEnumerator Input(CommandRequest req) {
+        if (InputInjector.PatchError != null) {
+            throw new HarnessException("input_unavailable", $"Input patch failed: {InputInjector.PatchError}");
+        }
+
+        var timeline = req.Args["timeline"] as JArray;
+        if (timeline == null) {
+            // Shorthand: {action, pressMs}
+            var action = req.Str("action") ?? throw new HarnessException("bad_args", "Provide 'timeline' or 'action'");
+            timeline = new JArray { new JObject { ["action"] = action, ["pressMs"] = req.Float("pressMs") ?? 100f } };
+        }
+
+        var end = InputInjector.Schedule(timeline, req.Bool("clear") ?? false);
+        if (req.Bool("wait") ?? true) {
+            while (Time.realtimeSinceStartup < end && !req.Cancelled) yield return null;
+            // One more frame so the release edge is processed.
+            yield return null;
+        }
+
+        req.Result = new JObject { ["scheduled"] = timeline.Count, ["hero"] = HeroStatus() };
+    }
+
+    // Save / menu -----------------------------------------------------------------------------------------------------
+
+    private IEnumerator SaveLoad(CommandRequest req) {
+        var slot = req.Int("slot") ?? throw new HarnessException("bad_args", "Missing 'slot' (1-4)");
+        if (slot < 1 || slot > 4) throw new HarnessException("bad_args", "slot must be 1-4");
+        var gm = RequireGm();
+        if (gm.GameState != GameState.MAIN_MENU) {
+            throw new HarnessException("wrong_state", $"save/load needs the main menu (state is {gm.GameState})");
+        }
+
+        var via = (req.Str("via") ?? "ui").ToLowerInvariant();
+        switch (via) {
+            case "ui":
+                var ui = UIManager.instance ?? throw new HarnessException("not_ready", "UIManager not available");
+                ui.UIContinueGame(slot);
+                break;
+            case "gm":
+                gm.LoadGameFromUI(slot);
+                break;
+            default:
+                throw new HarnessException("bad_args", "via must be 'ui' or 'gm'");
+        }
+
+        if (!(req.Bool("wait") ?? true)) {
+            req.Result = new JObject { ["started"] = true, ["slot"] = slot };
+            yield break;
+        }
+
+        while (!req.Cancelled) {
+            var g = GM.instance;
+            if (g != null && g.GameState == GameState.PLAYING && HeroController.instance != null &&
+                !g.IsInSceneTransition && g.HasFinishedEnteringScene) {
+                break;
+            }
+
+            yield return null;
+        }
+
+        req.Result = new JObject { ["slot"] = slot, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
+    }
+
+    private IEnumerator MainMenu(CommandRequest req) {
+        var gm = RequireGm();
+        if (gm.GameState == GameState.MAIN_MENU) {
+            req.Result = new JObject { ["alreadyInMenu"] = true };
+            yield break;
+        }
+
+        InputInjector.Clear();
+        gm.StartCoroutine(gm.ReturnToMainMenu(req.Bool("save") ?? true));
+        if (req.Bool("wait") ?? true) {
+            while (!req.Cancelled && (GM.instance == null || GM.instance.GameState != GameState.MAIN_MENU)) {
+                yield return null;
+            }
+        }
+
+        req.Result = new JObject { ["gameState"] = GM.instance?.GameState.ToString() };
+    }
+
+    // Time ------------------------------------------------------------------------------------------------------------
+
+    private JToken TimeScale(CommandRequest req) {
+        var scale = req.Float("scale");
+        if (scale.HasValue) {
+            RequireCheats();
+            if (scale.Value < 0.05f || scale.Value > 10f) {
+                throw new HarnessException("bad_args", "scale must be between 0.05 and 10");
+            }
+
+            TimeManager.DebugTimeScale = scale.Value;
+        }
+
+        return new JObject {
+            ["debugTimeScale"] = TimeManager.DebugTimeScale,
+            ["timeScale"] = Time.timeScale
+        };
+    }
+}

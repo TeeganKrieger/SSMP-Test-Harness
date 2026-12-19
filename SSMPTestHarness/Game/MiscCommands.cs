@@ -1,0 +1,102 @@
+using System;
+using System.Collections;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Core;
+using UnityEngine;
+
+namespace SSMPTestHarness.Game;
+
+/// <summary>Harness-level commands: help, ping, events, log marker, screenshot.</summary>
+internal sealed class MiscCommands {
+    private readonly HarnessPlugin _plugin;
+
+    public MiscCommands(HarnessPlugin plugin) {
+        _plugin = plugin;
+    }
+
+    public void Register(CommandDispatcher d) {
+        d.RegisterSync("help", "List commands.", _ => new JArray(d.Commands.OrderBy(c => c.Name)
+            .Select(c => new JObject { ["command"] = c.Name, ["description"] = c.Description })));
+        d.RegisterSync("ping", "Liveness check.", _ => new JObject {
+            ["pong"] = true, ["frame"] = Time.frameCount, ["instance"] = _plugin.Link?.InstanceName
+        });
+        d.RegisterSync("events",
+            "Read the local event buffer. Args: since=0, limit=500, kind? (log|ssmp-test|state), contains? (substring).",
+            Events);
+        d.RegisterSync("log",
+            "Write a marker line into the BepInEx log (and thus the event stream). Args: message.",
+            req => {
+                var msg = req.RequireStr("message");
+                _plugin.Log.LogInfo($"[MARK] {msg}");
+                return new JObject { ["logged"] = msg, ["lastEventSeq"] = _plugin.Events.LastSeq };
+            });
+        d.Register("screenshot",
+            "Capture the screen. Args: format=jpg|png, quality=75, maxWidth=1280. Returns base64 in 'data'.",
+            Screenshot);
+    }
+
+    private JToken Events(CommandRequest req) {
+        var since = req.Args.Value<long?>("since") ?? 0;
+        var limit = Mathf.Clamp(req.Int("limit") ?? 500, 1, 5000);
+        var kind = req.Str("kind");
+        var contains = req.Str("contains");
+        var raw = _plugin.Events.Since(since, int.MaxValue);
+        var list = new JArray();
+        long last = since;
+        foreach (var e in raw) {
+            last = e.Value<long>("seq");
+            if (kind != null && e.Value<string>("kind") != kind) continue;
+            if (contains != null && e.ToString().IndexOf(contains, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            list.Add(e);
+            if (list.Count >= limit) break;
+        }
+
+        return new JObject { ["events"] = list, ["lastSeq"] = last, ["latestSeq"] = _plugin.Events.LastSeq };
+    }
+
+    private IEnumerator Screenshot(CommandRequest req) {
+        var format = (req.Str("format") ?? "jpg").ToLowerInvariant();
+        if (format != "jpg" && format != "png") throw new HarnessException("bad_args", "format must be jpg or png");
+        var quality = Mathf.Clamp(req.Int("quality") ?? 75, 10, 100);
+        var maxWidth = Mathf.Clamp(req.Int("maxWidth") ?? 1280, 64, 7680);
+
+        // Must capture after rendering completed.
+        yield return new WaitForEndOfFrame();
+
+        Texture2D? shot = null;
+        Texture2D? scaled = null;
+        RenderTexture? rt = null;
+        try {
+            shot = ScreenCapture.CaptureScreenshotAsTexture();
+            var output = shot;
+            if (shot.width > maxWidth) {
+                var w = maxWidth;
+                var h = Mathf.Max(1, Mathf.RoundToInt(shot.height * (maxWidth / (float) shot.width)));
+                rt = RenderTexture.GetTemporary(w, h, 0);
+                Graphics.Blit(shot, rt);
+                var prev = RenderTexture.active;
+                RenderTexture.active = rt;
+                scaled = new Texture2D(w, h, TextureFormat.RGB24, false);
+                scaled.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                scaled.Apply();
+                RenderTexture.active = prev;
+                output = scaled;
+            }
+
+            var bytes = format == "png" ? output.EncodeToPNG() : output.EncodeToJPG(quality);
+            req.Result = new JObject {
+                ["format"] = format,
+                ["width"] = output.width,
+                ["height"] = output.height,
+                ["bytes"] = bytes.Length,
+                ["scene"] = GameCommands.CurrentScene(),
+                ["data"] = Convert.ToBase64String(bytes)
+            };
+        } finally {
+            if (rt != null) RenderTexture.ReleaseTemporary(rt);
+            if (scaled != null) UnityEngine.Object.Destroy(scaled);
+            if (shot != null) UnityEngine.Object.Destroy(shot);
+        }
+    }
+}
