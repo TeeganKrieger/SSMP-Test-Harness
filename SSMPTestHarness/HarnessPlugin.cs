@@ -54,6 +54,13 @@ public partial class HarnessPlugin : BaseUnityPlugin {
                 Logger.LogError($"Input injection unavailable: {e}");
             }
 
+            GodMode.Patch(new HarmonyLib.Harmony(Id + ".god"), Events);
+            try {
+                if (Settings.ReportCrashes.Value) CrashCollector.CollectAsync(Events, BepInEx.Paths.ConfigPath);
+            } catch (Exception e) {
+                Logger.LogWarning($"Crash/log collection failed: {e.Message}");
+            }
+
             var dispatcher = new CommandDispatcher(this, Logger);
             new GameCommands(this).Register(dispatcher);
             new EntityCommands(this).Register(dispatcher);
@@ -64,6 +71,11 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new SsmpCommands(this).Register(dispatcher);
             new PersistenceCommands(this).Register(dispatcher);
             new FsmCommands(this).Register(dispatcher);
+            new CutsceneCommands().Register(dispatcher);
+            dispatcher.RegisterSync("hero/godmode",
+                "God mode via the game's own CheatManager.Invincibility = FullInvincible (not saved). Args: on (bool; omit to " +
+                "read). Hits it swallows are logged as harness events 'damage_prevented'. Default off.",
+                req => req.Bool("on") is { } on ? GodMode.Set(on) : GodMode.Status());
 
             Application.quitting += OnApplicationQuitting;
             Link = new AgentLink(this, Settings, dispatcher, Events, Logger, HelloInfo);
@@ -178,6 +190,13 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         yield return null; // let the dispatcher hand the result to the link first
         var start = Time.realtimeSinceStartup;
         while (Link != null && Link.PendingResults > 0 && Time.realtimeSinceStartup - start < 3f) yield return null;
+        // A final event, flushed to the daemon before quitting (a crash on quit then shows after it).
+        var marker = Events.AddState("quit_requested", new Newtonsoft.Json.Linq.JObject {
+            ["scene"] = Game.GameCommands.CurrentScene(), ["realtime"] = Time.realtimeSinceStartup
+        });
+        var seq = marker.Value<long>("seq");
+        var flushStart = Time.realtimeSinceStartup;
+        while (Link != null && Link.SentEventSeq < seq && Time.realtimeSinceStartup - flushStart < 2f) yield return null;
         yield return new WaitForSecondsRealtime(0.2f);
         Link?.SendGoodbyeBlocking(1.5f);
         Logger.LogInfo("Quitting the game (game/quit)");

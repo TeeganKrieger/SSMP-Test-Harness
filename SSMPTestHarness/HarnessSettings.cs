@@ -30,6 +30,7 @@ internal sealed class HarnessSettings {
     public ConfigEntry<string> InstanceName { get; }
     public ConfigEntry<string> CertificateSha256 { get; }
     public ConfigEntry<TransportMode> Transport { get; }
+    public ConfigEntry<bool> ReportCrashes { get; }
     public ConfigEntry<LogPushMode> PushLogs { get; }
     public ConfigEntry<int> EventBufferSize { get; }
     public ConfigEntry<bool> KeepRunningInBackground { get; }
@@ -59,6 +60,9 @@ internal sealed class HarnessSettings {
         Transport = config.Bind("Connection", "Transport", TransportMode.Auto,
             "HTTP implementation. Auto = UnityWebRequest, switching to HttpClient if the game refuses plain http.");
 
+        ReportCrashes = config.Bind("Events", "ReportCrashes", true,
+            "On startup, send new Unity crash folders and the previous session's Player/BepInEx log tails (errors + last " +
+            "lines) to the daemon as a crash_report event.");
         PushLogs = config.Bind("Events", "PushLogs", LogPushMode.Warnings,
             "Which log lines are pushed to the daemon automatically. [SSMP-TEST] events and state changes are " +
             "always pushed. Everything is kept in the local buffer and can be fetched with the 'events' command.");

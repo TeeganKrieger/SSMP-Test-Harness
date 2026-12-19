@@ -200,6 +200,24 @@ public sealed class Hub : IAsyncDisposable {
         }
     }
 
+    /// <summary>Stores a plugin crash_report under &lt;report dir&gt;/crashes (listed by `harness crashes`).</summary>
+    private static void SaveCrashReport(AgentSession session, JsonObject evt) {
+        try {
+            var dir = Path.Combine(Program.ReportDir(), "crashes");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{session.Instance}-{(string?) evt["name"] ?? "report"}.json");
+            var doc = new JsonObject {
+                ["instance"] = session.Instance, ["processId"] = session.ProcessId,
+                ["machine"] = (string?) session.Hello["machine"], ["receivedAt"] = DateTime.UtcNow.ToString("o"),
+                ["name"] = (string?) evt["name"], ["data"] = evt["data"]?.DeepClone()
+            };
+            File.WriteAllText(file, doc.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine($"{DateTime.Now:HH:mm:ss} crash report from '{session.Instance}' saved: {file}");
+        } catch (Exception e) {
+            Console.Error.WriteLine($"could not save crash report: {e.Message}");
+        }
+    }
+
     public JsonObject PostEvents(string? sessionId, JsonObject body) {
         var session = RequireSession(sessionId);
         if (body["events"] is JsonArray events) {
@@ -209,6 +227,7 @@ public sealed class Hub : IAsyncDisposable {
                 if (seq != 0 && seq <= last) continue; // duplicate after a resend
                 var stored = Events.Add(session.Instance, (JsonObject) e.DeepClone(), session.ProcessId);
                 last = Math.Max(last, seq);
+                if ((string?) stored["kind"] == "crash_report") SaveCrashReport(session, stored);
                 if ((string?) stored["kind"] == "ssmp-test" && (string?) stored["name"] == "ssmp_instance" &&
                     stored["data"]?["slot"] is JsonValue slotValue && slotValue.TryGetValue<int>(out var slot)) {
                     lock (_helloLock) ApplySlot(session, slot);
@@ -232,7 +251,8 @@ public sealed class Hub : IAsyncDisposable {
         var events = Events.Query(since, limit, resolvedProcess == null ? source : null, kind, resolvedProcess);
         return new JsonObject {
             ["events"] = new JsonArray(events.Select(e => (JsonNode) e).ToArray()),
-            ["lastSeq"] = events.Count > 0 ? (long) events[^1]["seq"]! : since,
+            ["lastSeq"] = events.Count > 0 ? (long) events[^1]["seq"]! : since < 0 ? Events.LastSeq : since,
+            ["order"] = since < 0 ? "newest (tail), ascending" : "oldest after since",
             ["latestSeq"] = Events.LastSeq,
             ["processId"] = resolvedProcess
         };
