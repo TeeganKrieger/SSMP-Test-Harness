@@ -39,6 +39,17 @@ internal sealed class FsmCommands {
             "or force a state with state=NAME (SetState). " + target + " Args: fsm (name, required unless only one), event | state. " +
             "Returns the active state before and one frame after.",
             Send);
+        d.RegisterSync("fsm/full-snapshot",
+            "Remember the active state and all variables (bool/int/float/string) of EVERY PlayMakerFSM of a scene (default: the current scene). " +
+            "Args: name (required), scene?. Used by boss-start to record the pristine fight setup.",
+            FullSnapshot);
+        d.RegisterSync("fsm/restore",
+            "Compare the scene's FSMs with fsm/full-snapshot NAME, list every difference (state and variables) and put the FSMs whose path " +
+            "matches `match` (regex, default all) back: variables first, then SetState to the snapshot state; the old values go into an " +
+            "undo list (fsm/undo). Args: snapshot (required), scene?, match?, dryRun=false. Result: lines (what differs, \"reset\" or \"not reset\"), " +
+            "restored, notRestored. not_found if the snapshot does not exist.",
+            Restore);
+        d.RegisterSync("fsm/undo", "Revert the FSM states/variables changed by fsm/restore since the last fsm/undo (newest first).", UndoRestore);
         d.RegisterSync("fsm/vars",
             "FSM variables (bool/int/float/string) of the targeted FSMs. " + target + " Args: fsm?.",
             Vars);
@@ -226,5 +237,125 @@ internal sealed class FsmCommands {
         }
 
         return new JObject { ["selection"] = selection, ["count"] = list.Count, ["fsms"] = list };
+    }
+
+    // Full snapshots ---------------------------------------------------------------------------------------------------
+
+    private sealed class FsmFull {
+        public string? State;
+        public Dictionary<string, JToken?> Vars = new();
+    }
+
+    private readonly Dictionary<string, Dictionary<string, FsmFull>> _fullSnapshots = new();
+    private readonly List<(PlayMakerFSM Fsm, string? State, Dictionary<string, JToken?> Vars)> _restoreUndo = new();
+
+    private static IEnumerable<(string Key, PlayMakerFSM Fsm)> SceneFsms(string scene) {
+        var seen = new HashSet<string>();
+        foreach (var f in AllFsms(true).Where(f => f.gameObject.scene.name == scene)) {
+            var key = $"{EntityCommands.PathOf(f.transform)} [{f.FsmName}]";
+            if (seen.Add(key)) yield return (key, f);
+        }
+    }
+
+    private static Dictionary<string, JToken?> ReadVars(PlayMakerFSM f) {
+        var d = new Dictionary<string, JToken?>();
+        var v = f.FsmVariables;
+        if (v == null) return d;
+        foreach (var x in v.BoolVariables) if (x != null) d["bool:" + x.Name] = x.Value;
+        foreach (var x in v.IntVariables) if (x != null) d["int:" + x.Name] = x.Value;
+        foreach (var x in v.FloatVariables) if (x != null) d["float:" + x.Name] = Math.Round(x.Value, 3);
+        foreach (var x in v.StringVariables) if (x != null) d["string:" + x.Name] = x.Value;
+        return d;
+    }
+
+    private static void WriteVar(PlayMakerFSM f, string key, JToken? value) {
+        var v = f.FsmVariables;
+        var i = key.IndexOf(':');
+        var type = key.Substring(0, i);
+        var name = key.Substring(i + 1);
+        switch (type) {
+            case "bool": v.FindFsmBool(name).Value = value!.Value<bool>(); break;
+            case "int": v.FindFsmInt(name).Value = value!.Value<int>(); break;
+            case "float": v.FindFsmFloat(name).Value = value!.Value<float>(); break;
+            case "string": v.FindFsmString(name).Value = value?.Type == JTokenType.Null ? null : value?.Value<string>(); break;
+        }
+    }
+
+    private static string SceneOf(CommandRequest req) =>
+        req.Str("scene") ?? GameCommands.CurrentScene() ?? throw new HarnessException("bad_args", "No current scene; pass scene");
+
+    private JToken FullSnapshot(CommandRequest req) {
+        var name = req.RequireStr("name");
+        var scene = SceneOf(req);
+        var snap = new Dictionary<string, FsmFull>();
+        foreach (var (key, f) in SceneFsms(scene)) snap[key] = new FsmFull { State = f.ActiveStateName, Vars = ReadVars(f) };
+        _fullSnapshots[name] = snap;
+        _plugin.Log.LogInfo($"[fsm/full-snapshot] {name}: {snap.Count} FSMs in {scene}");
+        return new JObject { ["snapshot"] = name, ["scene"] = scene, ["fsms"] = snap.Count, ["vars"] = snap.Values.Sum(x => x.Vars.Count) };
+    }
+
+    private JToken Restore(CommandRequest req) {
+        var name = req.RequireStr("snapshot");
+        if (!_fullSnapshots.TryGetValue(name, out var snap)) throw new HarnessException("not_found", $"No fsm full snapshot '{name}' (fsm/full-snapshot first)");
+        var scene = SceneOf(req);
+        var rx = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;
+        var dry = req.Bool("dryRun") ?? false;
+        var lines = new JArray();
+        int restored = 0, notRestored = 0;
+        var now = SceneFsms(scene).ToList();
+        foreach (var (key, f) in now) {
+            if (!snap.TryGetValue(key, out var was)) continue; // new since the snapshot: nothing to compare with
+            var vars = ReadVars(f);
+            var diffs = new List<string>();
+            var varDiffs = new List<(string K, JToken? Old)>();
+            foreach (var kv in was.Vars) {
+                vars.TryGetValue(kv.Key, out var cur);
+                if (!JToken.DeepEquals(cur, kv.Value)) {
+                    diffs.Add($"{kv.Key.Substring(kv.Key.IndexOf(':') + 1)} {cur?.ToString(Newtonsoft.Json.Formatting.None) ?? "null"} -> {kv.Value?.ToString(Newtonsoft.Json.Formatting.None) ?? "null"}");
+                    varDiffs.Add((kv.Key, cur));
+                }
+            }
+
+            var stateDiff = was.State != null && was.State != f.ActiveStateName;
+            if (stateDiff) diffs.Insert(0, $"state {f.ActiveStateName} -> {was.State}");
+            if (diffs.Count == 0) continue;
+            var doIt = rx == null || rx.IsMatch(key);
+            if (doIt && !dry) {
+                try {
+                    _restoreUndo.Add((f, f.ActiveStateName, varDiffs.ToDictionary(x => x.K, x => x.Old)));
+                    foreach (var (k, _) in varDiffs) WriteVar(f, k, was.Vars[k]);
+                    if (stateDiff) f.SetState(was.State);
+                    restored++;
+                } catch (Exception e) {
+                    doIt = false;
+                    diffs.Add("FAILED: " + e.GetType().Name + ": " + e.Message);
+                }
+            }
+
+            if (!doIt) notRestored++;
+            else if (dry) restored++;
+            lines.Add($"{key}: {string.Join("; ", diffs)} ({(doIt ? (dry ? "would reset" : "reset") : "not reset")})");
+        }
+
+        _plugin.Log.LogInfo($"[fsm/restore] {name}: {restored} FSM(s) reset, {notRestored} not reset{(dry ? " (dry run)" : "")}");
+        return new JObject { ["snapshot"] = name, ["scene"] = scene, ["restored"] = restored, ["notRestored"] = notRestored, ["count"] = lines.Count, ["lines"] = lines };
+    }
+
+    private JToken UndoRestore(CommandRequest req) {
+        var lines = new JArray();
+        for (var i = _restoreUndo.Count - 1; i >= 0; i--) {
+            var (f, state, vars) = _restoreUndo[i];
+            if (f == null) continue;
+            try {
+                foreach (var kv in vars) WriteVar(f, kv.Key, kv.Value);
+                if (state != null && state != f.ActiveStateName) f.SetState(state);
+                lines.Add($"{EntityCommands.PathOf(f.transform)} [{f.FsmName}]: back to {state}");
+            } catch (Exception e) {
+                lines.Add($"{f.FsmName}: undo failed: {e.Message}");
+            }
+        }
+
+        _restoreUndo.Clear();
+        return new JObject { ["reverted"] = lines.Count, ["lines"] = lines };
     }
 }

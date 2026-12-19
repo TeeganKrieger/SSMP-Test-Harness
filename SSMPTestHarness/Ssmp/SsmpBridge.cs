@@ -270,6 +270,7 @@ internal sealed class SsmpBridge {
     /// gating, then SSMP's save slot selection; the server starts once a slot is chosen.</summary>
     public void HostViaUi(int port, string username, string transport) {
         var ui = RequireUiManager();
+        PersistUsername(username);
         var m = FindMethod(ui, "OnStartHostRequested");
         var t = ParseEnum(m.GetParameters()[3].ParameterType, transport);
         InvokeMethod(ui, m, "", port, username, t, null);
@@ -278,9 +279,38 @@ internal sealed class SsmpBridge {
     /// <summary>What the multiplayer menu's Connect button raises (UiManager.OnConnectRequested).</summary>
     public void ConnectViaUi(string address, int port, string username, string transport) {
         var ui = RequireUiManager();
+        PersistUsername(username);
         var m = FindMethod(ui, "OnConnectRequested");
         var t = ParseEnum(m.GetParameters()[3].ParameterType, transport);
         InvokeMethod(ui, m, address, port, username, t, null);
+    }
+
+    /// <summary>
+    /// What SSMP's own Connect/Host buttons do before raising the request (ConnectInterface.SaveConnectionSettings):
+    /// ModSettings.Username = name; ModSettings.Save() (this instance slot's settings file), so that later menu-only
+    /// actions (and the multiplayer menu's username field) use the name. The harness invokes the UiManager handlers
+    /// directly, which skips that, so a copy keeps the username it was created with. Also fills the menu's input field.
+    /// Best effort; returns whether the setting was saved.
+    /// </summary>
+    public bool PersistUsername(string? username) {
+        if (string.IsNullOrEmpty(username)) return false;
+        try {
+            var settings = Get(RequireUiManager(), "_modSettings") ?? Get(RequireClientManager(), "_modSettings");
+            var prop = settings?.GetType().GetProperty("Username", All);
+            if (settings == null || prop == null) return false;
+            prop.SetValue(settings, username);
+            Invoke(settings, "Save");
+            try {
+                var input = Get(Get(RequireUiManager(), "_connectInterface"), "_usernameInput");
+                if (input != null) Invoke(input, "SetInput", username);
+            } catch {
+                // cosmetic
+            }
+
+            return true;
+        } catch (Exception) {
+            return false;
+        }
     }
 
     private static MethodInfo FindMethod(object target, string name) =>
@@ -326,6 +356,7 @@ internal sealed class SsmpBridge {
 
     /// <summary>Raises UiManager.RequestClientConnectEvent like the multiplayer menu's Connect button.</summary>
     public void Connect(string address, int port, string username, string transport) {
+        PersistUsername(username);
         var ui = RequireUiManager();
         var del = GetEventDelegate(ui, "RequestClientConnectEvent");
         var ps = del.Method.GetParameters();
@@ -338,6 +369,7 @@ internal sealed class SsmpBridge {
     /// <summary>Raises RequestServerStartHostEvent then RequestClientConnectEvent(localhost, autoConnect: true),
     /// which is what SSMP's UI does once a save slot was selected for hosting.</summary>
     public void Host(int port, string username, string transport) {
+        PersistUsername(username);
         var ui = RequireUiManager();
         var startHost = GetEventDelegate(ui, "RequestServerStartHostEvent");
         var connect = GetEventDelegate(ui, "RequestClientConnectEvent");

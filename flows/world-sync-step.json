@@ -8,8 +8,9 @@
 // and picks the actor by {actorRole}: nonhost = the instance that is not scene host, host = the scene host. The actor
 // does {action} at ({x},{y}) (hero/act). Then, separately: the value changed on the ACTOR (else "action failed
 // locally"), the value changed on the OBSERVER (else "sync failed": changed on the actor only), and SSMP logged
-// save_update_sent (actor), save_update_relayed outcome=broadcast (server, in {host}'s game) and
-// save_update_received (observer).
+// save_update_relayed outcome=broadcast (server, in {host}'s game) and
+// save_update_received (observer) with the same key+scene since a mark taken before the action; the actor's
+// save_update_sent is a warning only (non-host progress may log save_update_skipped instead).
 {
   "name": "world-sync-step",
   "description": "One world-sync direction: reset key, reload, actor (by scene-host role) acts, key flips locally then on the observer.",
@@ -65,7 +66,7 @@
       "if": [ { "left": "${param.actorRole}", "value": "host" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "value": true } ] },
     { "do": "set", "saveAs": "${param._}roles", "value": { "actor": "${param.other}", "observer": "${param.host}" },
       "if": [ { "left": "${param.actorRole}", "value": "host" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "op": "ne", "value": true } ] },
-    { "do": "log", "message": "scene host at action time: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.other}=${${param._}sh.${param.other}.result.isSceneHost}; actor (${param.actorRole}) = ${${param._}roles.actor}, observer = ${${param._}roles.observer}" },
+    { "id": "${param._}mark", "do": "log", "message": "scene host at action time: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.other}=${${param._}sh.${param.other}.result.isSceneHost}; actor (${param.actorRole}) = ${${param._}roles.actor}, observer = ${${param._}roles.observer}" },
 
     { "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "scenedata/list-candidates", "name": "owner of ${param.key} before",
       "if": { "left": "${param.kind}", "value": "scenedata" }, "args": { "scene": "${param.keyScene}", "match": "${param.key}" }, "print": "result.lines", "optional": true },
@@ -88,13 +89,22 @@
       "if": { "left": "${param.kind}", "value": "playerdata" }, "args": { "names": [ "${param.key}" ] },
       "until": [ { "path": "result.values.${param.key}", "value": "${param.done}" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
 
-    // SSMP's own trace (docs/test-events.md "World state sync observability").
-    { "do": "waitEvent", "on": "${${param._}roles.actor}", "since": "${param._}act", "name": "actor: save_update_sent ${param.key}",
-      "match": { "kind": "ssmp-test", "name": "save_update_sent", "data.key": "${param.key}" }, "timeoutMs": 5000 },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}act", "name": "server: save_update_relayed ${param.key} outcome broadcast",
+    // SSMP's own trace (docs/test-events.md "World state sync observability"). The window starts at the mark taken
+    // before the actor moves/acts (not at the action step), matches key + scene (scenedata only; PlayerData items have
+    // scene null). A non-host's progress may be logged as save_update_skipped instead of save_update_sent, so the
+    // actor's event is only a warning (skipped step) when relayed + received are present.
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}mark", "name": "server: save_update_relayed ${param.key} outcome broadcast",
       "match": { "kind": "ssmp-test", "name": "save_update_relayed", "data.key": "${param.key}" },
       "where": [ { "path": "data.outcome", "value": "broadcast" } ], "timeoutMs": 5000 },
-    { "do": "waitEvent", "on": "${${param._}roles.observer}", "since": "${param._}act", "name": "observer: save_update_received ${param.key}",
-      "match": { "kind": "ssmp-test", "name": "save_update_received", "data.key": "${param.key}" }, "timeoutMs": 5000 }
+    { "do": "waitEvent", "on": "${${param._}roles.observer}", "since": "${param._}mark", "name": "observer: save_update_received ${param.key} (${param.keyScene})",
+      "if": { "left": "${param.kind}", "value": "scenedata" },
+      "match": { "kind": "ssmp-test", "name": "save_update_received", "data.key": "${param.key}", "data.scene": "${param.keyScene}" }, "timeoutMs": 5000 },
+    { "do": "waitEvent", "on": "${${param._}roles.observer}", "since": "${param._}mark", "name": "observer: save_update_received ${param.key}",
+      "if": { "left": "${param.kind}", "op": "ne", "value": "scenedata" },
+      "match": { "kind": "ssmp-test", "name": "save_update_received", "data.key": "${param.key}" }, "timeoutMs": 5000 },
+    { "do": "waitEvent", "on": "${${param._}roles.actor}", "since": "${param._}mark", "name": "actor: save_update_sent ${param.key} (WARNING only if absent; the relay and the observer's receive are what count)",
+      "match": { "kind": "ssmp-test", "name": "save_update_sent", "data.key": "${param.key}" }, "timeoutMs": 2000, "optional": true },
+    { "do": "waitEvent", "on": "${${param._}roles.actor}", "since": "${param._}mark", "name": "actor: save_update_skipped ${param.key} (diagnostic, shown if sent is absent)",
+      "match": { "kind": "ssmp-test", "name": "save_update_skipped", "data.key": "${param.key}" }, "timeoutMs": 500, "optional": true }
   ]
 }

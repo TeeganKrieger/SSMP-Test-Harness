@@ -55,7 +55,7 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         }
 
         output.WriteLine($"coverage sweep: {scenes.Count} scene(s) on {string.Join(", ", _instances)}; report {_mdPath}");
-        output.WriteLine($"{"scene",-22} {"status",-8} {"host",-8} {"ents",-9} {"sync",-5} {"unsync",-6} {"idDiff",-6} {"hpDiff",-6} {"posDiff",-7} {"fps",-11} errs");
+        output.WriteLine($"{"scene",-22} {"status",-8} {"host",-8} {"ents",-9} {"sync",-5} {"unsync",-6} {"idDiff",-6} {"hpDiff",-6} {"posDiff",-7} {"fps",-11} {"errs",-5} stalls(tick/loop)");
         var sw = Stopwatch.StartNew();
         var recoveries = 0;
         for (var si = 0; si < scenes.Count; si++) {
@@ -374,13 +374,15 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
             foreach (var e in (ev["events"] as JsonArray ?? []).OfType<JsonObject>()) {
                 var name = (string?) e["name"];
                 if (name is not ("scene_host_transfer" or "test_events_suppressed" or "player_disconnect" or "entity_id_collision" or
-                    "black_thread_hp_kept" or "entity_repeated_death" or "entity_health_remote" or "save_slot0_blocked" or "teleport_refused")) continue;
+                    "black_thread_hp_kept" or "entity_repeated_death" or "entity_health_remote" or "save_slot0_blocked" or "teleport_refused" or "server_tick_stall" or "net_loop_stall")) continue;
                 var d = e["data"] as JsonObject;
                 // Remote health updates: only the dropped ones are interesting (applied ones are normal traffic).
                 if (name == "entity_health_remote" && (string?) d?["result"] == "applied") continue;
                 var countKey = name switch {
                     "entity_id_collision" => "idCollisions", "black_thread_hp_kept" => "hpKept",
-                    "entity_health_remote" => "healthDropped", "entity_repeated_death" => "repeatedDeaths", _ => null
+                    "entity_health_remote" => "healthDropped", "entity_repeated_death" => "repeatedDeaths",
+                    // ongoing:true is the watchdog's first report of the same stall: count each stall once.
+                    "server_tick_stall" => (bool?) d?["ongoing"] == true ? null : "tickStalls", "net_loop_stall" => "loopStalls", _ => null
                 };
                 if (countKey != null) counts[countKey] = ((int?) counts[countKey] ?? 0) + 1;
                 ssmpEvents.Add(new JsonObject {
@@ -389,6 +391,8 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
                         ? (string?) d?["side"] == "server"
                             ? $"server: {d?["scene"]} -> {d?["newHostName"]} ({d?["reason"]})"
                             : $"{(((bool?) d?["becameHost"]) == true ? "became host" : "demoted")} in {d?["scene"]}"
+                        : name == "server_tick_stall" ? $"server tick stall {d?["durationMs"]} ms{((bool?) d?["ongoing"] == true ? " (ongoing)" : "")} {d?["activity"]}"
+                        : name == "net_loop_stall" ? $"{d?["side"]} send loop stall {d?["durationMs"]} ms"
                         : name == "entity_id_collision" ? $"{d?["object"]} hash {d?["stableId"]} taken by {d?["existing"]} -> id {d?["id"]}"
                         : name == "black_thread_hp_kept" ? $"{d?["object"]} hp kept {d?["hp"]} (game set {d?["gameHp"]})"
                         : name == "entity_health_remote" ? $"{d?["object"]} {d?["previousHp"]}->{d?["newHp"]} DROPPED (epoch {d?["epoch"]} < local {d?["localEpoch"]})"
@@ -506,11 +510,15 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
             : "-";
         var host = (string?) r["sceneHost"] ?? "-";
         var line = $"{Trunc((string?) r["scene"], 22),-22} {(string?) r["status"],-8} {Trunc(host, 8),-8} {ents,-9} {synced,-5} {Count("unsynced"),-6} " +
-                   $"{Count("idMismatches"),-6} {Count("hpMismatches"),-6} {Count("positionMismatches"),-7} {fps,-11} {Count("logs")}";
-        if (r["ssmpCounts"] is JsonObject sc && sc.Count > 0) line += "  " + string.Join(" ", sc.Select(kv => $"{kv.Key}={kv.Value}"));
+                   $"{Count("idMismatches"),-6} {Count("hpMismatches"),-6} {Count("positionMismatches"),-7} {fps,-11} {Count("logs"),-5} {StallCol(r)}";
+        if (r["ssmpCounts"] is JsonObject sc && sc.Count > 0) line += "  " + string.Join(" ", sc.Where(kv => kv.Key is not ("tickStalls" or "loopStalls")).Select(kv => $"{kv.Key}={kv.Value}"));
         if (r["error"] != null) line += $"  {Trunc((string?) r["error"], 80)}";
         return line;
     }
+
+    /// <summary>server_tick_stall/net_loop_stall events in the scene window (server tick stalls / send loop stalls).</summary>
+    private static string StallCol(JsonObject r) =>
+        r["ssmpCounts"] is JsonObject sc ? $"{(int?) sc["tickStalls"] ?? 0}/{(int?) sc["loopStalls"] ?? 0}" : "-";
 
     private static string Trunc(string? s, int n) => s == null ? "" : s.Length <= n ? s : s[..(n - 1)] + "…";
 
@@ -533,8 +541,8 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         sb.AppendLine($"Instances: {string.Join(", ", _instances)} (host first). Scenes: {_scenes.Count}. Elapsed: {elapsed:hh\\:mm\\:ss}. " +
                       $"Positions compared at > {PositionTolerance} units in two samples 1 s apart. JSON: `{Path.GetFileName(_jsonPath)}`.");
         sb.AppendLine();
-        sb.AppendLine("| Scene | Status | Scene host | Entities | Synced (host) | Unsynced | ssmpId diffs | hp diffs | pos diffs | fps | rtt ms | SSMP entities | entity pkts/s in | id collisions | hp kept (black thread) | hp updates dropped | warn/err |");
-        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+        sb.AppendLine("| Scene | Status | Scene host | Entities | Synced (host) | Unsynced | ssmpId diffs | hp diffs | pos diffs | fps | rtt ms | SSMP entities | entity pkts/s in | id collisions | hp kept (black thread) | hp updates dropped | warn/err | server_tick_stall | net_loop_stall |");
+        sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (var r in _scenes.OfType<JsonObject>()) {
             var inst = r["instances"] as JsonObject;
             string C(string k) => (r[k] as JsonArray)?.Count.ToString(CultureInfo.InvariantCulture) ?? "-";
@@ -545,7 +553,7 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
             sb.AppendLine($"| {r["scene"]} | {r["status"]}{(r["error"] != null ? ": " + Md((string?) r["error"]) : "")} | {r["sceneHost"] ?? "-"} | " +
                           $"{(inst == null ? "-" : string.Join("/", _instances.Select(i => inst[i]?["entities"]?.ToString() ?? "?")))} | " +
                           $"{inst?[Host]?["synced"]?.ToString() ?? "-"} | {C("unsynced")} | {C("idMismatches")} | {C("hpMismatches")} | {C("positionMismatches")} | {fps} | " +
-                          $"{NetCol(r, "rtt")} | {NetCol(r, "entities")} | {NetCol(r, "entityIn")} | {N("idCollisions")} | {N("hpKept")} | {N("healthDropped")} | {C("logs")} |");
+                          $"{NetCol(r, "rtt")} | {NetCol(r, "entities")} | {NetCol(r, "entityIn")} | {N("idCollisions")} | {N("hpKept")} | {N("healthDropped")} | {C("logs")} | {N("tickStalls")} | {N("loopStalls")} |");
         }
 
         sb.AppendLine();

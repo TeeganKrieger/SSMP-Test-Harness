@@ -78,6 +78,17 @@ internal sealed class PersistenceCommands {
             "owner such as Breakable/Lever/CollectableItemPickup, FSM names). Pick a key + position for world-sync-check. " +
             "Args: scene? (default all loaded), match? (regex on id).",
             ListCandidates);
+        d.RegisterSync("playerdata/restore",
+            "Set every PlayerData field that differs from a diff snapshot back to its snapshot value (through playerdata/set, so " +
+            "it is in the undo log). Args: snapshot (required), ignore? (regex of field names to leave alone; default: counters/position/" +
+            "health/silk/geo/time noise), match? (only these), dryRun=false. Result: snapshot (name), lines (what was/would be reset), " +
+            "restored, ignored. not_found if the snapshot does not exist.",
+            PlayerDataRestore);
+        d.RegisterSync("scenedata/restore",
+            "Set every SceneData persistent item that differs from a diff snapshot back to its snapshot value (through scenedata/set, " +
+            "undo log). Items created after the snapshot are reported, not removed. Args: snapshot (required), scene? (default current; " +
+            "\"*\" = all), match? (item id regex), dryRun=false. not_found if the snapshot does not exist.",
+            SceneDataRestore);
         d.RegisterSync("playerdata/undo",
             "Revert playerdata/set and scenedata/set changes of this game session (newest first; SceneData items the " +
             "sets created are removed). Args: snapshot=NAME (changes after that diff snapshot / undo/mark) | all=true, " +
@@ -88,6 +99,73 @@ internal sealed class PersistenceCommands {
             Marks[name] = _undoCounter;
             return new JObject { ["mark"] = name, ["position"] = _undoCounter, ["entries"] = UndoLog.Count };
         });
+    }
+
+
+    private const string DefaultPdIgnore = "^(playTime|health|healthBlue|maxHealth.*|silk.*|geo|ShellShards|rosaries|version|.*Pos[XY]?|.*Position.*|respawn.*|.*[Tt]ime|mapZone|date.*|lastSaved.*)$";
+
+    private JToken PlayerDataRestore(CommandRequest req) {
+        var pd = RequirePlayerData();
+        var name = req.RequireStr("snapshot");
+        var dry = req.Bool("dryRun") ?? false;
+        var ignore = new Regex(req.Str("ignore") ?? DefaultPdIgnore, RegexOptions.IgnoreCase);
+        var only = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;
+        var diff = Diff(new CommandRequest(req.Id, "playerdata/get", new JObject { ["diff"] = "changes", ["snapshot"] = name }, req.TimeoutSeconds),
+            PdSnapshots, () => SnapshotPlayerData(pd), k => only == null || only.IsMatch(k))!;
+        var values = new JObject();
+        var lines = new JArray();
+        var ignored = new JArray();
+        foreach (var p in ((JObject) diff["changes"]!).Properties()) {
+            var before = p.Value["before"];
+            var after = p.Value["after"];
+            if (before == null || before.Type == JTokenType.Null && TypeName(pd.GetType().GetField(p.Name)?.FieldType ?? typeof(object)) != "string") continue;
+            if (ignore.IsMatch(p.Name)) { ignored.Add($"{p.Name}: {after?.ToString(Newtonsoft.Json.Formatting.None)} (was {before.ToString(Newtonsoft.Json.Formatting.None)}) ignored"); continue; }
+            values[p.Name] = before.DeepClone();
+            lines.Add($"PlayerData.{p.Name}: {after?.ToString(Newtonsoft.Json.Formatting.None)} -> {before.ToString(Newtonsoft.Json.Formatting.None)}{(dry ? " (dry run)" : "")}");
+        }
+
+        if (!dry && values.Count > 0) {
+            PlayerDataSet(new CommandRequest(req.Id, "playerdata/set",
+                new JObject { ["values"] = values, ["allowDefaultSaves"] = req.Bool("allowDefaultSaves") ?? false }, req.TimeoutSeconds));
+        }
+
+        _plugin.Log.LogInfo($"[playerdata/restore] {name}: {values.Count} reset, {ignored.Count} ignored{(dry ? " (dry run)" : "")}");
+        return new JObject { ["snapshot"] = name, ["restored"] = dry ? 0 : values.Count, ["count"] = values.Count, ["lines"] = lines, ["ignored"] = ignored };
+    }
+
+    private JToken SceneDataRestore(CommandRequest req) {
+        var sd = SceneData.instance ?? throw new HarnessException("not_in_game", "SceneData.instance is null");
+        var name = req.RequireStr("snapshot");
+        var dry = req.Bool("dryRun") ?? false;
+        var scene = SceneArg(req);
+        var idRx = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;
+        var diff = Diff(new CommandRequest(req.Id, "scenedata/get", new JObject { ["diff"] = "changes", ["snapshot"] = name }, req.TimeoutSeconds),
+            SdSnapshots, () => SnapshotSceneData(sd), k => {
+                var parts = k.Split('|');
+                return (scene == "*" || parts[0] == scene) && (idRx == null || idRx.IsMatch(parts[1]));
+            })!;
+        var perScene = new Dictionary<string, JObject>();
+        var lines = new JArray();
+        var left = new JArray();
+        foreach (var p in ((JObject) diff["changes"]!).Properties()) {
+            var parts = p.Name.Split('|');
+            var before = p.Value["before"];
+            var after = p.Value["after"];
+            if (before == null || before.Type == JTokenType.Null) { left.Add($"SceneData {parts[0]}/{parts[1]}: created after the snapshot ({after?.ToString(Newtonsoft.Json.Formatting.None)}), left alone"); continue; }
+            if (!perScene.TryGetValue(parts[0], out var vals)) perScene[parts[0]] = vals = new JObject();
+            vals[parts[1]] = before.DeepClone();
+            lines.Add($"SceneData {parts[0]}/{parts[1]}: {after?.ToString(Newtonsoft.Json.Formatting.None)} -> {before.ToString(Newtonsoft.Json.Formatting.None)}{(dry ? " (dry run)" : "")}");
+        }
+
+        if (!dry) {
+            foreach (var kv in perScene) {
+                SceneDataSet(new CommandRequest(req.Id, "scenedata/set",
+                    new JObject { ["scene"] = kv.Key, ["values"] = kv.Value, ["allowDefaultSaves"] = req.Bool("allowDefaultSaves") ?? false }, req.TimeoutSeconds));
+            }
+        }
+
+        _plugin.Log.LogInfo($"[scenedata/restore] {name}: {lines.Count} reset, {left.Count} left{(dry ? " (dry run)" : "")}");
+        return new JObject { ["snapshot"] = name, ["restored"] = dry ? 0 : lines.Count, ["count"] = lines.Count, ["lines"] = lines, ["left"] = left };
     }
 
     private JToken Undo(CommandRequest req) {

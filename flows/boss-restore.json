@@ -28,6 +28,8 @@
       "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines" },
     { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/undo", "name": "${param.otherInstance}: undo harness changes since '${param.snapshot}'",
       "if": "${param.otherInstance}", "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "fsm/undo", "name": "${param.on}: undo FSM resets made by boss-start", "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "fsm/undo", "name": "${param.otherInstance}: undo FSM resets", "if": "${param.otherInstance}", "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set ${param.serverScene} \"${param.serverId}\" ${param.serverValue}",
       "if": "${param.serverScene}", "args": { "text": "/worlddata set ${param.serverScene} \"${param.serverId}\" ${param.serverValue}" } },
     { "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: player name", "if": "${param.defeatedFlag}", "saveAs": "${param._}me" },

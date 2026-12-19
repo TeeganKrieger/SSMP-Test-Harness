@@ -18,6 +18,8 @@
 // {defeatedFlag}, `/worlddata set pd <defeatedFlag> false <player>` for {on}'s and {otherInstance}'s players; the same
 // values are also set locally on both (undo log; the hosting player's game ignores per-player values from its own
 // server). The world_data events print the previous server values (for boss-restore's server* vars).
+// restore=true (default): repeatable starts, see the comment before the load step (PlayerData/SceneData/FSM fresh snapshot, per game
+// session; restoreFsmMatch = FSM paths that are put back, others are only listed; restore=false disables).
 // Afterwards: `harness flow boss-restore` (and `harness call NAME hero/godmode '{"on":false}'`).
 // Poke FSMs: `harness call NAME fsm/send '{"match":"Battle Scene","fsm":"<fsm>","event":"<EVENT>"}'`.
 {
@@ -26,10 +28,10 @@
   "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
-              "defeatedFlag": "${defeatedFlag}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}" },
+              "defeatedFlag": "${defeatedFlag}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}" },
   "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "false",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
-            "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "stagingScene": "Bay_01", "stagingGate": "left1" },
+            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "stagingScene": "Bay_01", "stagingGate": "left1" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: current scene", "saveAs": "${param._}st" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData snapshot 'boss-start' (also the undo mark)",
@@ -74,8 +76,23 @@
     { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/set", "name": "${param.otherInstance}: ${param.defeatedFlag} = false (local)",
       "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
       "args": { "values": { "${param.defeatedFlag}": false } } },
+    // Repeatable fights: the first start records the fresh state (PlayerData, SceneData of {scene}, and below all FSM
+    // states/variables of the scene) as snapshot "boss-fresh-{scene}{world}"; later starts in the same game session
+    // reset everything that differs (printed; in the undo log, so boss-restore reverts it) and RELOAD the scene.
+    { "do": "call", "on": "${param.on}", "command": "playerdata/restore", "name": "${param.on}: PlayerData back to the fresh state (prints what it resets; not_found = first start)",
+      "if": { "left": "${param.restore}", "value": "true" }, "args": { "snapshot": "boss-fresh-${param.scene}${param.world}" },
+      "print": "result.lines", "saveAs": "${param._}pdr", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "scenedata/restore", "name": "${param.on}: SceneData of ${param.scene} back to the fresh state",
+      "if": { "left": "${param.restore}", "value": "true" }, "args": { "snapshot": "boss-fresh-${param.scene}${param.world}", "scene": "${param.scene}" },
+      "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: record fresh PlayerData 'boss-fresh-${param.scene}${param.world}' (first start)",
+      "if": [ { "left": "${param.restore}", "value": "true" }, { "path": "${param._}pdr.result.snapshot", "op": "falsy" } ],
+      "args": { "diff": "snapshot", "snapshot": "boss-fresh-${param.scene}${param.world}" } },
+    { "do": "call", "on": "${param.on}", "command": "scenedata/get", "name": "${param.on}: record fresh SceneData 'boss-fresh-${param.scene}${param.world}' (first start)",
+      "if": [ { "left": "${param.restore}", "value": "true" }, { "path": "${param._}pdr.result.snapshot", "op": "falsy" } ],
+      "args": { "diff": "snapshot", "snapshot": "boss-fresh-${param.scene}${param.world}" } },
     { "include": "load-scene.json",
-      "if": { "any": [ { "path": "${param._}st.result.game.scene", "op": "ne", "value": "${param.scene}" },
+      "if": { "any": [ { "path": "${param._}pdr.result.snapshot", "op": "truthy" }, { "path": "${param._}st.result.game.scene", "op": "ne", "value": "${param.scene}" },
                        { "left": "${param.world}", "op": "ne", "value": "" } ] },
       "with": { "on": "${param.on}", "scene": "${param.scene}", "gate": "${param.gate}" } },
     // The fight only starts when the SCENE HOST walks in: make {on} scene host (others after it).
@@ -97,6 +114,14 @@
     { "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: scene host?", "saveAs": "${param._}sh2", "optional": true },
     { "do": "log", "skip": "${param.otherInstance}", "message": "scene host: ${param.on}=${${param._}sh2.result.isSceneHost}" },
     { "do": "log", "if": "${param.otherInstance}", "message": "scene host: ${param.on}=${${param._}sh2.result.isSceneHost}, ${param.otherInstance}=${${param._}osh.result.isSceneHost}" },
+    // FSMs: the Battle Scene "Activated" bool, "[Re-Encounter]" states, gates ... are not covered by PlayerData/SceneData.
+    { "do": "sleep", "if": { "left": "${param.restore}", "value": "true" }, "ms": 1500 },
+    { "do": "call", "on": "${param.on}", "command": "fsm/restore", "name": "${param.on}: FSM states/variables of ${param.scene} back to the fresh state (not_found = first start; resets only /${param.restoreFsmMatch}/)",
+      "if": { "left": "${param.restore}", "value": "true" }, "args": { "snapshot": "boss-fresh-${param.scene}${param.world}", "scene": "${param.scene}", "match": "${param.restoreFsmMatch}" },
+      "print": "result.lines", "saveAs": "${param._}fr", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "fsm/full-snapshot", "name": "${param.on}: record fresh FSM state 'boss-fresh-${param.scene}${param.world}' (first start)",
+      "if": [ { "left": "${param.restore}", "value": "true" }, { "path": "${param._}fr.result.snapshot", "op": "falsy" } ],
+      "args": { "name": "boss-fresh-${param.scene}${param.world}", "scene": "${param.scene}" }, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: FSMs of /${param.battleScene}/ (snapshot 'boss-enter')",
       "args": { "match": "${param.battleScene}", "snapshot": "boss-enter" }, "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: FSMs of ${param.bossName} (snapshot 'boss-enter-boss')", "if": "${param.bossName}",

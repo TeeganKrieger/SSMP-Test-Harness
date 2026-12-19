@@ -1,0 +1,73 @@
+// Reusable flow: the hero dies in a room with enemies (boss arenas, any enemy room), respawns, and SSMP moves the scene
+// host away and back correctly.
+//   harness flow boss-death-respawn --var scene=Tut_03 --var gate=left1 [--var victim=pc-a] [--var amount=20]
+//     [--var hostInstance=pc-a] [--var clientInstance=pc-a-2] [--var timeoutMs=30000]
+// 1. same-scene (if {scene} is given): both instances in the room; god mode off on the victim (default: {hostInstance}, the
+//    instance that hosts the SSMP server and whose log holds the server events), full HP; a mark is taken.
+// 2. hero/damage amount={amount} source=enemy (lethal) on the victim -> `local_death` (scene, respawnScene, respawnMarker),
+//    then within {timeoutMs} (30 s) the victim is PLAYING (controllable, in the respawn scene, full HP). If SSMP logged
+//    `death_respawn_stuck` (saveRunning, timeScale, gameState ... printed) the flow fails with those details.
+// 3. Scene host hand-over, from the SERVER's scene_host_transfer events (docs/test-events.md): if the victim was scene host
+//    in {scene}: reason "death" with the other player as new host ("away"), and the victim became scene host of its
+//    respawn scene again ("back": previous_host_returned / first_in_scene when it is the same or an empty room). If the
+//    victim was not scene host, only the "away" check is skipped (death of a non-host moves nothing).
+// Needs two players in one SSMP session (two-player-up first); set clientInstance="" to test the death/respawn alone.
+{
+  "name": "boss-death-respawn",
+  "description": "Lethal enemy hit on the victim: local_death, PLAYING at the respawn scene with full HP within 30 s, server scene_host_transfer away/back.",
+  "multiInstance": true,
+  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "victim": "${victim}", "scene": "${scene}", "gate": "${gate}",
+              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "amount": "${amount}", "timeoutMs": "${timeoutMs}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "victim": "${hostInstance}", "scene": "", "gate": "left1",
+            "hostUsername": "Host", "clientUsername": "Client", "amount": "20", "timeoutMs": "30000" },
+  "steps": [
+    { "include": "same-scene.json", "if": [ { "left": "${param.scene}", "op": "truthy" }, { "left": "${param.client}", "op": "truthy" } ],
+      "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}", "gate": "${param.gate}",
+                "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
+    { "include": "load-scene.json", "if": [ { "left": "${param.scene}", "op": "truthy" }, { "left": "${param.client}", "op": "falsy" } ],
+      "with": { "on": "${param.victim}", "scene": "${param.scene}", "gate": "${param.gate}" } },
+    { "do": "set", "saveAs": "${param._}r", "value": { "other": "${param.client}" }, "if": { "left": "${param.victim}", "value": "${param.host}" } },
+    { "do": "set", "saveAs": "${param._}r", "value": { "other": "${param.host}" }, "if": { "left": "${param.victim}", "op": "ne", "value": "${param.host}" } },
+    { "do": "call", "on": "${param.victim}", "command": "ssmp/status", "name": "${param.victim}: player name, scene host?", "saveAs": "${param._}vs", "optional": true },
+    { "do": "call", "on": "${${param._}r.other}", "command": "ssmp/status", "name": "other player: name, scene host?", "saveAs": "${param._}os",
+      "if": "${${param._}r.other}", "optional": true },
+    { "do": "call", "on": "${param.victim}", "command": "hero/godmode", "name": "${param.victim}: god mode off", "args": { "on": false }, "optional": true },
+    { "do": "call", "on": "${param.victim}", "command": "hero/set", "name": "${param.victim}: full health", "args": { "refillHealth": true }, "optional": true },
+    { "do": "call", "on": "${param.victim}", "command": "status", "name": "${param.victim}: before", "saveAs": "${param._}st" },
+    { "do": "log", "message": "victim ${param.victim} (${${param._}vs.result.username}) isSceneHost=${${param._}vs.result.isSceneHost}, scene ${${param._}st.result.game.scene}, hp ${${param._}st.result.hero.health}/${${param._}st.result.hero.maxHealth}" },
+
+    { "id": "${param._}mark", "do": "call", "on": "${param.victim}", "command": "hero/damage", "name": "${param.victim}: lethal hit (${param.amount}, source enemy)",
+      "args": { "source": "enemy", "amount": "${param.amount}" }, "print": "result",
+      "expect": [ { "path": "result.likelyBlockedBy", "op": "falsy" } ] },
+    { "do": "waitEvent", "on": "${param.victim}", "since": "${param._}mark", "name": "${param.victim}: local_death", "saveAs": "${param._}death",
+      "match": { "kind": "ssmp-test", "name": "local_death" }, "print": "data", "timeoutMs": 15000 },
+    { "do": "waitFor", "on": "${param.victim}", "command": "status", "name": "${param.victim}: PLAYING again at ${${param._}death.data.respawnScene} with full HP",
+      "saveAs": "${param._}back", "optional": true,
+      "until": [ { "path": "result.game.scene", "value": "${${param._}death.data.respawnScene}" },
+                 { "path": "result.game.gameState", "value": "PLAYING" },
+                 { "path": "result.hero", "op": "exists" },
+                 { "path": "result.hero.health", "valuePath": "result.hero.maxHealth" } ],
+      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 1000 },
+    // death_respawn_stuck explains a respawn that did not happen: print it and fail with its details.
+    { "do": "expectNoEvent", "on": "${param.victim}", "since": "${param._}mark", "name": "${param.victim}: no death_respawn_stuck (fails with its details)",
+      "match": { "kind": "ssmp-test", "name": "death_respawn_stuck" }, "withinMs": 300 },
+    { "do": "assert", "name": "${param.victim}: respawned (PLAYING, respawn scene, full HP) within ${param.timeoutMs} ms",
+      "that": [ { "path": "${param._}back.result.game.gameState", "value": "PLAYING" } ] },
+    { "do": "log", "message": "respawned in ${${param._}back.result.game.scene}, hp ${${param._}back.result.hero.health}/${${param._}back.result.hero.maxHealth}" },
+
+    // Scene host hand-over, from the server's point of view.
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}mark", "name": "server: scene_host_transfer reason=death -> ${${param._}os.result.username} (away)",
+      "if": [ { "path": "${param._}vs.result.isSceneHost", "value": true }, { "path": "${param._}os.result.username", "op": "truthy" } ],
+      "match": { "kind": "ssmp-test", "name": "scene_host_transfer" },
+      "where": [ { "path": "data.side", "value": "server" }, { "path": "data.reason", "value": "death" },
+                 { "path": "data.newHostName", "value": "${${param._}os.result.username}" } ],
+      "print": "data", "timeoutMs": 10000 },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}mark", "name": "server: ${${param._}vs.result.username} scene host again in ${${param._}back.result.game.scene} (back)",
+      "if": [ { "path": "${param._}vs.result.isSceneHost", "value": true }, { "path": "${param._}os.result.username", "op": "truthy" } ],
+      "match": { "kind": "ssmp-test", "name": "scene_host_transfer" },
+      "where": [ { "path": "data.side", "value": "server" }, { "path": "data.newHostName", "value": "${${param._}vs.result.username}" },
+                 { "path": "data.scene", "value": "${${param._}back.result.game.scene}" } ],
+      "print": "data", "timeoutMs": 10000 },
+    { "do": "call", "on": "${param.victim}", "command": "ssmp/status", "name": "${param.victim}: scene host now?", "optional": true, "print": "result.isSceneHost" }
+  ]
+}

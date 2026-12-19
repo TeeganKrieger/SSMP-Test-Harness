@@ -1,4 +1,7 @@
+using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
 using SSMPTestHarness.Shared;
@@ -16,7 +19,7 @@ internal sealed class ActCommands {
         d.Register("hero/act",
             "Act on a world object at x,y. Args: action=hit|interact|pickup, x, y, count=3 (hits), side=auto|left|right (where " +
             "to stand; auto = the side the hero is on now), distance=1.4 (hit: stand this far from x), aim=auto|side|up|down (auto: up if the target is > 1.5 above the hero, else side) " +
-            "(hit direction), settleMs=400. hit: stand beside, face, Attack count times (0.45 s apart). interact: stand at x, " +
+            "(hit direction), settleMs=400. hit: stand beside, face, Attack count times (0.45 s apart); if a Lever/Lever_tk2d/BridgeLever is within 3 units of x,y it tries both facing directions and aim side/up/down, checks the lever's live activated state after each, and returns leverAttempts + leverWorked. interact: stand at x, " +
             "press Up. pickup: stand 1.5 units before x and walk over it (then Up). Returns the stand position and steps.",
             Act);
     }
@@ -57,19 +60,79 @@ internal sealed class ActCommands {
         steps.Add($"stand at {Geometry.R(standX)},{Geometry.R(floor)} (target {Geometry.R(x)},{Geometry.R(y)}), facing {(dir > 0 ? "right" : "left")}");
         yield return new WaitForSecondsRealtime(settle);
 
+        JArray? leverAttempts = null;
+        JObject? leverWorked = null;
         var dirKey = dir > 0 ? "Right" : "Left";
         switch (action) {
             case "hit":
-                InputInjector.Hold(dirKey, 0.06f);
-                yield return new WaitForSecondsRealtime(0.12f);
-                for (var i = 0; i < count && !req.Cancelled; i++) {
-                    if (aim == "up") InputInjector.Hold("Up", 0.2f);
-                    if (aim == "down") InputInjector.Hold("Down", 0.2f);
-                    InputInjector.Hold("Attack", 0.08f);
-                    yield return new WaitForSecondsRealtime(0.45f);
+                var levers = FindLevers(x, y);
+                if (levers.Count == 0) {
+                    InputInjector.Hold(dirKey, 0.06f);
+                    yield return new WaitForSecondsRealtime(0.12f);
+                    for (var i = 0; i < count && !req.Cancelled; i++) {
+                        if (aim == "up") InputInjector.Hold("Up", 0.2f);
+                        if (aim == "down") InputInjector.Hold("Down", 0.2f);
+                        InputInjector.Hold("Attack", 0.08f);
+                        yield return new WaitForSecondsRealtime(0.45f);
+                    }
+
+                    steps.Add($"attacked {count}x ({aim})");
+                    break;
                 }
 
-                steps.Add($"attacked {count}x ({aim})");
+                // Lever(s) at the target: try facing/aim variants until the lever's live state flips.
+                var info = new JArray(levers.Select(l => new JObject {
+                    ["type"] = l.GetType().Name, ["path"] = Path(l.transform), ["pos"] = GameCommands.Vec(l.transform.position),
+                    ["activated"] = ReadActivated(l), ["range"] = ReadRange(l)
+                }));
+                steps.Add($"{levers.Count} lever component(s) at the target: {info.ToString(Newtonsoft.Json.Formatting.None)}");
+                if (levers.All(l => ReadActivated(l) == true)) steps.Add("all levers were already activated before the hit");
+                var firstAim = aim;
+                var aims = new List<string> { firstAim };
+                foreach (var a in new[] { "side", "up", "down" }) if (!aims.Contains(a)) aims.Add(a);
+                var dirs = side is "left" or "right" ? new[] { dir } : new[] { dir, -dir };
+                var attempts = new JArray();
+                var worked = (JObject?) null;
+                foreach (var a in aims) {
+                    foreach (var dd in dirs) {
+                        if (worked != null || req.Cancelled) break;
+                        var sx = a == "down" ? x : x - dd * distance;
+                        var fl = SceneMapCommands.FloorBelow(sx, y + 1.5f, 12f);
+                        if (fl == null) { attempts.Add(new JObject { ["aim"] = a, ["facing"] = dd > 0 ? "right" : "left", ["skipped"] = "no floor" }); continue; }
+                        // down slash: be in the air above the lever; otherwise on the floor beside it.
+                        var sy = a == "down" ? y + 2.2f : fl.Value + feetOffset + 0.05f;
+                        InputInjector.Clear();
+                        GameCommands.SetHeroPosition(hero, sx, sy, true);
+                        yield return new WaitForSecondsRealtime(settle);
+                        var key = dd > 0 ? "Right" : "Left";
+                        InputInjector.Hold(key, 0.06f);
+                        yield return new WaitForSecondsRealtime(0.12f);
+                        var n = attempts.Count == 0 ? count : Mathf.Min(count, 2);
+                        for (var i = 0; i < n && !req.Cancelled; i++) {
+                            if (a == "up") InputInjector.Hold("Up", 0.2f);
+                            if (a == "down") InputInjector.Hold("Down", 0.2f);
+                            InputInjector.Hold("Attack", 0.08f);
+                            yield return new WaitForSecondsRealtime(0.45f);
+                            if (levers.Any(l => ReadActivated(l) == true)) break;
+                        }
+
+                        yield return new WaitForSecondsRealtime(0.5f);
+                        var changed = levers.Any(l => ReadActivated(l) == true);
+                        var att = new JObject {
+                            ["aim"] = a, ["facing"] = dd > 0 ? "right" : "left", ["standX"] = Geometry.R(sx), ["standY"] = Geometry.R(sy),
+                            ["leverActivated"] = changed
+                        };
+                        attempts.Add(att);
+                        if (changed) worked = att;
+                    }
+                }
+
+                InputInjector.Clear();
+                steps.Add(worked != null
+                    ? $"lever activated after {attempts.Count} attempt(s): aim={worked["aim"]}, facing={worked["facing"]}"
+                    : $"lever state did not change after {attempts.Count} attempt(s) (see leverAttempts; Lever_tk2d.checkHeroRange / canHitTrigger may block)");
+                leverAttempts = attempts;
+                leverWorked = worked;
                 break;
             case "interact":
                 InputInjector.Hold("Up", 0.15f);
@@ -92,5 +155,48 @@ internal sealed class ActCommands {
             ["floorY"] = Geometry.R(floor), ["facing"] = dir > 0 ? "right" : "left", ["steps"] = steps,
             ["hero"] = h != null ? GameCommands.Vec(h.transform.position) : null, ["scene"] = GameCommands.CurrentScene()
         };
+        if (leverAttempts != null) {
+            ((JObject) req.Result)["leverAttempts"] = leverAttempts;
+            ((JObject) req.Result)["leverWorked"] = leverWorked;
+        }
+    }
+
+    private static readonly string[] LeverTypes = { "Lever", "Lever_tk2d", "BridgeLever" };
+
+    /// <summary>Lever components (Lever, Lever_tk2d, BridgeLever) whose transform or collider is within 3 units of (x, y).</summary>
+    private static List<MonoBehaviour> FindLevers(float x, float y) {
+        var res = new List<MonoBehaviour>();
+        var p = new Vector2(x, y);
+        foreach (var mb in UnityEngine.Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)) {
+            if (mb == null || Array.IndexOf(LeverTypes, mb.GetType().Name) < 0) continue;
+            var near = Vector2.Distance(mb.transform.position, p) <= 3f;
+            if (!near) {
+                foreach (var c in mb.GetComponentsInChildren<Collider2D>()) {
+                    if (Vector2.Distance(c.ClosestPoint(p), p) <= 1f) { near = true; break; }
+                }
+            }
+
+            if (near) res.Add(mb);
+        }
+
+        return res;
+    }
+
+    private static bool? ReadActivated(object o) {
+        var f = o.GetType().GetField("activated", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        return f?.GetValue(o) as bool?;
+    }
+
+    private static JObject? ReadRange(object o) {
+        object? Get(string n) => o.GetType().GetField(n, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetValue(o);
+        if (Get("checkHeroRange") is not bool check) return null;
+        return new JObject { ["checkHeroRange"] = check, ["xMin"] = Get("xMin") is float a ? a : null, ["xMax"] = Get("xMax") is float b ? b : null,
+                             ["yMin"] = Get("yMin") is float c ? c : null, ["yMax"] = Get("yMax") is float d ? d : null };
+    }
+
+    private static string Path(Transform t) {
+        var s = t.name;
+        for (var p = t.parent; p != null; p = p.parent) s = p.name + "/" + s;
+        return s;
     }
 }

@@ -6,8 +6,8 @@
 //      key2/x2/y2/action2, which default to key/x/y/action); the actor does {action} at ({x},{y})
 //      (hero/act: hit = stand beside, face, attack {count}x, for breakable walls/levers; interact = press Up there;
 //      pickup = walk over it), then {key} must read {done} on BOTH instances (in-memory, incl. the host's) within
-//      {timeoutMs}, and SSMP must log save_update_sent (actor) / save_update_relayed outcome broadcast (server) /
-//      save_update_received (other client);
+//      {timeoutMs}, and SSMP must log save_update_relayed outcome broadcast (server) /
+//      save_update_received (other client; the actor's save_update_sent is only a warning);
 //   3. the log says which instance was scene host at action time; "changed on the actor" and "synced to the
 //      observer" are separate steps (action failed locally vs sync failed);
 //   4. playerdata/undo to the mark on both (restores the keys).

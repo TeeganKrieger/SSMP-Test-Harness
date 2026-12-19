@@ -14,6 +14,10 @@
 // ends with a TODO list of unsynced types for the SSMP side; written after every scene).
 //   harness flow entity-coverage-sweep [--var scenes=Bone_04,Dock_03:left1] [--var sceneFile=scenes/coverage-default.txt]
 //     [--var thirdInstance=pc-a-3] [--var startAt=Greymoor_04] [--var maxScenes=5]
+// thirdInstance: the default is empty = a 2-instance sweep (host + client). Give the third instance's name (usually pc-a-3) only if that
+// game is running and connected: it is then loaded into every scene as a second client; a name that is not connected fails the
+// scene. The table also counts SSMP's server_tick_stall (finished stalls, > 1 s per datagram; server side, in the host's game)
+// and net_loop_stall (client and server send loops) per scene: "stalls(tick/loop)" in the console, two columns in the .md.
 {
   "name": "entity-coverage-sweep",
   "builtin": "entity-coverage-sweep",
