@@ -5,6 +5,7 @@ using BepInEx.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
+using SSMPTestHarness.Shared;
 using UnityEngine;
 
 namespace SSMPTestHarness.Net;
@@ -265,6 +266,17 @@ internal sealed class AgentLink {
         // ReSharper disable once IteratorNeverReturns
     }
 
+    /// <summary>Collapses repeated messages before forwarding (see RepeatLimiter); counts shown in status.</summary>
+    internal RepeatLimiter Limiter { get; } = new();
+
+    /// <summary>Events dropped because a POST of a batch kept failing (e.g. a proxy rejecting its size).</summary>
+    internal long DroppedEvents { get; private set; }
+
+    private int _batchLimit = EventBatchSize;
+
+    /// <summary>Highest local event seq the daemon has acknowledged.</summary>
+    internal long SentEventSeq => _sentEventSeq;
+
     private bool ShouldPush(JObject evt) {
         var kind = evt.Value<string>("kind");
         if (kind != "log") return true; // ssmp-test, ssmp-test-invalid, state
@@ -290,10 +302,27 @@ internal sealed class AgentLink {
 
             var batch = new JArray();
             long lastSeq = _sentEventSeq;
+            var now = Time.realtimeSinceStartup;
             foreach (var e in events) {
                 lastSeq = e.Value<long>("seq");
-                if (ShouldPush(e)) batch.Add(e);
-                if (batch.Count >= EventBatchSize) break;
+                // Test events (ssmp-test, state) are never collapsed: scenarios wait for them individually.
+                var kind = e.Value<string>("kind") ?? "";
+                if (ShouldPush(e) && (kind is not ("log" or "chat") ||
+                                      Limiter.Allow(kind, e.Value<string>("name"), e.Value<string>("message"), now))) {
+                    batch.Add(e);
+                }
+
+                if (batch.Count >= _batchLimit) break;
+            }
+
+            // Ended windows with suppressed repeats: one summary event each ("<message> ×N").
+            foreach (var (skind, sample, suppressed, total) in Limiter.Flush(now)) {
+                batch.Add(new JObject {
+                    ["kind"] = "harness", ["name"] = "repeats_suppressed", ["seq"] = 0, // 0: not subject to the daemon's resend dedupe
+                    ["time"] = DateTime.UtcNow.ToString("o"),
+                    ["message"] = $"{sample} ×{total} ({suppressed} not forwarded; plugin `events {{since}}` has them all)",
+                    ["data"] = new JObject { ["kind"] = skind, ["sample"] = sample, ["total"] = total, ["suppressed"] = suppressed }
+                });
             }
 
             if (batch.Count == 0) {
@@ -306,6 +335,17 @@ internal sealed class AgentLink {
             yield return call.Wait();
             if (call.Success) {
                 _sentEventSeq = lastSeq;
+                _batchLimit = Math.Min(EventBatchSize, _batchLimit * 2);
+            } else if (call.StatusCode is 413 or 400 or 500) {
+                // The daemon/proxy rejects this batch: retry smaller; a single event that still fails is skipped
+                // (counted) instead of blocking the stream forever.
+                if (batch.Count <= 1) {
+                    DroppedEvents += batch.Count;
+                    _sentEventSeq = lastSeq;
+                    LogOnce($"Dropped an event the daemon rejected (HTTP {call.StatusCode})");
+                } else {
+                    _batchLimit = Math.Max(1, batch.Count / 2);
+                }
             } else {
                 yield return new WaitForSecondsRealtime(1f);
             }

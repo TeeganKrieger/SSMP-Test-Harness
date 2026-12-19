@@ -56,11 +56,17 @@ public sealed class EventStore {
 
     /// <summary>Events with seq &gt; since (receive order), optionally restricted to a source (case-insensitive),
     /// a kind, and a game process (processId; then the source name is not checked, so renames do not matter).</summary>
+    /// <summary>Events after <paramref name="since"/> (oldest first, up to limit); since &lt; 0: the newest
+    /// <paramref name="limit"/> matching events (tail), still in ascending order.</summary>
     public List<JsonObject> Query(long since, int limit, string? source = null, string? kind = null, string? processId = null) {
         var result = new List<JsonObject>();
         lock (_lock) {
             var oldest = Math.Max(1, _nextSeq - _buffer.Length);
-            for (var seq = Math.Max(since + 1, oldest); seq < _nextSeq && result.Count < limit; seq++) {
+            var tail = since < 0;
+            for (var i = 0; ; i++) {
+                var seq = tail ? _nextSeq - 1 - i : Math.Max(since + 1, oldest) + i;
+                if (tail ? seq < oldest : seq >= _nextSeq) break;
+                if (result.Count >= limit) break;
                 var e = _buffer[seq % _buffer.Length];
                 if (e == null) continue;
                 if (processId != null) {
@@ -71,6 +77,8 @@ public sealed class EventStore {
                 // Return copies so callers cannot mutate the store.
                 result.Add((JsonObject) e.DeepClone());
             }
+
+            if (tail) result.Reverse();
         }
 
         return result;

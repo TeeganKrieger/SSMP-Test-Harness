@@ -162,7 +162,7 @@ public sealed class DaemonServer : IAsyncDisposable {
                 return await _hub.Call(Uri.UnescapeDataString(parts[2]), command, body["args"] as JsonObject, timeoutMs);
             }
             case "events": {
-                var since = long.TryParse(req.QueryString["since"], out var s) ? s : 0;
+                var since = long.TryParse(req.QueryString["since"], out var s) ? s : -1; // absent: newest {limit} (tail)
                 var limit = int.TryParse(req.QueryString["limit"], out var l) ? Math.Clamp(l, 0, 20000) : 1000;
                 return _hub.QueryEvents(since, limit, req.QueryString["source"], req.QueryString["kind"],
                     req.QueryString["allProcesses"] is "true" or "1", req.QueryString["processId"]);
