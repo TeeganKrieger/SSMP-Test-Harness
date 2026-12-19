@@ -109,12 +109,40 @@ public static class Program {
         return 0;
     }
 
+    private static readonly JsonDocumentOptions ScenarioJson = new() {
+        CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true
+    };
+
     private static JsonObject LoadScenario(string path) {
-        var text = File.ReadAllText(path);
-        var node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions {
-            CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true
-        });
-        return node as JsonObject ?? throw new UsageException($"{path}: scenario must be a JSON object");
+        var node = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson);
+        var scenario = node as JsonObject ?? throw new UsageException($"{path}: scenario must be a JSON object");
+        foreach (var phase in new[] { "setup", "steps", "teardown" }) {
+            if (scenario[phase] is JsonArray steps) scenario[phase] = ExpandIncludes(steps, path, 0);
+        }
+
+        return scenario;
+    }
+
+    /// <summary>
+    /// Replaces {"include": "file.json"} entries with the steps of that file (a JSON array of steps, or an object
+    /// with "steps"). Paths are relative to the including file.
+    /// </summary>
+    private static JsonArray ExpandIncludes(JsonArray steps, string file, int depth) {
+        if (depth > 8) throw new UsageException($"{file}: includes nested too deeply");
+        var result = new JsonArray();
+        foreach (var step in steps) {
+            if (step is JsonObject o && (string?) o["include"] is { } include) {
+                var target = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, include);
+                var included = JsonNode.Parse(File.ReadAllText(target), documentOptions: ScenarioJson);
+                var inner = included as JsonArray ?? included?["steps"] as JsonArray ??
+                            throw new UsageException($"{target}: include must be an array of steps or have 'steps'");
+                foreach (var s in ExpandIncludes((JsonArray) inner.DeepClone(), target, depth + 1)) result.Add(s?.DeepClone());
+            } else {
+                result.Add(step?.DeepClone());
+            }
+        }
+
+        return result;
     }
 
     private static int Validate(Args a) {

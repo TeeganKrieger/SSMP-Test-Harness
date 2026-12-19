@@ -1,0 +1,53 @@
+// Shared bring-up: both game instances in-game and connected to one SSMP server.
+// Included by the SSMP scenarios with {"include": "common/bringup.json"}. Uses these scenario vars:
+//   hostName, clientName   SSMP usernames (also the /tp and /difficulty targets)
+//   hostSlot, clientSlot   save slots (1-4) to load from the main menu
+//   ssmpPort               SSMP UDP port (default 26960)
+//   fullSync               SSMP "full synchronisation" (entity sync, health scaling and boss detection need it)
+//   standalone             false (default): role "host" hosts SSMP in-game and "client" connects to 127.0.0.1.
+//                          true: start SSMPServer on the Linux box and connect both to ${connectAddress}
+//                          (needs UDP ${ssmpPort} open inbound on the Linux box).
+//   connectAddress         where SSMP clients connect: 127.0.0.1 for the in-game host on the same PC (default),
+//                          the host PC's LAN IP for two PCs, or the Linux box's address when standalone.
+// Every step is idempotent, so running against instances that are already connected is fine.
+[
+  { "do": "waitInstances", "name": "both game instances connected to the harness", "timeoutMs": 120000 },
+
+  // --- standalone SSMPServer on this machine (optional) ---
+  { "do": "ssmpServer", "if": "${standalone}", "action": "start",
+    "args": { "port": "${ssmpPort}", "fullSync": "${fullSync}" } },
+  { "do": "call", "if": "${standalone}", "on": "host", "command": "save/load",
+    "args": { "slot": "${hostSlot}", "skipIfInGame": true }, "timeoutMs": 120000 },
+  { "do": "call", "if": "${standalone}", "on": "host", "command": "ssmp/connect",
+    "args": { "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${hostName}" }, "timeoutMs": 60000 },
+  // With a standalone server nobody is authorized; authorize the host player from the console so it can run
+  // admin commands (/set, /difficulty <other>, /tp <a> <b>).
+  { "do": "ssmpServer", "if": "${standalone}", "action": "input", "line": "auth ${hostName}" },
+
+  // --- in-game host (default) ---
+  { "do": "call", "skip": "${standalone}", "on": "host", "command": "ssmp/host", "name": "host: load save and host SSMP",
+    "args": { "port": "${ssmpPort}", "username": "${hostName}", "slot": "${hostSlot}", "fullSync": "${fullSync}" },
+    "timeoutMs": 120000 },
+
+  { "do": "waitFor", "on": "host", "command": "status", "name": "host in gameplay",
+    "until": [
+      { "path": "result.game.gameState", "value": "PLAYING" },
+      { "path": "result.hero", "op": "exists" },
+      { "path": "result.ssmp.connected", "value": true }
+    ], "timeoutMs": 120000, "intervalMs": 1000 },
+
+  // --- client ---
+  { "do": "call", "on": "client", "command": "ssmp/connect", "name": "client: connect to SSMP",
+    "args": {
+      "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${clientName}", "slot": "${clientSlot}"
+    }, "timeoutMs": 60000 },
+  { "do": "waitFor", "on": "client", "command": "status", "name": "client in gameplay",
+    "until": [
+      { "path": "result.game.gameState", "value": "PLAYING" },
+      { "path": "result.hero", "op": "exists" },
+      { "path": "result.ssmp.connected", "value": true }
+    ], "timeoutMs": 120000, "intervalMs": 1000 },
+
+  { "do": "waitFor", "on": "host", "command": "ssmp/players", "name": "host sees the client",
+    "until": [ { "path": "result.players[?username=${clientName}]", "op": "exists" } ], "timeoutMs": 30000 }
+]

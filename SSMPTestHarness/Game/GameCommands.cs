@@ -41,7 +41,7 @@ internal sealed class GameCommands {
         d.RegisterSync("input/actions", "List injectable action names.",
             _ => new JArray(InputInjector.ActionNames.Cast<object>().ToArray()));
         d.Register("save/load",
-            "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true.", SaveLoad);
+            "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false.", SaveLoad);
         d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true.", MainMenu);
         d.RegisterSync("time", "Get/set the debug time scale (TimeManager.DebugTimeScale). Args: scale?.", TimeScale);
     }
@@ -377,6 +377,11 @@ internal sealed class GameCommands {
         var slot = req.Int("slot") ?? throw new HarnessException("bad_args", "Missing 'slot' (1-4)");
         if (slot < 1 || slot > 4) throw new HarnessException("bad_args", "slot must be 1-4");
         var gm = RequireGm();
+        if ((req.Bool("skipIfInGame") ?? false) && gm.GameState != GameState.MAIN_MENU && HeroController.instance != null) {
+            req.Result = new JObject { ["alreadyInGame"] = true, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
+            yield break;
+        }
+
         if (gm.GameState != GameState.MAIN_MENU) {
             throw new HarnessException("wrong_state", $"save/load needs the main menu (state is {gm.GameState})");
         }

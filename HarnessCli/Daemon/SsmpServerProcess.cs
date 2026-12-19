@@ -93,6 +93,17 @@ public sealed partial class SsmpServerProcess(EventStore events) {
             entry = Path.GetFullPath(path);
         }
 
+        // SSMPServer's console settings carry the full synchronisation flag (needed for entity sync / health scaling).
+        if (args["fullSync"] is JsonValue fullSyncValue && fullSyncValue.TryGetValue<bool>(out var fullSync)) {
+            var settingsPath = Path.Combine(workDir, "consolesettings.json");
+            var settings = File.Exists(settingsPath)
+                ? JsonNode.Parse(await File.ReadAllTextAsync(settingsPath)) as JsonObject ?? new JsonObject()
+                : new JsonObject();
+            settings["Port"] = port;
+            settings["FullSynchronisation"] = fullSync;
+            await File.WriteAllTextAsync(settingsPath, settings.ToJsonString(Json.Pretty));
+        }
+
         var inner = entry.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             ? $"dotnet {Quote(entry)} {port}"
             : $"{Quote(entry)} {port}";

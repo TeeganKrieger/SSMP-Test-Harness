@@ -1,0 +1,22 @@
+// Puts both players in the same scene, host first (so the host becomes scene host).
+// testScene/testGate set: both load that scene. Otherwise the client teleports to the host (needs the teleport
+// feature; allowteleport is switched on for that).
+[
+  { "do": "call", "if": "${testScene}", "on": "host", "command": "scene/load",
+    "args": { "scene": "${testScene}", "gate": "${testGate}" }, "timeoutMs": 60000 },
+  { "do": "sleep", "ms": 2000 },
+  { "do": "call", "skip": "${testScene}", "on": "host", "command": "ssmp/command", "args": { "text": "/set allowteleport true" } },
+  { "do": "sleep", "skip": "${testScene}", "ms": 1500 },
+  { "id": "join", "do": "call", "if": "${testScene}", "on": "client", "command": "scene/load", "name": "client joins via scene/load",
+    "args": { "scene": "${testScene}", "gate": "${testGate}" }, "timeoutMs": 60000 },
+  { "id": "joinTp", "do": "call", "skip": "${testScene}", "on": "client", "command": "ssmp/command", "name": "client joins via /tp",
+    "args": { "text": "/tp ${hostName}" } },
+  { "do": "waitFor", "on": ["host", "client"], "command": "status", "name": "both in the same scene",
+    "until": [
+      { "path": "client.result.game.scene", "valuePath": "host.result.game.scene" },
+      { "path": "client.result.game.isInSceneTransition", "value": false },
+      { "path": "client.result.game.hasFinishedEnteringScene", "value": true }
+    ], "timeoutMs": 60000, "intervalMs": 1000 },
+  { "do": "waitFor", "on": "host", "command": "ssmp/players", "name": "host sees client in its scene",
+    "until": [ { "path": "result.players[?username=${clientName}].isInLocalScene", "value": true } ], "timeoutMs": 20000 }
+]

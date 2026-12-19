@@ -37,11 +37,13 @@ internal sealed class SsmpCommands {
             });
         d.Register("ssmp/connect",
             "Connect to an SSMP server like the multiplayer menu does. Args: address, port=26960, username, " +
-            "transport=Udp, wait=true, slot? (save slot to load when SSMP asks for one, i.e. server without full sync).",
+            "transport=Udp, wait=true, skipIfConnected=true, slot? (save slot to load when SSMP asks for one, i.e. server " +
+            "without full sync).",
             Connect);
         d.Register("ssmp/host",
             "Host an SSMP server in this game and connect to it. Args: port=26960, username, transport=Udp, " +
-            "slot? (when at the main menu: load this save first, as SSMP's host flow does), wait=true.",
+            "slot? (when at the main menu: load this save first, as SSMP's host flow does), fullSync? (set SSMP's " +
+            "'full synchronisation' mod setting first; entity sync needs it), wait=true, skipIfConnected=true.",
             Host);
         d.RegisterSync("ssmp/disconnect", "Disconnect the SSMP client.", _ => {
             Ssmp.Disconnect();
@@ -67,6 +69,13 @@ internal sealed class SsmpCommands {
         var username = req.RequireStr("username");
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
+
+        if ((req.Bool("skipIfConnected") ?? true) && SafeConnected()) {
+            var already = Ssmp.Status();
+            already["alreadyConnected"] = true;
+            req.Result = already;
+            yield break;
+        }
 
         Ssmp.Connect(address, port, username, transport);
         if (!(req.Bool("wait") ?? true)) {
@@ -94,6 +103,13 @@ internal sealed class SsmpCommands {
         var slot = req.Int("slot");
         var gm = GameManager.instance;
 
+        if ((req.Bool("skipIfConnected") ?? true) && SafeConnected()) {
+            var already = Ssmp.Status();
+            already["alreadyConnected"] = true;
+            req.Result = already;
+            yield break;
+        }
+
         if (gm != null && gm.GameState == GameState.MAIN_MENU) {
             if (!slot.HasValue) {
                 throw new HarnessException("bad_args", "At the main menu, ssmp/host needs 'slot' (save to host)");
@@ -102,6 +118,9 @@ internal sealed class SsmpCommands {
             // SSMP's UI starts the server when the save slot is chosen; mirror that order.
             UIManager.instance.UIContinueGame(slot.Value);
         }
+
+        var fullSync = req.Bool("fullSync");
+        if (fullSync.HasValue) Ssmp.SetFullSync(fullSync.Value);
 
         Ssmp.Host(port, username, transport);
         if (req.Bool("wait") ?? true) {

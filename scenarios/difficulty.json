@@ -1,0 +1,64 @@
+// Per-player difficulty (SSMP fork, docs/test-events.md): /difficulty profiles change the damage the client takes.
+//   harness run scenarios/difficulty.json --instance host=pc-a --instance client=pc-a-2
+{
+  "name": "ssmp-difficulty",
+  "description": "Assist profile halves and caps damage, hazard protection absorbs spikes, normal profile logs nothing.",
+  "instances": { "host": "pc-a", "client": "pc-a-2" },
+  "vars": {
+    "hostName": "Host", "clientName": "Client", "hostSlot": 1, "clientSlot": 2, "ssmpPort": 26960,
+    "fullSync": true, "standalone": false, "connectAddress": "127.0.0.1"
+  },
+  "timeoutMs": 600000,
+  "setup": [
+    { "include": "common/bringup.json" }
+  ],
+  "steps": [
+    { "id": "setAssist", "do": "call", "on": "host", "command": "ssmp/command", "name": "host: /difficulty <client> assist",
+      "args": { "text": "/difficulty ${clientName} assist" } },
+    // Server event: logged by whoever runs the server (host instance, or ssmp-server when standalone).
+    { "do": "waitEvent", "on": "*", "name": "server logs difficulty_set",
+      "match": { "kind": "ssmp-test", "name": "difficulty_set", "data.player": "${clientName}", "data.profile.preset": "assist" },
+      "timeoutMs": 10000 },
+    { "do": "waitEvent", "on": "client", "since": "setAssist", "name": "client applies the assist profile",
+      "match": { "kind": "ssmp-test", "name": "difficulty_applied", "data.profile.preset": "assist" },
+      "where": [ { "path": "data.profile.damageTaken", "op": "approx", "value": 0.5 }, { "path": "data.profile.maxHit", "value": 1 } ],
+      "timeoutMs": 15000 },
+
+    { "do": "call", "on": "client", "command": "hero/set", "name": "client: full health, not invincible",
+      "args": { "refillHealth": true, "invincible": false } },
+    { "do": "sleep", "ms": 2500 },
+    { "id": "hit1", "do": "call", "on": "client", "command": "hero/damage", "name": "client takes a 2-mask enemy hit",
+      "args": { "amount": 2, "hazard": "ENEMY" }, "saveAs": "hit1",
+      "expect": [ { "path": "result.likelyBlockedBy", "op": "notExists" } ] },
+    { "do": "waitEvent", "on": "client", "name": "damage_taken: raw 2 applied 1 (x0.5, cap 1)", "saveAs": "dmg1",
+      "match": { "kind": "ssmp-test", "name": "damage_taken", "data.raw": 2, "data.applied": 1, "data.hazard": "ENEMY", "data.protected": false },
+      "timeoutMs": 10000 },
+    { "do": "assert", "name": "exactly one mask lost",
+      "that": [
+        { "left": "${dmg1.data.hpBefore}", "op": "eq", "right": "${hit1.result.healthBefore}" },
+        { "left": "${dmg1.data.hpAfter}", "op": "lt", "right": "${dmg1.data.hpBefore}" }
+      ] },
+    { "do": "waitFor", "on": "client", "command": "status", "name": "client health matches the event",
+      "until": [ { "path": "result.hero.health", "value": "${dmg1.data.hpAfter}" } ], "timeoutMs": 5000 },
+
+    // Hazard protection: spikes respawn the hero but cost no health.
+    { "do": "sleep", "ms": 4000 },
+    { "do": "call", "on": "client", "command": "hero/damage", "name": "client hits spikes", "args": { "amount": 1, "hazard": "SPIKES" } },
+    { "do": "waitEvent", "on": "client", "name": "damage_taken: hazard protected",
+      "match": { "kind": "ssmp-test", "name": "damage_taken", "data.hazard": "SPIKES", "data.protected": true, "data.applied": 0 },
+      "timeoutMs": 10000 },
+
+    // Back to normal: nothing is logged for normal-equivalent profiles.
+    { "id": "setNormal", "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/difficulty ${clientName} normal" } },
+    { "do": "waitEvent", "on": "client", "since": "setNormal", "name": "client applies normal profile",
+      "match": { "kind": "ssmp-test", "name": "difficulty_applied", "data.profile.preset": "normal" }, "timeoutMs": 15000 },
+    { "do": "sleep", "ms": 5000 },
+    { "do": "call", "on": "client", "command": "hero/damage", "name": "client takes a normal hit", "args": { "amount": 1 } },
+    { "do": "expectNoEvent", "on": "client", "name": "no damage_taken event with the normal profile",
+      "match": { "kind": "ssmp-test", "name": "damage_taken" }, "withinMs": 3000 }
+  ],
+  "teardown": [
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/difficulty ${clientName} normal" }, "allowError": true },
+    { "do": "call", "on": "client", "command": "hero/set", "args": { "refillHealth": true }, "allowError": true }
+  ]
+}

@@ -174,8 +174,13 @@ public static class JsonPath {
 /// ${env.NAME} reads environment variables. Unresolvable references raise an error.
 /// </summary>
 public static partial class Interpolator {
-    [GeneratedRegex(@"\$\{([^}]+)\}")]
-    private static partial Regex Ref();
+    // An innermost reference: ${...} without nested ${ or braces inside. Nested references such as
+    // ${host.result.entities[?ssmpId=${hit.ssmpId}].hp} are resolved inside-out.
+    [GeneratedRegex(@"\$\{([^${}]+)\}")]
+    private static partial Regex Innermost();
+
+    [GeneratedRegex(@"^\$\{([^${}]+)\}$")]
+    private static partial Regex Whole();
 
     public static JsonNode? Apply(JsonNode? node, JsonObject context) {
         switch (node) {
@@ -196,22 +201,47 @@ public static partial class Interpolator {
     }
 
     public static JsonNode? ApplyString(string s, JsonObject context) {
-        var matches = Ref().Matches(s);
-        if (matches.Count == 0) return JsonValue.Create(s);
-        if (matches.Count == 1 && matches[0].Value == s) {
-            return Resolve(matches[0].Groups[1].Value.Trim(), context)?.DeepClone();
+        for (var guard = 0; guard < 32; guard++) {
+            // Exactly one reference: substitute the JSON value itself (keeps numbers, booleans, objects).
+            var whole = Whole().Match(s);
+            if (whole.Success) return Resolve(whole.Groups[1].Value.Trim(), context)?.DeepClone();
+
+            var matches = Innermost().Matches(s);
+            if (matches.Count == 0) return JsonValue.Create(s);
+
+            // If the string is a single outer reference containing nested ones, only resolve the nested ones now so
+            // the outer reference can still be substituted with its typed value.
+            var nestedOnly = s.StartsWith("${", StringComparison.Ordinal) && s.EndsWith('}') && IsSingleOuter(s);
+            var sb = new StringBuilder();
+            var last = 0;
+            foreach (Match m in matches) {
+                if (nestedOnly && m.Index == 0 && m.Length == s.Length) continue;
+                sb.Append(s, last, m.Index - last);
+                sb.Append(JsonPath.Stringify(Resolve(m.Groups[1].Value.Trim(), context)) ?? "null");
+                last = m.Index + m.Length;
+            }
+
+            sb.Append(s, last, s.Length - last);
+            s = sb.ToString();
         }
 
-        var sb = new StringBuilder();
-        var last = 0;
-        foreach (Match m in matches) {
-            sb.Append(s, last, m.Index - last);
-            sb.Append(JsonPath.Stringify(Resolve(m.Groups[1].Value.Trim(), context)) ?? "null");
-            last = m.Index + m.Length;
+        throw new ScenarioException($"Interpolation did not converge for '{s}'");
+    }
+
+    /// <summary>True if the string is one ${...} whose closing brace is the last character.</summary>
+    private static bool IsSingleOuter(string s) {
+        var depth = 0;
+        for (var i = 0; i < s.Length; i++) {
+            if (s[i] == '$' && i + 1 < s.Length && s[i + 1] == '{') {
+                depth++;
+                i++;
+            } else if (s[i] == '}') {
+                depth--;
+                if (depth == 0 && i != s.Length - 1) return false;
+            }
         }
 
-        sb.Append(s, last, s.Length - last);
-        return JsonValue.Create(sb.ToString());
+        return depth == 0;
     }
 
     private static JsonNode? Resolve(string expr, JsonObject context) {
@@ -259,7 +289,15 @@ public static class Assertions {
             what = path.Length == 0 ? "value" : path;
         }
 
-        var expected = a.ContainsKey("value") ? a["value"] : a["right"];
+        JsonNode? expected;
+        if ((string?) a["valuePath"] is { } valuePath) {
+            // Compare with another value of the same subject, e.g. host vs client in a multi-instance waitFor.
+            if (!JsonPath.TrySelect(subject, valuePath, out expected) && op is not ("exists" or "notExists" or "truthy" or "falsy")) {
+                return new Outcome(false, $"{what} {op} <{valuePath}> (valuePath not found)", found ? actual?.DeepClone() : null);
+            }
+        } else {
+            expected = a.ContainsKey("value") ? a["value"] : a["right"];
+        }
         var tolerance = (double?) a["tolerance"];
         var pass = op switch {
             "exists" => found && actual != null,
@@ -281,8 +319,10 @@ public static class Assertions {
             _ => throw new ScenarioException($"Unknown assertion op '{op}' (valid: {string.Join(", ", Ops)})")
         };
 
+        var shownExpected = (string?) a["valuePath"] is { } vp ? $" <{vp}>={(expected != null ? Short(expected) : "null")}" :
+            expected != null ? " " + Short(expected) : "";
         var desc = (string?) a["message"] ??
-                   $"{what} {op}{(expected != null ? " " + Short(expected) : "")}{(tolerance != null ? $" ±{tolerance}" : "")}";
+                   $"{what} {op}{shownExpected}{(tolerance != null ? $" ±{tolerance}" : "")}";
         return new Outcome(pass, desc, found ? actual?.DeepClone() : null);
     }
 

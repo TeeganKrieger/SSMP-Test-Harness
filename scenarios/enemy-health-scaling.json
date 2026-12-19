@@ -1,0 +1,70 @@
+// Enemy health scaling (SSMP fork, work in progress at the time of writing): with 2 players in a scene, the scene
+// host scales enemy HP by 1 + percent/100 (50% normal, 75% bosses by default); entity sync makes the client agree.
+// Needs a scene with enemies that SSMP synchronises: set testScene/testGate, or stand the host next to enemies.
+//   harness run scenarios/enemy-health-scaling.json --instance host=pc-a --instance client=pc-a-2 --var testScene=<scene> --var testGate=<gate>
+{
+  "name": "ssmp-enemy-health-scaling",
+  "description": "Enemy HP scales with players in scene, equal on both instances, scales back down when a player leaves.",
+  "instances": { "host": "pc-a", "client": "pc-a-2" },
+  "vars": {
+    "hostName": "Host", "clientName": "Client", "hostSlot": 1, "clientSlot": 2, "ssmpPort": 26960,
+    "fullSync": true, "standalone": false, "connectAddress": "127.0.0.1",
+    "testScene": "", "testGate": "",
+    "enemyPercent": 50, "bossPercent": 75, "expectedEnemyFactor": 1.5
+  },
+  "timeoutMs": 600000,
+  "setup": [
+    { "include": "common/bringup.json" },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set enemyhpscaling true" } },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set enemyhppercent ${enemyPercent}" } },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set bosshppercent ${bossPercent}" } },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set hpscalingmaxplayers 4" } },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set hpscaledown true" } },
+    { "do": "sleep", "ms": 1500 }
+  ],
+  "steps": [
+    { "include": "common/same-scene.json" },
+    { "do": "waitFor", "on": "host", "command": "ssmp/status", "name": "host is scene host",
+      "until": [ { "path": "result.isSceneHost", "value": true } ], "timeoutMs": 15000 },
+
+    { "do": "waitEvent", "on": "host", "since": "join", "name": "host scales a normal enemy for 2 players", "saveAs": "scaled",
+      "match": { "kind": "ssmp-test", "name": "health_scaled", "data.players": 2, "data.boss": false },
+      "where": [ { "path": "data.factor", "op": "approx", "value": "${expectedEnemyFactor}", "tolerance": 0.001 } ],
+      "timeoutMs": 30000 },
+    { "do": "assert", "name": "HP went up",
+      "that": [ { "left": "${scaled.data.newHp}", "op": "gt", "right": "${scaled.data.oldHp}" } ] },
+
+    { "id": "stateCmd", "do": "call", "on": ["host", "client"], "command": "ssmp/command", "name": "/enemyhp on both",
+      "args": { "text": "/enemyhp" } },
+    { "do": "waitEvent", "on": "client", "since": "stateCmd", "name": "client state: 2 players, factor 1.5",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true, "data.isHost": false },
+      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${expectedEnemyFactor}", "tolerance": 0.001 } ],
+      "timeoutMs": 10000, "saveAs": "clientState" },
+    { "do": "waitEvent", "on": "host", "since": "stateCmd", "name": "host state: 2 players, scene host",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.isHost": true },
+      "timeoutMs": 10000, "saveAs": "hostState" },
+    { "do": "assert", "name": "client tracks the same factor for the scaled entity",
+      "that": [ { "left": "${clientState.data.entities[?entity=${scaled.data.entity}].factor}", "op": "approx",
+                  "right": "${scaled.data.factor}", "tolerance": 0.001 } ] },
+
+    { "do": "waitFor", "on": ["host", "client"], "command": "entities", "name": "scaled HP equal on both instances",
+      "until": [
+        { "path": "host.result.entities[?ssmpId=${scaled.data.entity}].hp", "value": "${scaled.data.newHp}" },
+        { "path": "client.result.entities[?ssmpId=${scaled.data.entity}].hp", "valuePath": "host.result.entities[?ssmpId=${scaled.data.entity}].hp" }
+      ], "timeoutMs": 15000, "saveAs": "ents" },
+
+    // Scale down: the client leaves (disconnects) → host scales back to factor 1.
+    { "id": "leave", "do": "call", "on": "client", "command": "ssmp/disconnect", "name": "client disconnects" },
+    { "do": "waitEvent", "on": "host", "since": "leave", "name": "host scales the entity back down",
+      "match": { "kind": "ssmp-test", "name": "health_scaled", "data.entity": "${scaled.data.entity}", "data.players": 1 },
+      "where": [ { "path": "data.factor", "op": "approx", "value": 1, "tolerance": 0.001 } ],
+      "timeoutMs": 20000 }
+  ],
+  "teardown": [
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set enemyhpscaling false" }, "allowError": true },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set allowteleport false" }, "allowError": true },
+    // The client was disconnected mid-game; send it to the main menu so the next bring-up starts clean.
+    { "do": "call", "on": "client", "command": "ssmp/disconnect", "allowError": true },
+    { "do": "call", "on": "client", "command": "menu/main", "args": { "save": false }, "timeoutMs": 60000, "allowError": true }
+  ]
+}

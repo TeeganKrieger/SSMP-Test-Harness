@@ -1,0 +1,43 @@
+// Single-instance smoke test of the harness itself. Needs no SSMP.
+//   harness run scenarios/smoke.json --instance game=pc-a
+{
+  "name": "harness-smoke",
+  "description": "Generic game control: status, save loading, log capture, input injection, entities, screenshot.",
+  "instances": { "game": "pc-a" },
+  "vars": { "slot": 1 },
+  "timeoutMs": 300000,
+  "setup": [
+    { "do": "waitInstances", "timeoutMs": 120000 },
+    { "do": "call", "on": "game", "command": "status", "expect": [ { "path": "result.harness.version", "op": "exists" } ] },
+    { "do": "call", "on": "game", "command": "save/load", "name": "load save (no-op if already in game)",
+      "args": { "slot": "${slot}", "skipIfInGame": true }, "timeoutMs": 120000 },
+    { "do": "waitFor", "on": "game", "command": "status", "name": "in gameplay",
+      "until": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero", "op": "exists" } ],
+      "timeoutMs": 60000, "intervalMs": 1000 }
+  ],
+  "steps": [
+    { "do": "call", "on": "game", "command": "log", "name": "write a marker into the BepInEx log",
+      "args": { "message": "smoke-${run.id}" } },
+    { "do": "waitEvent", "on": "game", "name": "marker arrives through the log listener and event push",
+      "where": [ { "path": "message", "op": "contains", "value": "[MARK] smoke-${run.id}" } ], "timeoutMs": 10000 },
+
+    { "id": "before", "do": "call", "on": "game", "command": "status", "saveAs": "before" },
+    { "do": "call", "on": "game", "command": "input", "name": "hold right for 600 ms",
+      "args": { "timeline": [ { "action": "right", "atMs": 0, "pressMs": 600 } ] }, "timeoutMs": 10000 },
+    { "do": "call", "on": "game", "command": "status", "saveAs": "afterMove" },
+    { "do": "assert", "name": "hero moved right",
+      "that": [ { "left": "${afterMove.result.hero.position.x}", "op": "gt", "right": "${before.result.hero.position.x}" } ] },
+    { "do": "call", "on": "game", "command": "input", "name": "jump",
+      "args": { "timeline": [ { "action": "jump", "pressMs": 250 } ], "wait": false } },
+    { "do": "waitFor", "on": "game", "command": "status", "name": "hero leaves the ground",
+      "until": [ { "path": "result.hero.onGround", "value": false } ], "timeoutMs": 2000, "intervalMs": 50 },
+
+    { "do": "call", "on": "game", "command": "entities", "saveAs": "entities",
+      "expect": [ { "path": "result.count", "op": "gte", "value": 0 } ] },
+    { "do": "call", "on": "game", "command": "time", "expect": [ { "path": "result.debugTimeScale", "op": "exists" } ] },
+    { "do": "screenshot", "on": "game", "label": "smoke", "args": { "format": "jpg", "maxWidth": 960 } }
+  ],
+  "teardown": [
+    { "do": "call", "on": "game", "command": "input/clear", "allowError": true }
+  ]
+}

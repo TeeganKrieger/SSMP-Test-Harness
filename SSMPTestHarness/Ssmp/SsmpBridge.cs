@@ -123,6 +123,7 @@ internal sealed class SsmpBridge {
 
             status["username"] = username;
             status["playerCount"] = connected ? Players().Count : 0;
+            status["fullSyncSetting"] = GetFullSync();
             try {
                 var server = Get(gm, "_serverManager");
                 // ServerManager.NetServer.IsStarted: true when this game instance hosts the SSMP server.
@@ -233,6 +234,23 @@ internal sealed class SsmpBridge {
         var transportValue = ParseEnum(hostParams[3].ParameterType, transport);
         InvokeDelegate(startHost, "", port, username, transportValue, null);
         InvokeDelegate(connect, "127.0.0.1", port, username, transportValue, true, null);
+    }
+
+    /// <summary>Sets SSMP's mod setting "Full synchronisation" (used when this game hosts; entity sync needs it).</summary>
+    public void SetFullSync(bool value) {
+        var settings = Get(RequireClientManager(), "_modSettings") ??
+                       throw new HarnessException("ssmp_api_changed", "SSMP mod settings not found");
+        var prop = settings.GetType().GetProperty("FullSynchronisation", All);
+        if (prop == null) throw new HarnessException("ssmp_api_changed", "ModSettings.FullSynchronisation not found");
+        prop.SetValue(settings, value);
+    }
+
+    public bool? GetFullSync() {
+        try {
+            return GetAs<bool>(Get(RequireClientManager(), "_modSettings"), "FullSynchronisation");
+        } catch (HarnessException) {
+            return null;
+        }
     }
 
     private static Delegate GetEventDelegate(object target, string eventName) {

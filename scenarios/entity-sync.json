@@ -1,0 +1,54 @@
+// Basic entity sync: damage an enemy on the scene host, the client sees the same HP; killing it propagates.
+// Needs a scene with an SSMP-synchronised enemy: set testScene/testGate (and optionally enemyName), or stand the
+// host next to enemies. Enemy health scaling is switched off so HP values are untouched.
+//   harness run scenarios/entity-sync.json --instance host=pc-a --instance client=pc-a-2 --var testScene=<scene> --var testGate=<gate>
+{
+  "name": "ssmp-entity-sync",
+  "description": "Enemy HP set on the scene host is mirrored on the client.",
+  "instances": { "host": "pc-a", "client": "pc-a-2" },
+  "vars": {
+    "hostName": "Host", "clientName": "Client", "hostSlot": 1, "clientSlot": 2, "ssmpPort": 26960,
+    "fullSync": true, "standalone": false, "connectAddress": "127.0.0.1",
+    "testScene": "", "testGate": "", "enemyName": "", "damage": 3, "testKill": true
+  },
+  "timeoutMs": 600000,
+  "setup": [
+    { "include": "common/bringup.json" },
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set enemyhpscaling false" }, "allowError": true }
+  ],
+  "steps": [
+    { "include": "common/same-scene.json" },
+    { "do": "waitFor", "on": "host", "command": "ssmp/status", "name": "host is scene host",
+      "until": [ { "path": "result.isSceneHost", "value": true } ], "timeoutMs": 15000 },
+    { "do": "waitFor", "on": "host", "command": "entities", "name": "host has a living synced enemy",
+      "args": { "includeDead": false, "name": "${enemyName}" },
+      "until": [ { "path": "result.entities[?ssmpRole=host]", "op": "exists" } ], "timeoutMs": 15000, "saveAs": "hostEnts" },
+    { "do": "log", "message": "target: ${hostEnts.result.entities[?ssmpRole=host].name} (ssmpId ${hostEnts.result.entities[?ssmpRole=host].ssmpId})" },
+
+    { "do": "waitFor", "on": ["host", "client"], "command": "entities", "name": "HP equal before damage",
+      "until": [
+        { "path": "client.result.entities[?ssmpId=${hostEnts.result.entities[?ssmpRole=host].ssmpId}].hp",
+          "valuePath": "host.result.entities[?ssmpId=${hostEnts.result.entities[?ssmpRole=host].ssmpId}].hp" }
+      ], "timeoutMs": 15000 },
+
+    { "do": "call", "on": "host", "command": "entities/damage", "name": "host damages the enemy", "saveAs": "hit",
+      "args": { "ssmpId": "${hostEnts.result.entities[?ssmpRole=host].ssmpId}", "amount": "${damage}", "method": "hit", "ignoreInvulnerable": true },
+      "expect": [ { "path": "result.hpAfter", "op": "lt", "valuePath": "result.hpBefore" } ] },
+    { "do": "waitFor", "on": ["host", "client"], "command": "entities", "name": "client mirrors the new HP",
+      "until": [
+        { "path": "host.result.entities[?ssmpId=${hit.result.target.ssmpId}].hp", "value": "${hit.result.hpAfter}" },
+        { "path": "client.result.entities[?ssmpId=${hit.result.target.ssmpId}].hp", "value": "${hit.result.hpAfter}" }
+      ], "timeoutMs": 10000 },
+
+    { "do": "call", "if": "${testKill}", "on": "host", "command": "entities/damage", "name": "host kills the enemy",
+      "args": { "ssmpId": "${hit.result.target.ssmpId}", "amount": 9999, "method": "hit", "ignoreInvulnerable": true },
+      "expect": [ { "path": "result.isDead", "value": true } ] },
+    { "do": "waitFor", "if": "${testKill}", "on": "client", "command": "entities", "name": "enemy dead/gone on client",
+      "args": { "includeInactive": false },
+      "until": [ { "path": "result.entities[?ssmpId=${hit.result.target.ssmpId}].active", "op": "falsy" } ],
+      "timeoutMs": 15000 }
+  ],
+  "teardown": [
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set allowteleport false" }, "allowError": true }
+  ]
+}

@@ -1,0 +1,58 @@
+// Teleport (SSMP fork, docs/test-events.md): client runs /tp <host>; positions converge, across scenes if needed.
+// Set clientScene/clientGate (and optionally hostScene/hostGate) to force a cross-scene teleport; by default the
+// players stay wherever they are (same scene → mode same_scene).
+//   harness run scenarios/teleport.json --instance host=pc-a --instance client=pc-a-2 --var clientScene=<scene> --var clientGate=<gate>
+{
+  "name": "ssmp-teleport",
+  "description": "Client teleports to host; positions converge; refused without permission.",
+  "instances": { "host": "pc-a", "client": "pc-a-2" },
+  "vars": {
+    "hostName": "Host", "clientName": "Client", "hostSlot": 1, "clientSlot": 2, "ssmpPort": 26960,
+    "fullSync": true, "standalone": false, "connectAddress": "127.0.0.1",
+    "hostScene": "", "hostGate": "", "clientScene": "", "clientGate": "",
+    "tolerance": 3
+  },
+  "timeoutMs": 600000,
+  "setup": [
+    { "include": "common/bringup.json" },
+    { "do": "call", "if": "${hostScene}", "on": "host", "command": "scene/load",
+      "args": { "scene": "${hostScene}", "gate": "${hostGate}" }, "timeoutMs": 60000 },
+    { "do": "call", "if": "${clientScene}", "on": "client", "command": "scene/load",
+      "args": { "scene": "${clientScene}", "gate": "${clientGate}" }, "timeoutMs": 60000 },
+    { "do": "call", "on": "host", "command": "ssmp/command", "name": "host: /set allowteleport true",
+      "args": { "text": "/set allowteleport true" } },
+    { "do": "sleep", "ms": 1500 }
+  ],
+  "steps": [
+    { "do": "call", "on": ["host", "client"], "command": "status", "saveAs": "before" },
+    { "id": "tp", "do": "call", "on": "client", "command": "ssmp/command", "name": "client: /tp <host>",
+      "args": { "text": "/tp ${hostName}" } },
+    { "do": "waitEvent", "on": "*", "name": "server accepts (teleport_request)", "saveAs": "req",
+      "match": { "kind": "ssmp-test", "name": "teleport_request", "data.player": "${clientName}", "data.target": "${hostName}" },
+      "timeoutMs": 10000 },
+    { "do": "waitEvent", "on": "client", "since": "tp", "name": "client finishes teleport ok", "saveAs": "done",
+      "match": { "kind": "ssmp-test", "name": "teleport", "data.requestId": "${req.data.requestId}" },
+      "timeoutMs": 45000 },
+    { "do": "assert", "name": "teleport succeeded",
+      "that": [ { "left": "${done.data.ok}", "op": "eq", "right": true, "message": "teleport event ok=true (see reason in report)" } ] },
+    { "do": "sleep", "ms": 1000 },
+    { "do": "waitFor", "on": ["host", "client"], "command": "status", "name": "same scene, positions converge",
+      "until": [
+        { "path": "client.result.game.scene", "valuePath": "host.result.game.scene" },
+        { "path": "client.result.hero.position", "op": "approx", "valuePath": "host.result.hero.position", "tolerance": "${tolerance}" }
+      ], "timeoutMs": 10000, "saveAs": "after" },
+    { "do": "assert", "name": "event target matches host's scene",
+      "that": [ { "left": "${done.data.to.scene}", "op": "eq", "right": "${after.host.result.game.scene}" } ] },
+
+    // Permission check: with allowteleport off the (non-authorized) client is refused by the server.
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set allowteleport false" } },
+    { "do": "sleep", "ms": 1500 },
+    { "do": "call", "on": "client", "command": "ssmp/command", "name": "client: /tp <host> without permission",
+      "args": { "text": "/tp ${hostName}" } },
+    { "do": "waitEvent", "on": "*", "name": "server refuses (teleport_refused)",
+      "match": { "kind": "ssmp-test", "name": "teleport_refused", "data.player": "${clientName}" }, "timeoutMs": 10000 }
+  ],
+  "teardown": [
+    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set allowteleport false" }, "allowError": true }
+  ]
+}

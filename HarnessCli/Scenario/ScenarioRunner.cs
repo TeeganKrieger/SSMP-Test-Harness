@@ -224,6 +224,11 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                     continue;
                 }
 
+                if (raw["if"] is { } cond && !Assertions.Truthy(Interpolator.Apply(cond, _context))) {
+                    Record(phase, i, raw, "skipped", 0, "'if' condition false", null, null);
+                    continue;
+                }
+
                 outcome = await ExecuteStep(raw);
             } catch (ScenarioException e) {
                 outcome = StepOutcome.Error(e.Message);
