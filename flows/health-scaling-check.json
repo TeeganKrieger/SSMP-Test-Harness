@@ -7,14 +7,18 @@
 // proportional; = baseHp for an undamaged entity) and /enemyhp shows factor 1.
 //   harness flow health-scaling-check --var scene=<scene with enemies> --var gate=<gate>
 //   [--var enemyPercent=50] [--var leaveScene=<scene> --var leaveGate=<gate>]
+// Three players: --var thirdInstance=pc-a-3 --var thirdUsername=Third --var players=3. Expected factor is SSMP's
+// 1 + enemyPercent/100 * (players - 1) (no max-players cap assumed); after the client leaves: players - 1.
 {
   "name": "health-scaling-check",
   "description": "Scaling on; 2 players: factor 1+pct/100 and equal hp on both; client leaves: factor 1, hp back to base.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}",
-              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "enemyPercent": "${enemyPercent}", "leaveScene": "${leaveScene}", "leaveGate": "${leaveGate}" },
+              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "enemyPercent": "${enemyPercent}", "leaveScene": "${leaveScene}", "leaveGate": "${leaveGate}",
+              "third": "${thirdInstance}", "thirdUsername": "${thirdUsername}", "players": "${players}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "Host",
-            "clientUsername": "Client", "enemyPercent": 50, "leaveScene": "", "leaveGate": "" },
+            "clientUsername": "Client", "enemyPercent": 50, "leaveScene": "", "leaveGate": "", "thirdInstance": "", "thirdUsername": "Third",
+            "players": 2 },
   "steps": [
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "scaling on", "args": { "text": "/set enemyhpscaling true" } },
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "enemy percent ${param.enemyPercent}",
@@ -22,6 +26,8 @@
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "scale down on", "args": { "text": "/set hpscaledown true" } },
     { "include": "same-scene.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}",
         "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
+    { "include": "same-scene.json", "if": "${param.third}", "with": { "host": "${param.host}", "client": "${param.third}", "scene": "${param.scene}",
+        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.thirdUsername}" } },
     { "do": "sleep", "ms": 3000, "name": "let scaling settle" },
     // SSMP decides who is scene host (not necessarily the server host): read it, expect isHost accordingly.
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host determined",
@@ -32,17 +38,21 @@
 
     { "id": "${param._}state2", "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/command",
       "name": "/enemyhp on both", "args": { "text": "/enemyhp" } },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state2", "name": "${param.host}: players=2, enemyFactor ${=1 + ${param.enemyPercent} / 100}",
-      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true,
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state2", "name": "${param.host}: players=${param.players}, enemyFactor ${=1 + ${param.enemyPercent} / 100 * (${param.players} - 1)}",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": "${=${param.players}}", "data.enabled": true,
                  "data.isHost": "${${param._}sh.${param.host}.result.isSceneHost}" },
-      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${=1 + ${param.enemyPercent} / 100}", "tolerance": 0.001 } ], "timeoutMs": 10000 },
-    { "do": "waitEvent", "on": "${param.client}", "since": "${param._}state2", "name": "${param.client}: players=2, enemyFactor ${=1 + ${param.enemyPercent} / 100}",
-      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true,
+      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${=1 + ${param.enemyPercent} / 100 * (${param.players} - 1)}", "tolerance": 0.001 } ], "timeoutMs": 10000 },
+    { "do": "waitEvent", "on": "${param.client}", "since": "${param._}state2", "name": "${param.client}: players=${param.players}, enemyFactor ${=1 + ${param.enemyPercent} / 100 * (${param.players} - 1)}",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": "${=${param.players}}", "data.enabled": true,
                  "data.isHost": "${${param._}sh.${param.client}.result.isSceneHost}" },
-      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${=1 + ${param.enemyPercent} / 100}", "tolerance": 0.001 } ], "timeoutMs": 10000 },
+      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${=1 + ${param.enemyPercent} / 100 * (${param.players} - 1)}", "tolerance": 0.001 } ], "timeoutMs": 10000 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "args": { "includeDead": false },
       "name": "scaled hp equal on both",
       "until": [ { "path": "${param.host}.result.entities", "op": "sameItems", "valuePath": "${param.client}.result.entities",
+                   "key": "ssmpId", "fields": [ "hp" ] } ], "timeoutMs": 15000, "intervalMs": 1000 },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.third}" ], "command": "entities", "args": { "includeDead": false }, "if": "${param.third}",
+      "name": "scaled hp equal on host and ${param.third}",
+      "until": [ { "path": "${param.host}.result.entities", "op": "sameItems", "valuePath": "${param.third}.result.entities",
                    "key": "ssmpId", "fields": [ "hp" ] } ], "timeoutMs": 15000, "intervalMs": 1000 },
 
     { "id": "${param._}leave", "do": "call", "if": "${param.leaveScene}", "on": "${param.client}", "command": "scene/load",
@@ -50,10 +60,10 @@
       "args": { "scene": "${param.leaveScene}", "gate": "${param.leaveGate}", "wait": true }, "timeoutMs": 90000 },
     { "id": "${param._}leaveWalk", "do": "call", "skip": "${param.leaveScene}", "on": "${param.client}", "command": "hero/goto",
       "name": "${param.client} leaves through ${param.gate}", "args": { "gate": "${param.gate}" }, "timeoutMs": 60000 },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state2", "name": "host scales back down (players=1, factor 1)",
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state2", "name": "host scales back down (players=${=${param.players} - 1}, factor ${=1 + ${param.enemyPercent} / 100 * (${param.players} - 2)})",
       "saveAs": "${param._}down",
-      "match": { "kind": "ssmp-test", "name": "health_scaled", "data.players": 1 },
-      "where": [ { "path": "data.factor", "op": "approx", "value": 1, "tolerance": 0.001 } ], "timeoutMs": 20000 },
+      "match": { "kind": "ssmp-test", "name": "health_scaled", "data.players": "${=${param.players} - 1}" },
+      "where": [ { "path": "data.factor", "op": "approx", "value": "${=1 + ${param.enemyPercent} / 100 * (${param.players} - 2)}", "tolerance": 0.001 } ], "timeoutMs": 20000 },
     // Proportional: an entity damaged earlier keeps its hp fraction (77 at x1.5 -> 51), so compare with
     // round(oldHp / oldFactor * factor) ±1; for an undamaged entity that is baseHp.
     { "do": "assert", "name": "hp scaled back proportionally",
@@ -61,8 +71,8 @@
                   "right": "${=round(${${param._}down.data.oldHp} / ${${param._}down.data.oldFactor} * ${${param._}down.data.factor})}" } ] },
     { "id": "${param._}state1", "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "/enemyhp on host",
       "args": { "text": "/enemyhp" } },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state1", "name": "host: players=1, enemyFactor 1",
-      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 1 },
-      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": 1, "tolerance": 0.001 } ], "timeoutMs": 10000 }
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state1", "name": "host: players=${=${param.players} - 1}, enemyFactor ${=1 + ${param.enemyPercent} / 100 * (${param.players} - 2)}",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": "${=${param.players} - 1}" },
+      "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${=1 + ${param.enemyPercent} / 100 * (${param.players} - 2)}", "tolerance": 0.001 } ], "timeoutMs": 10000 }
   ]
 }

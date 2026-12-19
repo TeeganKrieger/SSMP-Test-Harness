@@ -1,13 +1,14 @@
 // Reusable flow: verify an SSMP pair is really up. Catches a join that silently kicked the host's own client
 // (e.g. both instances using the same SSMP auth key): host still connected and hosting, both connected, and each
-// sees the other in ssmp/players.
+// sees the other in ssmp/players. With {thirdInstance}: the third player too (everyone sees everyone).
 {
   "name": "check-pair",
   "description": "Host still connected+hosting, client connected, each lists the other in ssmp/players.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "hostUsername": "${hostUsername}",
-              "clientUsername": "${clientUsername}", "timeoutMs": 30000 },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostUsername": "Host", "clientUsername": "Client" },
+              "clientUsername": "${clientUsername}", "third": "${thirdInstance}", "thirdUsername": "${thirdUsername}", "timeoutMs": 30000 },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostUsername": "Host", "clientUsername": "Client",
+            "thirdInstance": "", "thirdUsername": "Third" },
   "steps": [
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status",
       "name": "host and client connected, host hosting",
@@ -22,8 +23,18 @@
         { "path": "${param.host}.result.players[?username=${param.clientUsername}]", "op": "exists" },
         { "path": "${param.client}.result.players[?username=${param.hostUsername}]", "op": "exists" }
       ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}", "${param.third}" ], "command": "ssmp/players", "if": "${param.third}",
+      "name": "third player: connected and seen by everyone",
+      "until": [
+        { "path": "${param.host}.result.players[?username=${param.thirdUsername}]", "op": "exists" },
+        { "path": "${param.client}.result.players[?username=${param.thirdUsername}]", "op": "exists" },
+        { "path": "${param.third}.result.players[?username=${param.hostUsername}]", "op": "exists" },
+        { "path": "${param.third}.result.players[?username=${param.clientUsername}]", "op": "exists" }
+      ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 },
     { "do": "sleep", "ms": 2000, "name": "settle (a kicked session shows up a little later)" },
     { "do": "call", "on": "${param.host}", "command": "ssmp/status", "name": "host still connected after the join",
-      "expect": [ { "path": "result.connected", "value": true }, { "path": "result.hostingServer", "value": true } ] }
+      "expect": [ { "path": "result.connected", "value": true }, { "path": "result.hostingServer", "value": true } ] },
+    { "do": "call", "on": "${param.client}", "command": "ssmp/status", "name": "client still connected", "if": "${param.third}",
+      "expect": [ { "path": "result.connected", "value": true } ] }
   ]
 }

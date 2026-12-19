@@ -1,0 +1,55 @@
+// Is a world change made by one player synced to the other? Given a persistent key (SceneData bool/int of {scene},
+// or a PlayerData field with kind=playerdata) and a generic action at a position:
+//   1. snapshot + undo mark "world-sync" on both;
+//   2. both set {key} to {notDone} (default false), reload {scene} (host first), the CLIENT does {action} at ({x},{y})
+//      (hero/act: hit = stand beside, face, attack {count}x, for breakable walls/levers; interact = press Up there;
+//      pickup = walk over it), then {key} must read {done} on BOTH instances (in-memory, incl. the host's) within
+//      {timeoutMs}, and SSMP must log save_update_sent (actor) / save_update_relayed outcome broadcast (server) /
+//      save_update_received (other client);
+//   3. if {key2} is set: the same with roles reversed (the HOST acts) for key2/x2/y2/action2;
+//   4. playerdata/undo to the mark on both (restores the keys).
+// Find keys and positions with `harness call pc-a scenedata/list-candidates '{"scene":"Bone_04"}'` (owner position,
+// Breakable/Lever/... components). observeOnly=true: only snapshots both, waits {observeMs} while you act by hand
+// (or another flow does), then prints both instances' PlayerData/SceneData changes.
+//   harness flow world-sync-check --var scene=Bone_04 --var key="Breakable Wall" --var x=40 --var y=12 [--var action=hit]
+{
+  "name": "world-sync-check",
+  "description": "Reset a SceneData/PlayerData key, client acts (hit/interact/pickup), key must flip on both; reverse roles with key2; undo.",
+  "multiInstance": true,
+  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}", "kind": "${kind}",
+              "key": "${key}", "keyScene": "${keyScene}", "notDone": "${notDone}", "done": "${done}", "action": "${action}", "x": "${x}", "y": "${y}",
+              "count": "${count}", "side": "${side}", "aim": "${aim}", "timeoutMs": "${timeoutMs}",
+              "key2": "${key2}", "action2": "${action2}", "x2": "${x2}", "y2": "${y2}", "observeOnly": "${observeOnly}", "observeMs": "${observeMs}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "left1", "kind": "scenedata", "key": "", "keyScene": "${scene}",
+            "notDone": "false", "done": "true", "action": "hit", "x": "0", "y": "0", "count": "3", "side": "auto", "aim": "side",
+            "timeoutMs": "10000", "key2": "", "action2": "${action}", "x2": "0", "y2": "0", "observeOnly": "false", "observeMs": "30000" },
+  "steps": [
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "both: PlayerData snapshot 'world-sync' (undo mark)",
+      "args": { "diff": "snapshot", "snapshot": "world-sync" } },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "scenedata/get", "name": "both: SceneData snapshot 'world-sync'",
+      "args": { "diff": "snapshot", "snapshot": "world-sync" } },
+
+    { "do": "log", "if": { "left": "${param.observeOnly}", "value": "true" }, "message": "observe only: act now; diffing in ${param.observeMs} ms" },
+    { "do": "sleep", "if": { "left": "${param.observeOnly}", "value": "true" }, "ms": "${=${param.observeMs}}" },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "scenedata/get", "name": "SceneData changes (both)",
+      "if": { "left": "${param.observeOnly}", "value": "true" }, "args": { "diff": "changes", "snapshot": "world-sync" }, "print": "result.changes" },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "PlayerData changes (both)",
+      "if": { "left": "${param.observeOnly}", "value": "true" }, "args": { "diff": "changes", "snapshot": "world-sync" }, "print": "result.changes" },
+
+    // keepGoing: a failing direction still lets the other direction and the undo run (the flow still fails).
+    { "include": "world-sync-step.json", "skip": { "left": "${param.observeOnly}", "value": "true" }, "keepGoing": true,
+      "with": { "host": "${param.host}", "other": "${param.client}", "actor": "${param.client}", "observer": "${param.host}", "scene": "${param.scene}", "gate": "${param.gate}",
+                "kind": "${param.kind}", "key": "${param.key}", "keyScene": "${param.keyScene}", "notDone": "${param.notDone}", "done": "${param.done}",
+                "action": "${param.action}", "x": "${param.x}", "y": "${param.y}", "count": "${param.count}", "side": "${param.side}",
+                "aim": "${param.aim}", "timeoutMs": "${param.timeoutMs}" } },
+    { "include": "world-sync-step.json", "keepGoing": true,
+      "if": [ { "left": "${param.observeOnly}", "op": "ne", "value": "true" }, { "left": "${param.key2}", "op": "truthy" } ],
+      "with": { "host": "${param.host}", "other": "${param.client}", "actor": "${param.host}", "observer": "${param.client}", "scene": "${param.scene}", "gate": "${param.gate}",
+                "kind": "${param.kind}", "key": "${param.key2}", "keyScene": "${param.keyScene}", "notDone": "${param.notDone}", "done": "${param.done}",
+                "action": "${param.action2}", "x": "${param.x2}", "y": "${param.y2}", "count": "${param.count}", "side": "${param.side}",
+                "aim": "${param.aim}", "timeoutMs": "${param.timeoutMs}" } }
+    ,
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/undo", "name": "both: undo to 'world-sync'",
+      "if": { "left": "${param.observeOnly}", "op": "ne", "value": "true" }, "args": { "snapshot": "world-sync" }, "print": "result.lines", "optional": true }
+  ]
+}

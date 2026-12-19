@@ -1,0 +1,55 @@
+// Scene host handover on disconnect (SSMP fork events, docs/test-events.md):
+//   1. same-scene in {scene} via {gate};
+//   2. make the CLIENT scene host: the host re-enters the scene (scene/load), and SSMP hands scene host to the
+//      client that stayed (waits until ssmp/status says so on both);
+//   3. the client disconnects (ssmp/disconnect);
+//   4. the server (inside the host's game) logs scene_host_transfer side=server reason=disconnect with the host as
+//      new host, and player_disconnect wasSceneHost=true; the host's client logs scene_host_transfer
+//      becameHost=true; the host's entities list shows SSMP entities in the host role;
+//   5. the client joins again (join flow; lands where its save is), comes to the host with same-scene (/tp) and
+//      sync-check passes (ids, hp, a hit from each side).
+//   harness flow disconnect-handover --var scene=Bone_04 --var gate=left1 [--var hostUsername=Saltymate8 --var clientUsername=Fiance]
+{
+  "name": "disconnect-handover",
+  "description": "Client is scene host, disconnects: server hands scene host to the host (reason disconnect), client rejoins, sync-check.",
+  "multiInstance": true,
+  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}",
+              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "clientSlot": "${clientSlot}",
+              "port": "${port}", "importAnswer": "${importAnswer}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Bone_04", "gate": "left1", "hostUsername": "Host",
+            "clientUsername": "Client", "clientSlot": 2, "port": 26960, "importAnswer": "skip" },
+  "steps": [
+    { "include": "same-scene.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}",
+        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host before", "saveAs": "${param._}sh0" },
+    { "do": "call", "on": "${param.host}", "command": "scene/load", "name": "${param.host} re-enters ${param.scene} (client keeps the scene)",
+      "skip": { "path": "${param._}sh0.${param.client}.result.isSceneHost", "value": true },
+      "args": { "scene": "${param.scene}", "gate": "${param.gate}" }, "timeoutMs": 60000 },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "client is scene host, host is not",
+      "until": [ { "path": "${param.client}.result.isSceneHost", "value": true }, { "path": "${param.host}.result.isSceneHost", "value": false } ],
+      "timeoutMs": 20000, "intervalMs": 500 },
+    { "do": "sleep", "ms": 2000, "name": "settle" },
+
+    { "id": "${param._}disc", "do": "call", "on": "${param.client}", "command": "ssmp/disconnect", "name": "${param.client} disconnects",
+      "args": { "stopServer": false } },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "server: scene_host_transfer reason=disconnect -> ${param.hostUsername}",
+      "match": { "kind": "ssmp-test", "name": "scene_host_transfer", "data.side": "server", "data.reason": "disconnect",
+                 "data.scene": "${param.scene}", "data.newHostName": "${param.hostUsername}" }, "timeoutMs": 15000 },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "server: player_disconnect ${param.clientUsername} wasSceneHost",
+      "match": { "kind": "ssmp-test", "name": "player_disconnect", "data.name": "${param.clientUsername}", "data.wasSceneHost": true },
+      "where": [ { "path": "data.newHostId", "op": "exists" } ], "timeoutMs": 15000 },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "${param.host}: scene_host_transfer becameHost",
+      "saveAs": "${param._}became",
+      "match": { "kind": "ssmp-test", "name": "scene_host_transfer", "data.becameHost": true, "data.scene": "${param.scene}" },
+      "where": [ { "path": "data.side", "op": "notExists" } ], "timeoutMs": 15000 },
+    { "do": "assert", "name": "after becoming host no entity is still active as a client clone",
+      "that": [ { "path": "${param._}became.data.entities[?activeClient=true]", "op": "notExists" } ] },
+    { "do": "waitFor", "on": "${param.host}", "command": "ssmp/status", "name": "${param.host} is scene host",
+      "until": [ { "path": "result.isSceneHost", "value": true } ], "timeoutMs": 10000, "intervalMs": 500 },
+
+    { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "${param.importAnswer}" } },
+    { "include": "sync-check.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "",
+        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } }
+  ]
+}
