@@ -145,7 +145,7 @@ public static class Program {
         return ExpandScenario(scenario, path);
     }
 
-    private static JsonObject ExpandScenario(JsonObject scenario, string path) {
+    internal static JsonObject ExpandScenario(JsonObject scenario, string path) {
         var includedVars = new JsonObject();
         var counter = 0;
         foreach (var phase in new[] { "setup", "steps", "teardown" }) {
@@ -286,7 +286,14 @@ public static class Program {
         switch (node) {
             case JsonObject obj: {
                 var copy = new JsonObject();
-                foreach (var (k, v) in obj) copy[k] = SubstituteParams(v, parameters, file);
+                foreach (var (k, v) in obj) {
+                    // Property names may reference params too ("values": {"${param.key}": false}).
+                    var key = k.Contains("${param.", StringComparison.Ordinal)
+                        ? JsonPath.Stringify(SubstituteParams(JsonValue.Create(k), parameters, file)) ?? k
+                        : k;
+                    copy[key] = SubstituteParams(v, parameters, file);
+                }
+
                 return copy;
             }
             case JsonArray arr:
@@ -451,7 +458,7 @@ public static class Program {
         return (bool?) resp["ok"] == true ? 0 : 1;
     }
 
-    private static string FlowPath(string name) {
+    internal static string FlowPath(string name) {
         if (File.Exists(name)) return name;
         var path = Path.Combine(FlowsDir(), name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json");
         if (!File.Exists(path)) {
@@ -633,6 +640,27 @@ public static class Program {
         Console.WriteLine(shotLine);
         Console.WriteLine(TextTokenLine(printed));
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
+    }
+
+    /// <summary>Runs a JSON flow (multi-instance or on "game" = vars["instance"]) from code, e.g. a builtin's recovery; returns the result.</summary>
+    internal static async Task<string> RunFlowInline(Client.IHarnessBackend backend, string name, Dictionary<string, string> vars, TextWriter output) {
+        var path = FlowPath(name);
+        var instances = new JsonObject();
+        if (vars.Remove("instance", out var inst)) instances["game"] = inst;
+        var scenario = ExpandScenario(new JsonObject {
+            ["name"] = $"flow {name}", ["instances"] = instances,
+            ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(path) })
+        }, Path.GetFullPath(path));
+        var problems = ScenarioRunner.Validate(scenario);
+        if (problems.Count > 0) return "error: " + string.Join("; ", problems);
+        var options = new RunOptions {
+            Quiet = true, ReportPath = Path.Combine(ReportDir(), $"flow-{name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json")
+        };
+        foreach (var (k, v) in vars) options.VarOverrides[k] = v;
+        var report = await new ScenarioRunner(backend, scenario, path, options, output).Run();
+        Directory.CreateDirectory(Path.GetDirectoryName(options.ReportPath)!);
+        await File.WriteAllTextAsync(options.ReportPath, report.ToJsonString(Json.Pretty));
+        return (string?) report["result"] ?? "error";
     }
 
     /// <summary>

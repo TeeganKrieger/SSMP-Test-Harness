@@ -188,7 +188,12 @@ public static partial class Interpolator {
                 return null;
             case JsonObject obj: {
                 var copy = new JsonObject();
-                foreach (var (k, v) in obj) copy[k] = Apply(v, context);
+                foreach (var (k, v) in obj) {
+                    // Property names are interpolated too ("values": {"${key}": false}).
+                    var key = k.Contains("${", StringComparison.Ordinal) ? JsonPath.Stringify(ApplyString(k, context)) ?? k : k;
+                    copy[key] = Apply(v, context);
+                }
+
                 return copy;
             }
             case JsonArray arr:

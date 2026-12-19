@@ -239,6 +239,26 @@ public static class SelfTest {
         Check(HarnessCli.Scenario.Calc.Evaluate("round(7 / 1.5 * 1.25)") == 6, $"round(7/1.5*1.25) = {HarnessCli.Scenario.Calc.Evaluate("round(7 / 1.5 * 1.25)")}");
         Check(HarnessCli.Scenario.Calc.Evaluate("round(2.5)") == 3 && HarnessCli.Scenario.Calc.Evaluate("-(2 + 3) * 2") == -10, "round half away from zero, unary minus");
         Check(HarnessCli.Scenario.Calc.Evaluate("if(0, 1, 2) + if(3, 10, 20)") == 12, "if(c, a, b)");
+        // Param/var references in property names (boss-start serverReset: "values": {"${param.defeatedFlag}": false}).
+        try {
+            var bossPath = Program.FlowPath("boss-start");
+            var expanded = Program.ExpandScenario(new System.Text.Json.Nodes.JsonObject {
+                ["name"] = "t", ["instances"] = new System.Text.Json.Nodes.JsonObject { ["game"] = "pc-a" },
+                ["steps"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["include"] = Path.GetFullPath(bossPath) })
+            }, Path.GetFullPath(bossPath));
+            var ctx = new System.Text.Json.Nodes.JsonObject { ["defeatedFlag"] = "defeatedMossMother", ["resetId"] = "Battle Scene", ["scene"] = "Tut_03" };
+            var setStep = ((System.Text.Json.Nodes.JsonArray) expanded["steps"]!).OfType<System.Text.Json.Nodes.JsonObject>()
+                .First(st => (string?) st["command"] == "playerdata/set" && st.ToJsonString().Contains("defeatedFlag"));
+            var applied = HarnessCli.Scenario.Interpolator.Apply(setStep["args"], ctx)!.ToJsonString();
+            Check(applied.Contains("\"defeatedMossMother\":false") && !applied.Contains("${"), $"boss-start defeatedFlag in a property name: {applied}");
+            var sdStep = ((System.Text.Json.Nodes.JsonArray) expanded["steps"]!).OfType<System.Text.Json.Nodes.JsonObject>()
+                .First(st => (string?) st["command"] == "scenedata/set");
+            var sdApplied = HarnessCli.Scenario.Interpolator.Apply(sdStep["args"], ctx)!.ToJsonString();
+            Check(sdApplied.Contains("\"Battle Scene\":false"), $"boss-start resetId in a property name: {sdApplied}");
+        } catch (Exception e) {
+            Check(false, $"boss-start property-name params: {e.Message}");
+        }
+
         Check(HarnessCli.Scenario.Calc.Evaluate("max(1, min(4, 9), abs(-3)) % 3") == 1 && HarnessCli.Scenario.Calc.Evaluate("floor(2.7) + ceil(0.2)") == 3, "min/max/abs/floor/ceil/%");
         var threw = false;
         try {
