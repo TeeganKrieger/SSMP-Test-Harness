@@ -39,7 +39,9 @@ internal sealed class SceneMapCommands {
             "Scene map around the hero from game data. Args: format=json|grid, radius=30 (json), around=hero|[x,y], " +
             "include=[terrain,hazards,transitions,interactables,enemies,players], simplify=0.25; grid: cell=1, " +
             "width=40, height=20 (max 160x80), rle=false (runs as X{n}). Grid legend: # solid, = one-way, ^ hazard, D gate/door, B bench, " +
-            "I interactable, E enemy, P player, H hero.",
+            "I interactable, E enemy, P player, H hero. full=true: the whole room (scene bounds), scale=auto (units per cell, " +
+            "width <= 160 columns), rle=true, ruler every 10 units, gates numbered 0-9 and enemies lettered a-z (listed with " +
+            "coordinates, ssmpId), 'standable' floor segments {x1,x2,y} with 2.5 units headroom (use hero/set snapToFloor).",
             Map);
     }
 
@@ -361,12 +363,93 @@ internal sealed class SceneMapCommands {
 
     // Grid ---------------------------------------------------------------------------------------------------------
 
+    private static bool SolidAt(Vector2 p, ContactFilter2D filter, Collider2D[] buf) => Physics2D.OverlapPoint(p, filter, buf) > 0;
+
+    /// <summary>Top of the first solid or one-way surface at or below (x, fromY), within maxDrop; null if none.</summary>
+    internal static float? FloorBelow(float x, float fromY, float maxDrop) {
+        var hits = new RaycastHit2D[8];
+        var n = Physics2D.Raycast(new Vector2(x, fromY), Vector2.down, SolidFilter(), hits, maxDrop);
+        float? best = null;
+        for (var i = 0; i < n; i++) {
+            if (hits[i].collider == null || hits[i].normal.y < 0.5f) continue;
+            if (best == null || hits[i].point.y > best) best = hits[i].point.y;
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Floor surfaces of the room: columns every <paramref name="step"/> units, top-down; a surface is a solid/one-way
+    /// point with empty space above it and 2.5 units of headroom (hero height); exact y from a short ray down.
+    /// Adjacent columns at about the same height (±0.3) merge into segments {x1, x2, y}.
+    /// </summary>
+    internal static JArray Standable(float width, float height, float step) {
+        var filter = SolidFilter();
+        var buf = new Collider2D[4];
+        var open = new List<(float x1, float x2, float y)>();
+        var done = new List<(float x1, float x2, float y)>();
+        for (var x = step / 2f; x < width; x += step) {
+            var found = new List<float>();
+            var above = false;
+            for (var y = height; y >= 0; y -= 0.5f) {
+                var solid = SolidAt(new Vector2(x, y), filter, buf);
+                if (solid && !above && y < height) {
+                    var top = FloorBelow(x, y + 0.5f, 1f) ?? y;
+                    if (Physics2D.OverlapBox(new Vector2(x, top + 1.45f), new Vector2(0.2f, 2.5f), 0f, filter, buf) == 0) {
+                        found.Add(top);
+                    }
+                }
+
+                above = solid;
+            }
+
+            var next = new List<(float x1, float x2, float y)>();
+            foreach (var fy in found) {
+                var idx = open.FindIndex(o => Math.Abs(o.y - fy) < 0.3f && Math.Abs(o.x2 - (x - step)) < 0.01f);
+                if (idx >= 0) {
+                    next.Add((open[idx].x1, x, fy));
+                    open.RemoveAt(idx);
+                } else {
+                    next.Add((x, x, fy));
+                }
+            }
+
+            done.AddRange(open);
+            open = next;
+        }
+
+        done.AddRange(open);
+        var arr = new JArray();
+        foreach (var seg in done.Where(sg => sg.x2 - sg.x1 + step >= 1f).OrderByDescending(sg => sg.y).ThenBy(sg => sg.x1).Take(300)) {
+            arr.Add(new JObject {
+                ["x1"] = Geometry.R(seg.x1 - step / 2f), ["x2"] = Geometry.R(seg.x2 + step / 2f), ["y"] = Geometry.R(seg.y)
+            });
+        }
+
+        return arr;
+    }
+
     private JObject Grid(CommandRequest req, HeroController hero, Vector2 center, HashSet<string> include) {
+        var full = req.Bool("full") ?? false;
         var cell = Mathf.Clamp(req.Float("cell") ?? 1f, 0.25f, 8f);
         var width = Mathf.Clamp(req.Int("width") ?? 40, 8, 160);
         var height = Mathf.Clamp(req.Int("height") ?? 20, 4, 80);
         var left = center.x - width * cell / 2f;
         var top = center.y + height * cell / 2f;
+        var gmw = GameManager.UnsafeInstance;
+        if (full) {
+            var sw = gmw != null && gmw.sceneWidth > 0 ? gmw.sceneWidth : 100f;
+            var sh = gmw != null && gmw.sceneHeight > 0 ? gmw.sceneHeight : 60f;
+            // Auto scale: whole 0.25 steps so the room fits in 160 columns (and at most 200 rows).
+            var auto = Mathf.Max(0.5f, Mathf.Ceil(Mathf.Max(sw / 160f, sh / 200f) * 4f) / 4f);
+            cell = Mathf.Clamp(req.Float("scale") ?? auto, 0.25f, 16f);
+            width = Mathf.Clamp(Mathf.CeilToInt(sw / cell), 8, 400);
+            height = Mathf.Clamp(Mathf.CeilToInt(sh / cell), 4, 400);
+            left = 0f;
+            top = height * cell;
+            center = new Vector2(width * cell / 2f, height * cell / 2f);
+        }
+
         var grid = new AsciiGrid(width, height, left, top, cell);
         var region = new Bounds(center, new Vector3(width * cell, height * cell, 1000));
 
@@ -388,16 +471,26 @@ internal sealed class SceneMapCommands {
             }
         }
 
+        var marks = new JArray();
         if (include.Contains("transitions")) {
+            var gi = 0;
             foreach (var g in Gates()) {
                 var b = BoundsOf(g);
-                grid.FillRect(b.min.x, b.min.y, b.max.x, b.max.y, 'D');
+                var sym = full && gi < 10 ? (char) ('0' + gi) : 'D';
+                grid.FillRect(b.min.x, b.min.y, b.max.x, b.max.y, sym);
+                if (full) {
+                    marks.Add($"gate {sym} {g.name} ({g.GetGatePosition()}) x {Geometry.R(b.min.x)}..{Geometry.R(b.max.x)} " +
+                              $"y {Geometry.R(b.min.y)}..{Geometry.R(b.max.y)} -> {g.targetScene}/{g.entryPoint}{(g.isADoor ? " door" : "")}");
+                }
+
+                gi++;
             }
         }
 
         if (include.Contains("interactables")) {
-            foreach (var (b, type, _) in Interactables(region)) {
+            foreach (var (b, type, name) in Interactables(region)) {
                 grid.FillRect(b.min.x, b.min.y, b.max.x, b.max.y, type == "bench" ? 'B' : 'I');
+                if (full && type == "bench") marks.Add($"bench B {name} at {Geometry.R(b.center.x)},{Geometry.R(b.min.y)}");
             }
         }
 
@@ -406,7 +499,26 @@ internal sealed class SceneMapCommands {
         }
 
         if (include.Contains("enemies")) {
-            foreach (var (b, _) in EnemyBounds(region)) grid.FillRect(b.min.x, b.min.y, b.max.x, b.max.y, 'E');
+            var ssmp = full ? _plugin.Ssmp.EntityMap() : null;
+            var ei = 0;
+            foreach (var (b, hm) in EnemyBounds(region)) {
+                var sym = full && ei < 26 ? (char) ('a' + ei) : 'E';
+                grid.FillRect(b.min.x, b.min.y, b.max.x, b.max.y, sym);
+                if (full) {
+                    ushort? id = null;
+                    for (var t = hm.transform; t != null && ssmp != null; t = t.parent) {
+                        if (ssmp.TryGetValue(t.gameObject, out var info)) {
+                            id = info.id;
+                            break;
+                        }
+                    }
+
+                    marks.Add($"enemy {sym} {hm.gameObject.name}{(id.HasValue ? $" ssmpId {id}" : "")} hp {hm.hp} at " +
+                              $"{Geometry.R(b.center.x)},{Geometry.R(b.center.y)} (x {Geometry.R(b.min.x)}..{Geometry.R(b.max.x)})");
+                }
+
+                ei++;
+            }
         }
 
         if (include.Contains("players")) {
@@ -425,7 +537,7 @@ internal sealed class SceneMapCommands {
         }
 
         var rows = grid.Rows();
-        var rle = req.Bool("rle") ?? false;
+        var rle = req.Bool("rle") ?? full;
         if (rle) rows = rows.Select(r => AsciiGrid.Rle(r)).ToList();
         var result = Common(hero);
         result["format"] = "grid";
@@ -442,6 +554,24 @@ internal sealed class SceneMapCommands {
         result["transitions"] = Transitions(null);
         result["rows"] = new JArray(rows);
         result["gridText"] = string.Join("\n", rows);
+        if (full) {
+            result["full"] = true;
+            result["scale"] = cell;
+            // Ruler: x labels above (aligned with the decoded columns), y labels in front of rows containing a
+            // multiple of 10.
+            result["gridText"] = grid.WithRuler(rows);
+            var heroB = hero.GetComponent<Collider2D>()?.bounds;
+            marks.Insert(0, $"hero H at {Geometry.R(hero.transform.position.x)},{Geometry.R(hero.transform.position.y)}" +
+                            (heroB.HasValue ? $" (feet y {Geometry.R(heroB.Value.min.y)})" : ""));
+            result["marks"] = marks;
+            if (req.Bool("standable") ?? true) {
+                var sw = width * cell;
+                var sh = height * cell;
+                var step = sw * sh / 0.25f > 250000 ? 1f : 0.5f;
+                result["standable"] = Standable(sw, sh, step);
+            }
+        }
+
         return result;
     }
 }

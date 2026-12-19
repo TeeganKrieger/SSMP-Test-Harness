@@ -27,7 +27,8 @@ internal sealed class GameCommands {
         d.RegisterSync("hero/position", "Get the hero position; with x,y set it. Args: x?, y?, snapCamera=true.",
             HeroPosition);
         d.RegisterSync("hero/set",
-            "Test setup. Args: health?, silk?, invincible?, infiniteAirJump?, refillHealth?, refillSilk?, x?, y?.",
+            "Test setup. Args: health?, silk?, invincible?, infiniteAirJump?, refillHealth?, refillSilk?, x?, y?, " +
+            "snapToFloor=false (feet onto the first floor at or below x,y+0.5; see scene/map full:true 'standable').",
             HeroSet);
         d.RegisterSync("hero/damage",
             "Damage the hero through HeroController.TakeDamage. Args: amount=1, hazard=ENEMY, side=other.",
@@ -103,7 +104,14 @@ internal sealed class GameCommands {
                 ["transport"] = _plugin.Link?.TransportName,
                 ["inputPatchError"] = InputInjector.PatchError,
                 ["injectedInputs"] = InputInjector.Describe(),
-                ["lastEventSeq"] = _plugin.Events.LastSeq
+                ["lastEventSeq"] = _plugin.Events.LastSeq,
+                ["god"] = GodMode.On,
+                ["eventsForwarded"] = _plugin.Link?.Limiter.Passed,
+                ["eventsSuppressed"] = _plugin.Link?.Limiter.SuppressedTotal,
+                ["eventsDropped"] = _plugin.Link?.DroppedEvents,
+                ["suppressingNow"] = _plugin.Link == null ? null
+                    : new JArray(_plugin.Link.Limiter.Active().OrderByDescending(x => x.suppressed).Take(3)
+                        .Select(x => $"{(x.sample.Length > 80 ? x.sample.Substring(0, 80) : x.sample)} ×{x.suppressed}"))
             },
             ["game"] = new JObject {
                 ["version"] = Application.version,
@@ -315,7 +323,19 @@ internal sealed class GameCommands {
         var x = req.Float("x");
         var y = req.Float("y");
         if (x.HasValue && y.HasValue) {
-            SetHeroPosition(hc, x.Value, y.Value, true);
+            var ty = y.Value;
+            if (req.Bool("snapToFloor") == true) {
+                // Put the feet on the first solid (or one-way) surface at or below (x, y+0.5): the hero transform is
+                // offset from the collider's bottom, so keep that offset.
+                var floor = SceneMapCommands.FloorBelow(x.Value, y.Value + 0.5f, 60f) ??
+                            throw new HarnessException("not_found", $"No floor below ({x.Value}, {y.Value}) within 60 units");
+                var col = hc.GetComponent<Collider2D>();
+                var feetOffset = col != null ? hc.transform.position.y - col.bounds.min.y : 1.3f;
+                ty = floor + feetOffset + 0.05f;
+                applied["floorY"] = Shared.Geometry.R(floor);
+            }
+
+            SetHeroPosition(hc, x.Value, ty, true);
             applied["position"] = Vec(hc.transform.position);
         }
 

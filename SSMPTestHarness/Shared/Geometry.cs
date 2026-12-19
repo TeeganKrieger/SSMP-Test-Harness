@@ -87,8 +87,45 @@ internal sealed class AsciiGrid {
     };
 
     private static int Priority(char c) => c switch {
-        '.' => 0, '#' => 1, '=' => 2, 'I' => 3, 'D' => 4, 'B' => 5, '^' => 6, 'E' => 7, 'P' => 8, 'H' => 9, _ => 1
+        '.' => 0, '#' => 1, '=' => 2, 'I' => 3, 'D' => 4, 'B' => 5, '^' => 6, 'E' => 7, 'P' => 8, 'H' => 9,
+        >= '0' and <= '9' => 4, // numbered gates (full maps)
+        >= 'a' and <= 'z' => 7, // lettered enemies (full maps)
+        _ => 1
     };
+
+    /// <summary>
+    /// Text with a coordinate ruler: a header line with x labels at every multiple of <paramref name="every"/>
+    /// world units, and a y label in front of each row that contains a multiple of it. <paramref name="rows"/> may
+    /// be run-length encoded (labels then refer to the decoded columns; the header is only exact for raw rows).
+    /// </summary>
+    public string WithRuler(IReadOnlyList<string> rows, float every = 10f) {
+        const int pad = 6;
+        var header = new char[Width];
+        for (var i = 0; i < Width; i++) header[i] = ' ';
+        var lastEnd = -1;
+        for (var c = 0; c < Width; c++) {
+            var x0 = Left + c * Cell;
+            var x1 = x0 + Cell;
+            var mark = Math.Ceiling(x0 / every) * every;
+            if (mark >= x1 || c <= lastEnd) continue;
+            var label = "|" + ((int) mark).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (c + label.Length > Width) break;
+            for (var i = 0; i < label.Length; i++) header[c + i] = label[i];
+            lastEnd = c + label.Length;
+        }
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append(new string(' ', pad)).Append(header).Append('\n');
+        for (var r = 0; r < rows.Count; r++) {
+            var y1 = Top - r * Cell;
+            var y0 = y1 - Cell;
+            var mark = Math.Floor(y1 / every) * every;
+            var label = mark > y0 ? ((int) mark).ToString(System.Globalization.CultureInfo.InvariantCulture) + " -" : "";
+            sb.Append(label.PadLeft(pad)).Append(rows[r]).Append('\n');
+        }
+
+        return sb.ToString();
+    }
 
     private readonly char[,] _cells;
     public int Width { get; }
