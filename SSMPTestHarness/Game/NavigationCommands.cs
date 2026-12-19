@@ -58,6 +58,11 @@ internal sealed class NavigationCommands {
     }
 
     public void Register(CommandDispatcher d) {
+        d.Register("hero/respawn-wait",
+            "Wait until the hero is alive again after a death: not dead, gameState PLAYING, no scene transition / " +
+            "hazard respawn, accepting input (or at the respawn bench). Set the call's timeoutMs (e.g. 60000). " +
+            "Returns waitedMs, wasDead, scene, position, health.",
+            RespawnWait);
         d.Register("hero/goto",
             "Walk the hero with injected input. Args: x (or dx relative to the hero), y?, tolerance=0.5, allowJump=true, " +
             "failIfNotReached=true, stuckAction=drop|none (drop: release input and let the hero fall/stand before " +
@@ -70,6 +75,42 @@ internal sealed class NavigationCommands {
     }
 
     private static Vector2 Pos(HeroController h) => h.transform.position;
+
+    /// <summary>hero/respawn-wait: after a death, wait until the hero is back: alive, PLAYING, not transitioning or
+    /// hazard-respawning, accepting input (or sitting at the respawn bench).</summary>
+    private static IEnumerator RespawnWait(CommandRequest req) {
+        var start = Time.realtimeSinceStartup;
+        var deadline = req.StartedRealtime + Mathf.Max(1f, req.TimeoutSeconds - 0.5f);
+        var wasDead = HeroController.UnsafeInstance is { } h0 && h0.cState.dead;
+        var sawDeath = wasDead;
+        while (!req.Cancelled) {
+            var gm = GameManager.UnsafeInstance;
+            var h = HeroController.UnsafeInstance;
+            if (h != null && h.cState.dead) sawDeath = true;
+            var alive = h != null && !h.cState.dead && !h.cState.transitioning && !h.cState.hazardRespawning &&
+                        gm != null && gm.GameState == GlobalEnums.GameState.PLAYING && !gm.IsInSceneTransition &&
+                        (h.acceptingInput || (PlayerData.instance?.atBench ?? false));
+            if (alive) {
+                req.Result = new JObject {
+                    ["alive"] = true, ["wasDead"] = wasDead, ["sawDeath"] = sawDeath,
+                    ["waitedMs"] = (int) ((Time.realtimeSinceStartup - start) * 1000),
+                    ["scene"] = SceneMapCommands.ActiveSceneName(),
+                    ["position"] = new JArray(Geometry.R(h!.transform.position.x), Geometry.R(h.transform.position.y)),
+                    ["health"] = PlayerData.instance?.health, ["atBench"] = PlayerData.instance?.atBench
+                };
+                yield break;
+            }
+
+            if (Time.realtimeSinceStartup > deadline) {
+                throw new HarnessException("timeout", "Hero not back after respawn wait", new JObject {
+                    ["dead"] = h != null && h.cState.dead, ["gameState"] = gm != null ? gm.GameState.ToString() : null,
+                    ["scene"] = SceneMapCommands.ActiveSceneName()
+                });
+            }
+
+            yield return null;
+        }
+    }
 
     private IEnumerator Goto(CommandRequest req) {
         if (InputInjector.PatchError != null) {
@@ -95,7 +136,7 @@ internal sealed class NavigationCommands {
         var outcome = new Outcome();
         yield return Walk(req, tx, ty, tolerance, allowJump, deadline, null, outcome);
         JObject? settled = null;
-        if (!outcome.Reached && (req.Str("stuckAction") ?? "drop") == "drop") {
+        if (!outcome.Reached && outcome.Reason != "hero died" && (req.Str("stuckAction") ?? "drop") == "drop") {
             settled = new JObject();
             yield return Settle(req, settled);
         }
@@ -116,7 +157,7 @@ internal sealed class NavigationCommands {
             ["scene"] = SceneMapCommands.ActiveSceneName()
         };
         if (!outcome.Reached && (req.Bool("failIfNotReached") ?? true)) {
-            throw new HarnessException(outcome.Reason.StartsWith("timeout") ? "timeout" : "stuck",
+            throw new HarnessException(outcome.Reason == "hero died" ? "hero_died" : outcome.Reason.StartsWith("timeout") ? "timeout" : "stuck",
                 $"hero/goto did not reach x={tx}: {outcome.Reason} (at {end.x:0.##},{end.y:0.##})", result);
         }
 
@@ -159,6 +200,11 @@ internal sealed class NavigationCommands {
                     yield break;
                 }
 
+                if (hero.cState.dead) {
+                    outcome.Reason = "hero died";
+                    yield break;
+                }
+
                 var now = Time.realtimeSinceStartup;
                 var pos = Pos(hero);
                 var dx = tx - pos.x;
@@ -194,10 +240,31 @@ internal sealed class NavigationCommands {
                         OnWall = !hero.cState.onGround && (hero.cState.wallSliding || hero.cState.wallClinging || hero.cState.touchingWall)
                     });
                     if (!climb.Active) {
-                        outcome.Climbs.Add(ClimbReport(climb));
+                        var report = ClimbReport(climb);
+                        outcome.Climbs.Add(report);
                         if (climb.State == ClimbPlanner.Phase.GaveUp) {
+                            InputInjector.Release("Left");
+                            InputInjector.Release("Right");
+                            InputInjector.Release("Jump");
+                            var terrain = WallSurroundings(hero, dir, climbWallX, climbWallTop);
+                            report["terrain"] = terrain;
+                            // Last resort with dash: run-up jump (+ double jump), dash toward the wall near the apex.
+                            if (PlayerData.instance is { hasDash: true } && (bool?) terrain["ceilingAboveTop"] != true &&
+                                now + 4f < deadline) {
+                                var dashResult = new JObject();
+                                report["dashAttempt"] = dashResult;
+                                var e = DashClimb(dir, climbWallX, climbWallTop, hasDoubleJump == true, dashResult);
+                                while (e.MoveNext()) yield return e.Current;
+                                if ((bool?) dashResult["cleared"] == true) {
+                                    report["result"] = "cleared";
+                                    report["strategy"] = "dash jump";
+                                    climb = null;
+                                    continue;
+                                }
+                            }
+
                             outcome.Reason = Hint(hero, dir, progress.IdleSeconds(now), startY, physics, outcome.WallJumps) +
-                                             "; climb: " + climb.GiveUpReason;
+                                             "; climb: " + climb.GiveUpReason + "; " + (string?) terrain["advice"];
                             yield break;
                         }
 
@@ -376,6 +443,157 @@ internal sealed class NavigationCommands {
         } catch (Exception) {
             return hero.RUN_SPEED;
         }
+    }
+
+    /// <summary>
+    /// Run-up jump with dash: back off 3 units, run at the wall, full jump, double jump on the way down (if
+    /// available), Dash toward the wall once the feet are above the wall top (or at the apex). Cleared when the
+    /// hero ends up on the far side at or above the top.
+    /// </summary>
+    private static IEnumerator DashClimb(int dir, float wallX, float top, bool doubleJump, JObject result) {
+        var log = new JArray();
+        result["log"] = log;
+        var start = Time.realtimeSinceStartup;
+        HeroController? H() => HeroController.UnsafeInstance;
+        (float front, float feet, float vy, bool ground) Obs() {
+            var h = H()!;
+            var b = h.GetComponent<Collider2D>()!.bounds;
+            var rb = h.GetComponent<Rigidbody2D>();
+            return (b.center.x + dir * b.extents.x, b.min.y, rb != null ? rb.linearVelocity.y : 0f, h.cState.onGround);
+        }
+
+        // Back off.
+        while (H() != null && Time.realtimeSinceStartup - start < 2.5f && Mathf.Abs(Obs().front - wallX) < 3f) {
+            InputInjector.Hold(dir > 0 ? "Left" : "Right", 0.1f);
+            yield return null;
+        }
+
+        InputInjector.Release("Left");
+        InputInjector.Release("Right");
+        while (H() != null && !Obs().ground && Time.realtimeSinceStartup - start < 3.5f) yield return null;
+        if (H() == null) yield break;
+        log.Add($"run-up from front x {Geometry.R(Obs().front)}");
+        // Run toward the wall; jump at 1.2 units from it.
+        var t0 = Time.realtimeSinceStartup;
+        while (H() != null && Time.realtimeSinceStartup - t0 < 2f && dir * (wallX - Obs().front) > 1.2f) {
+            InputInjector.Hold(dir > 0 ? "Right" : "Left", 0.1f);
+            yield return null;
+        }
+
+        InputInjector.Hold("Jump", 0.6f);
+        log.Add($"jump at front x {Geometry.R(Obs().front)}");
+        var jumped = Time.realtimeSinceStartup;
+        var dashed = false;
+        var doubled = !doubleJump;
+        var releasedForDouble = false;
+        while (H() != null && Time.realtimeSinceStartup - jumped < 2.5f) {
+            InputInjector.Hold(dir > 0 ? "Right" : "Left", 0.1f);
+            var o = Obs();
+            var age = Time.realtimeSinceStartup - jumped;
+            if (!doubled && age > 0.45f && o.vy < 2f) {
+                if (!releasedForDouble) {
+                    InputInjector.Release("Jump");
+                    releasedForDouble = true;
+                } else {
+                    InputInjector.Hold("Jump", 0.4f);
+                    doubled = true;
+                    log.Add($"double jump at feet {Geometry.R(o.feet)}");
+                }
+            } else if (!dashed && doubled && age > 0.3f && (o.feet > top + 0.1f || (o.vy < 0.5f && age > 0.6f))) {
+                InputInjector.Hold("Dash", 0.15f);
+                dashed = true;
+                log.Add($"dash at feet {Geometry.R(o.feet)} (top {Geometry.R(top)}), vy {Geometry.R(o.vy)}");
+            } else if (dashed && o.ground && age > 0.3f) {
+                break;
+            }
+
+            yield return null;
+        }
+
+        InputInjector.Release("Left");
+        InputInjector.Release("Right");
+        InputInjector.Release("Jump");
+        InputInjector.Release("Dash");
+        if (H() == null) yield break;
+        var end = Obs();
+        var cleared = dir * (end.front - wallX) > 0.3f && end.feet >= top - 0.4f;
+        log.Add($"ended at front x {Geometry.R(end.front)} feet {Geometry.R(end.feet)} ground {end.ground}");
+        result["cleared"] = cleared;
+    }
+
+    /// <summary>
+    /// Terrain around a wall the climb gave up on: a 12x10 grid (x wallX-3..wallX+3 step 0.5 toward the far side,
+    /// y feet-1..feet+9 step 1, '#' solid '=' one-way '.' free, 'H' hero, 'W' the wall-top cell), whether there is
+    /// a ceiling right above the wall top (no standing room: go around), and the lowest ceiling over the run-up.
+    /// </summary>
+    private static JObject WallSurroundings(HeroController hero, int dir, float wallX, float top) {
+        var col = hero.GetComponent<Collider2D>();
+        var feet = col != null ? col.bounds.min.y : hero.transform.position.y;
+        var filter = SceneMapCommands.SolidFilter();
+        var buf = new Collider2D[4];
+        char At(float x, float y) {
+            var n = Physics2D.OverlapBox(new Vector2(x, y), new Vector2(0.4f, 0.8f), 0f, filter, buf);
+            if (n == 0) return '.';
+            for (var i = 0; i < n; i++) {
+                if (!SceneMapCommands.IsOneWay(buf[i])) return '#';
+            }
+
+            return '=';
+        }
+
+        var x0 = Mathf.Floor(Mathf.Min(wallX - 3f, wallX + 3f) * 2f) / 2f;
+        var yTop = Mathf.Floor(feet) + 9f;
+        var rows = new JArray();
+        for (var r = 0; r < 10; r++) {
+            var y = yTop - r + 0.5f;
+            var sb = new System.Text.StringBuilder();
+            sb.Append(((int) (yTop - r)).ToString().PadLeft(4)).Append(' ');
+            for (var c = 0; c < 12; c++) {
+                var x = x0 + c * 0.5f + 0.25f;
+                var ch = At(x, y);
+                if (col != null && col.bounds.Contains(new Vector3(x, y, col.bounds.center.z))) ch = 'H';
+                else if (Mathf.Abs(x - (wallX + dir * 0.25f)) < 0.25f && y - 0.5f <= top && top < y + 0.5f) ch = 'W';
+                sb.Append(ch);
+            }
+
+            rows.Add(sb.ToString());
+        }
+
+        // Ceiling right above the wall top: standing room (2.5 units) over the first 1.5 units past the edge.
+        float? ceiling = null;
+        var hits = new RaycastHit2D[4];
+        for (var dx = 0.3f; dx <= 1.5f; dx += 0.4f) {
+            var n = Physics2D.Raycast(new Vector2(wallX + dir * dx, top + 0.1f), Vector2.up, filter, hits, 2.5f);
+            for (var i = 0; i < n; i++) {
+                if (SceneMapCommands.IsOneWay(hits[i].collider)) continue;
+                if (ceiling == null || hits[i].point.y < ceiling) ceiling = hits[i].point.y;
+            }
+        }
+
+        // Lowest ceiling over the run-up (between 3 units before the wall and the wall), above the feet.
+        float? runUpCeiling = null;
+        for (var dx = 0.25f; dx <= 3f; dx += 0.5f) {
+            var n = Physics2D.Raycast(new Vector2(wallX - dir * dx, feet + 0.2f), Vector2.up, filter, hits, 12f);
+            for (var i = 0; i < n; i++) {
+                if (SceneMapCommands.IsOneWay(hits[i].collider)) continue;
+                if (runUpCeiling == null || hits[i].point.y < runUpCeiling) runUpCeiling = hits[i].point.y;
+            }
+        }
+
+        var advice = ceiling.HasValue
+            ? $"ceiling right above the wall top (y {Geometry.R(ceiling.Value)}, top {Geometry.R(top)}): no standing room, drop down and go around (scene/map full:true; hero/set)"
+            : runUpCeiling.HasValue && runUpCeiling.Value < top + 2.6f
+                ? $"low ceiling over the run-up at y {Geometry.R(runUpCeiling.Value)} (wall top {Geometry.R(top)}): jumps hit it; approach from the other side or teleport (hero/set snapToFloor)"
+                : "wall top looks free: try the other approach side, a longer run-up, or hero/set {x, y, snapToFloor:true}";
+        return new JObject {
+            ["grid"] = rows,
+            ["gridNote"] = $"x {Geometry.R(x0)}..{Geometry.R(x0 + 6f)} step 0.5 (left to right), rows = y (top down); # solid, = one-way, H hero, W wall top",
+            ["wallX"] = Geometry.R(wallX), ["wallTop"] = Geometry.R(top), ["feet"] = Geometry.R(feet),
+            ["ceilingAboveTop"] = ceiling.HasValue, ["ceilingY"] = ceiling.HasValue ? Geometry.R(ceiling.Value) : null,
+            ["runUpCeilingY"] = runUpCeiling.HasValue ? Geometry.R(runUpCeiling.Value) : null,
+            ["hasDash"] = PlayerData.instance?.hasDash,
+            ["advice"] = advice
+        };
     }
 
     private static JObject ClimbReport(ClimbPlanner c) => new() {
