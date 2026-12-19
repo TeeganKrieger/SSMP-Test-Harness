@@ -18,6 +18,7 @@ public static class SelfTest {
         Grid();
         Goto();
         AssertionOps();
+        Climb();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
@@ -127,5 +128,88 @@ public static class SelfTest {
         var any = HarnessCli.Scenario.Assertions.Evaluate(subject, A("""{"any":[{"path":"st.acceptingInput","value":true},{"path":"st.atBench","value":true}]}"""));
         var all = HarnessCli.Scenario.Assertions.Evaluate(subject, A("""{"all":[{"path":"st.acceptingInput","value":true},{"path":"st.atBench","value":true}]}"""));
         Check(any.Pass && !all.Pass, $"any/all combinators: {any.Description}");
+    }
+
+    /// <summary>
+    /// Crude 2D hero (game numbers from session 3: JUMP_SPEED 18.6, JUMP_STEPS 8, g 60, 50 Hz) against a wall from
+    /// <paramref name="wallX"/> upward to <paramref name="h"/>: touching it in the air means clinging, and Jump on the
+    /// wall is a wall jump away from it (as in the game). Returns the planner after at most 12 s.
+    /// </summary>
+    private static ClimbPlanner SimulateClimb(float startX, float startY, bool startOnWall, float h, bool dj = true,
+        bool wj = true) {
+        const float dt = 0.02f, v = 18.6f, g = 60f, run = 9f, half = 0.3f, kick = 12f, wallX = 0f;
+        var jp = new JumpPhysics(v, 8, dt, g);
+        var planner = new ClimbPlanner(jp, run, 1, wallX, h, dj, wj, jp.DoubleJumpGain(5, 2));
+        float x = startX, y = startY, vx = 0, vy = 0, lockUntil = -1, holdUntil = -1;
+        bool onGround = startY <= 0 && !startOnWall, onWall = startOnWall, djUsed = false;
+        int jumpSteps = -1, djSteps = -1;
+        for (var t = 0f; t < 12f && planner.Active; t += dt) {
+            var act = planner.Step(new ClimbPlanner.Obs {
+                T = t, FrontX = x + half, FeetY = y, Vy = vy, OnGround = onGround, OnWall = onWall
+            });
+            if (act.Press) {
+                holdUntil = t + act.Hold;
+                if (onWall && wj) {
+                    vx = -kick; lockUntil = t + 0.12f; onWall = false; jumpSteps = 0; djUsed = false;
+                } else if (onGround) {
+                    jumpSteps = 0; onGround = false;
+                } else if (dj && !djUsed) {
+                    djUsed = true; djSteps = 0; jumpSteps = -1;
+                }
+            }
+
+            var held = t < holdUntil;
+            if (t >= lockUntil) vx = act.Move * run;
+            if (djSteps is >= 0 and < 5) {
+                vy = v * 1.1f; djSteps++;
+            } else if (jumpSteps >= 0 && held && jumpSteps <= 8) {
+                vy = v; jumpSteps++;
+            } else {
+                if (jumpSteps >= 0 && !held && vy > 0) vy *= 0.5f;
+                jumpSteps = -1; djSteps = -1;
+                vy -= g * dt;
+            }
+
+            if (onWall) {
+                vy = Math.Max(vy, -3f);
+                if (act.Move != 1 && t >= lockUntil) onWall = false; // let go of the wall
+            }
+
+            y += vy * dt;
+            x += vx * dt;
+            if (x + half > wallX && y < h && x < wallX + half) {
+                x = wallX - half;
+                if (!onGround) onWall = true;
+                vx = 0;
+            }
+
+            if (onWall && y >= h) onWall = false;
+            var groundY = x >= wallX ? h : 0f;
+            if (y <= groundY && vy <= 0) {
+                y = groundY; vy = 0; onGround = true; onWall = false; djUsed = false; jumpSteps = -1;
+            } else if (y > groundY) {
+                onGround = false;
+            }
+        }
+
+        return planner;
+    }
+
+    private static void Climb() {
+        var jp = new JumpPhysics(18.6f, 8, 0.02f, 60f);
+        Check(Math.Abs(jp.MaxHeight - 6.2f) < 0.1f && Math.Abs(jp.TimeToHeight(3f) - 3f / 18.6f) < 0.001f,
+            $"session-3 physics: max {jp.MaxHeight:0.00} (in-game report 6.2), t(3) {jp.TimeToHeight(3f):0.000}s, t(4.5) {jp.TimeToHeight(4.5f):0.000}s");
+        var a = SimulateClimb(-6f, 0f, false, 3f);
+        Check(a.State == ClimbPlanner.Phase.Done && a.Succeeded == "run-up jump", $"3-unit ledge from a run: {a.State} via {a.Succeeded} ({string.Join("; ", a.Log)})");
+        var b = SimulateClimb(-6f, 0f, false, 4.5f);
+        Check(b.State == ClimbPlanner.Phase.Done, $"4.5-unit ledge from a run: {b.State} via {b.Succeeded} ({string.Join("; ", b.Log)})");
+        var c = SimulateClimb(-0.3f, 0f, false, 4.5f);
+        Check(c.State == ClimbPlanner.Phase.Done && c.Attempts >= 1, $"standing against the wall (backs off first): {c.State} via {c.Succeeded}");
+        var d = SimulateClimb(-0.3f, 1.0f, true, 4.5f);
+        Check(d.State == ClimbPlanner.Phase.Done && d.WallJumps >= 1, $"clinging to the wall (cling case): {d.State} via {d.Succeeded}, wall jumps {d.WallJumps}");
+        var e = SimulateClimb(-0.3f, 1.0f, true, 4.5f, dj: false, wj: false);
+        Check(e.State == ClimbPlanner.Phase.Done, $"clinging, no wall jump/double jump (falls, runs up): {e.State} via {e.Succeeded} ({string.Join("; ", e.Log)})");
+        var f = SimulateClimb(-6f, 0f, false, 12f);
+        Check(f.State == ClimbPlanner.Phase.GaveUp && f.GiveUpReason!.Contains("reach"), $"12-unit wall: {f.GiveUpReason}");
     }
 }

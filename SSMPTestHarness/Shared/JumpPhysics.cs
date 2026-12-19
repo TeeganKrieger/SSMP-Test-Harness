@@ -37,6 +37,28 @@ internal readonly struct JumpPhysics {
     /// <summary>Apex height of a full jump above the take-off point (world units).</summary>
     public float MaxHeight => Valid ? JumpSpeed * RiseSeconds + JumpSpeed * JumpSpeed / (2f * Gravity) : float.NaN;
 
+    /// <summary>Seconds from take-off until the feet are <paramref name="h"/> above it, NaN if a full jump does not get
+    /// there.</summary>
+    public float TimeToHeight(float h) {
+        if (!Valid) return float.NaN;
+        if (h <= 0) return 0;
+        var h1 = JumpSpeed * RiseSeconds;
+        if (h <= h1) return h / JumpSpeed;
+        var h2 = h - h1;
+        var disc = JumpSpeed * JumpSpeed - 2f * Gravity * h2;
+        if (disc < 0) return float.NaN;
+        return RiseSeconds + (JumpSpeed - (float) Math.Sqrt(disc)) / Gravity;
+    }
+
+    /// <summary>Extra height of a double jump started at the apex (HeroController.DoubleJump: after
+    /// DOUBLE_JUMP_FALL_STEPS, velocity.y = JUMP_SPEED*1.1 for DOUBLE_JUMP_RISE_STEPS, then ballistic). Rough.</summary>
+    public float DoubleJumpGain(int riseSteps, int fallSteps) {
+        if (!Valid || riseSteps <= 0) return 0;
+        var v = JumpSpeed * 1.1f;
+        var fallT = fallSteps * FixedDt;
+        return v * riseSteps * FixedDt + v * v / (2f * Gravity) - Gravity * fallT * fallT / 2f;
+    }
+
     public override string ToString() =>
         Valid
             ? $"max jump ≈ {MaxHeight:0.0} units (JUMP_SPEED {JumpSpeed:0.##}, JUMP_STEPS {JumpSteps}, g {Gravity:0.##}, hold {HoldSeconds:0.00}s)"

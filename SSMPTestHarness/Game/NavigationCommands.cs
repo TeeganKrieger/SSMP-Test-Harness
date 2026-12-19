@@ -48,6 +48,7 @@ internal sealed class NavigationCommands {
         public string Reason = "";
         public int Jumps;
         public int WallJumps;
+        public readonly JArray Climbs = new();
     }
 
     private readonly HarnessPlugin _plugin;
@@ -58,12 +59,13 @@ internal sealed class NavigationCommands {
 
     public void Register(CommandDispatcher d) {
         d.Register("hero/goto",
-            "Walk the hero with injected input. Args: x (or dx relative to the hero), y?, tolerance=0.5, allowJump=true, failIfNotReached=true " +
-            "(timeoutMs is the call's). Or gate=NAME (e.g. right1): walk out through that transition and wait for " +
-            "the scene change. Greedy: full-height jumps (Jump held until the apex, computed from HeroController's " +
-            "JUMP_SPEED/JUMP_STEPS/gravity) at walls/gaps/when the target is above; wall jumps when on a wall and the " +
-            "way is up (needs the ability); reports stuck/timeout with the final position, the reason and the max " +
-            "jump height. No pathfinding, dashes or double jumps.",
+            "Walk the hero with injected input. Args: x (or dx relative to the hero), y?, tolerance=0.5, allowJump=true, " +
+            "failIfNotReached=true, stuckAction=drop|none (drop: release input and let the hero fall/stand before " +
+            "returning) (timeoutMs is the call's). Or gate=NAME (e.g. right1): walk out through that transition and " +
+            "wait for the scene change. Greedy: full-height jumps (Jump held to the computed apex); a jumpable wall/ledge " +
+            "ahead is climbed by the ClimbPlanner (run-up jump from the right distance, double jump near the apex, " +
+            "wall jump + double jump when clinging); result 'climbs' says which strategy cleared it. Reports " +
+            "stuck/timeout with the final position, the reason and the max jump height. No pathfinding or dashes.",
             Goto);
     }
 
@@ -92,6 +94,11 @@ internal sealed class NavigationCommands {
         var start = Pos(hero);
         var outcome = new Outcome();
         yield return Walk(req, tx, ty, tolerance, allowJump, deadline, null, outcome);
+        JObject? settled = null;
+        if (!outcome.Reached && (req.Str("stuckAction") ?? "drop") == "drop") {
+            settled = new JObject();
+            yield return Settle(req, settled);
+        }
 
         var end = Pos(SceneMapCommands.RequireHero());
         var result = new JObject {
@@ -103,6 +110,8 @@ internal sealed class NavigationCommands {
             ["distanceX"] = Geometry.R(Mathf.Abs(tx - end.x)),
             ["jumps"] = outcome.Jumps,
             ["wallJumps"] = outcome.WallJumps,
+            ["climbs"] = outcome.Climbs,
+            ["settled"] = settled,
             ["physics"] = PhysicsInfo(SceneMapCommands.RequireHero()),
             ["scene"] = SceneMapCommands.ActiveSceneName()
         };
@@ -127,7 +136,10 @@ internal sealed class NavigationCommands {
         // No new jump while the previous one is still held (a held button gives no new press edge).
         progress.JumpCooldown = hold + 0.1f;
         var jumpHeldUntil = 0f;
-        var (hasWallJump, _) = Abilities();
+        var (hasWallJump, hasDoubleJump) = Abilities();
+        ClimbPlanner? climb = null;
+        float climbWallX = 0f, climbWallTop = 0f;
+        var pendingPress = 0f; // a Jump press waiting one frame after the release (new press edge)
         try {
             while (true) {
                 if (req.Cancelled) {
@@ -153,8 +165,70 @@ internal sealed class NavigationCommands {
                 var dist = Mathf.Abs(dx);
                 var dir = dx > 0 ? 1 : -1;
                 if (now > deadline) {
+                    if (climb != null) outcome.Climbs.Add(ClimbReport(climb));
                     outcome.Reason = "timeout; " + Hint(hero, dir, progress.IdleSeconds(now), startY, physics, outcome.WallJumps);
                     yield break;
+                }
+
+                // Ledge/wall ahead that a jump can clear: the climb planner drives (see ClimbPlanner).
+                if (climb == null && allowJump && dist > 1f && hero.GetComponent<Collider2D>() is { } hcol &&
+                    ProbeWall(hero, dir, 3f) is { } wall && Mathf.Abs(wall.x - tx) > 0.3f && dir * (tx - wall.x) > 0) {
+                    var heroPhysics = physics;
+                    var dj = hasDoubleJump == true;
+                    var gain = dj ? heroPhysics.DoubleJumpGain(hero.DOUBLE_JUMP_RISE_STEPS, hero.DOUBLE_JUMP_FALL_STEPS) : 0f;
+                    var top = hcol.bounds.min.y + wall.height;
+                    if (wall.height <= heroPhysics.MaxHeight + gain && heroPhysics.Valid &&
+                        (Mathf.Abs(climbWallX - wall.x) > 0.5f || Mathf.Abs(climbWallTop - top) > 0.5f || outcome.Climbs.Count == 0)) {
+                        climb = new ClimbPlanner(heroPhysics, SafeRunSpeed(hero), dir, wall.x, top, dj, hasWallJump != false, gain);
+                        climbWallX = wall.x;
+                        climbWallTop = top;
+                    }
+                }
+
+                if (climb != null) {
+                    var b = hero.GetComponent<Collider2D>()!.bounds;
+                    var rb = hero.GetComponent<Rigidbody2D>();
+                    var act = climb.Step(new ClimbPlanner.Obs {
+                        T = now, FrontX = b.center.x + dir * b.extents.x, FeetY = b.min.y,
+                        Vy = rb != null ? rb.linearVelocity.y : 0f, OnGround = hero.cState.onGround,
+                        OnWall = !hero.cState.onGround && (hero.cState.wallSliding || hero.cState.wallClinging || hero.cState.touchingWall)
+                    });
+                    if (!climb.Active) {
+                        outcome.Climbs.Add(ClimbReport(climb));
+                        if (climb.State == ClimbPlanner.Phase.GaveUp) {
+                            outcome.Reason = Hint(hero, dir, progress.IdleSeconds(now), startY, physics, outcome.WallJumps) +
+                                             "; climb: " + climb.GiveUpReason;
+                            yield break;
+                        }
+
+                        climb = null; // cleared: back to walking
+                    } else {
+                        if (act.Move >= 0) InputInjector.Release("Left");
+                        if (act.Move <= 0) InputInjector.Release("Right");
+                        if (act.Move != 0) InputInjector.Hold(act.Move > 0 ? "Right" : "Left", 0.2f);
+                        if (pendingPress > 0) {
+                            InputInjector.Hold("Jump", pendingPress);
+                            jumpHeldUntil = now + pendingPress;
+                            pendingPress = 0;
+                        }
+
+                        if (act.Press) {
+                            InputInjector.Release("Jump");
+                            pendingPress = Mathf.Max(0.1f, act.Hold);
+                        }
+
+                        outcome.WallJumps = Math.Max(outcome.WallJumps, climb.WallJumps);
+                        // Progress bookkeeping continues (distance), but the planner decides when to give up.
+                        progress.Update(now, dist, hero.cState.onGround, false);
+                        yield return null;
+                        continue;
+                    }
+                }
+
+                if (pendingPress > 0) {
+                    InputInjector.Hold("Jump", pendingPress);
+                    jumpHeldUntil = now + pendingPress;
+                    pendingPress = 0;
                 }
 
                 if (dist <= tolerance) {
@@ -263,6 +337,83 @@ internal sealed class NavigationCommands {
         return null;
     }
 
+    /// <summary>
+    /// stuckAction "drop" (default): after a failed walk, leave the hero in a clean state for the next command: all
+    /// injected input released, wait until it stands on the ground; if it still hangs on a wall, push away from the
+    /// wall briefly to let go, and wait again. Bounded by the call's timeout (max ~3 s).
+    /// </summary>
+    private static IEnumerator Settle(CommandRequest req, JObject report) {
+        InputInjector.Release("Right");
+        InputInjector.Release("Left");
+        InputInjector.Release("Jump");
+        var start = Time.realtimeSinceStartup;
+        var end = Mathf.Min(start + 3f, req.StartedRealtime + req.TimeoutSeconds - 0.3f);
+        var pushed = false;
+        while (Time.realtimeSinceStartup < end && !req.Cancelled) {
+            var h = HeroController.UnsafeInstance;
+            if (h == null) break;
+            if (h.cState.onGround) break;
+            var onWall = h.cState.wallSliding || h.cState.wallClinging || h.cState.touchingWall;
+            if (onWall && !pushed && Time.realtimeSinceStartup - start > 0.6f) {
+                // Push away from the wall (wall on the right when touchingWallR).
+                InputInjector.Hold(h.touchingWallR ? "Left" : "Right", 0.15f);
+                pushed = true;
+            }
+
+            yield return null;
+        }
+
+        var hero = HeroController.UnsafeInstance;
+        report["onGround"] = hero != null && hero.cState.onGround;
+        report["onWall"] = hero != null && (hero.cState.wallSliding || hero.cState.wallClinging || hero.cState.touchingWall);
+        report["pushedOffWall"] = pushed;
+        report["waitedMs"] = (int) ((Time.realtimeSinceStartup - start) * 1000);
+    }
+
+    private static float SafeRunSpeed(HeroController hero) {
+        try {
+            return hero.GetRunSpeed();
+        } catch (Exception) {
+            return hero.RUN_SPEED;
+        }
+    }
+
+    private static JObject ClimbReport(ClimbPlanner c) => new() {
+        ["result"] = c.State == ClimbPlanner.Phase.Done ? "cleared" : "gave up",
+        ["strategy"] = c.Succeeded, ["attempts"] = c.Attempts, ["wallJumps"] = c.WallJumps,
+        ["reason"] = c.GiveUpReason, ["reach"] = Geometry.R(c.Reach), ["log"] = new JArray(c.Log)
+    };
+
+    /// <summary>Solid wall ahead within <paramref name="reach"/> units of the body: its face x and its height above
+    /// the feet (first 0.25-unit probe level that passes over it; up to 14 units, else null height → not returned).</summary>
+    internal static (float x, float height)? ProbeWall(HeroController hero, int dir, float reach) {
+        var col = hero.GetComponent<Collider2D>();
+        if (col == null) return null;
+        var b = col.bounds;
+        var filter = SceneMapCommands.SolidFilter();
+        var hits = new RaycastHit2D[4];
+        var feet = b.min.y;
+        var n = Physics2D.Raycast(new Vector2(b.center.x, feet + 0.4f), new Vector2(dir, 0), filter, hits, b.extents.x + reach);
+        RaycastHit2D? wall = null;
+        for (var i = 0; i < n; i++) {
+            if (!SceneMapCommands.IsOneWay(hits[i].collider) && Mathf.Abs(hits[i].normal.x) > 0.7f) {
+                wall = hits[i];
+                break;
+            }
+        }
+
+        if (wall == null) return null;
+        var wx = wall.Value.point.x;
+        for (var h = 0.65f; h <= 14f; h += 0.25f) {
+            if (FirstSolid(Physics2D.Raycast(new Vector2(b.center.x, feet + h), new Vector2(dir, 0), filter, hits,
+                    Mathf.Abs(wx - b.center.x) + 0.3f), hits) == null) {
+                return (wx, h);
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>A solid (not one-way) wall within <paramref name="reach"/> units ahead of the body, near the feet.</summary>
     private static bool WallAhead(HeroController hero, int dir, float reach = 0.6f) {
         var col = hero.GetComponent<Collider2D>();
@@ -357,6 +508,12 @@ internal sealed class NavigationCommands {
             yield return null;
         }
 
+        JObject? settled = null;
+        if (SceneMapCommands.ActiveSceneName() == startScene && !Leaving() && (req.Str("stuckAction") ?? "drop") == "drop") {
+            settled = new JObject();
+            yield return Settle(req, settled);
+        }
+
         var scene = SceneMapCommands.ActiveSceneName();
         var hero2 = HeroController.UnsafeInstance;
         var result = new JObject {
@@ -369,6 +526,8 @@ internal sealed class NavigationCommands {
             ["expectedGate"] = gate.entryPoint,
             ["walk"] = outcome.Reason,
             ["jumps"] = outcome.Jumps,
+            ["climbs"] = outcome.Climbs,
+            ["settled"] = settled,
             ["final"] = hero2 != null ? new JArray(Geometry.R(hero2.transform.position.x), Geometry.R(hero2.transform.position.y)) : null
         };
         if (scene == startScene) {
