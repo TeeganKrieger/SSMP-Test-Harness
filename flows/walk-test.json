@@ -1,0 +1,27 @@
+// Reusable flow: walk right, then left, asserting the hero's x position changes each way (input injection works,
+// the hero is controllable). Needs room to walk in both directions.
+//   harness flow walk-test [--instance NAME] [--var walkMs=1500]
+{
+  "name": "walk-test",
+  "description": "Hold right then left for {walkMs} ms each; assert the hero's x moved right then left.",
+  "params": { "on": "game", "walkMs": "${walkMs}" },
+  "vars": { "walkMs": 1500 },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero controllable",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.hero.acceptingInput", "value": true },
+        { "path": "result.hero.onGround", "value": true }
+      ], "timeoutMs": 20000, "saveAs": "${param._}start" },
+    { "do": "call", "on": "${param.on}", "command": "input", "name": "${param.on}: hold right",
+      "args": { "timeline": [ { "action": "right", "pressMs": "${param.walkMs}" } ], "wait": true }, "timeoutMs": 30000 },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}mid", "name": "${param.on}: position after right" },
+    { "do": "assert", "name": "${param.on}: moved right",
+      "that": [ { "path": "${param._}mid.result.hero.position.x", "op": "gt", "valuePath": "${param._}start.result.hero.position.x" } ] },
+    { "do": "call", "on": "${param.on}", "command": "input", "name": "${param.on}: hold left",
+      "args": { "timeline": [ { "action": "left", "pressMs": "${param.walkMs}" } ], "wait": true }, "timeoutMs": 30000 },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}end", "name": "${param.on}: position after left" },
+    { "do": "assert", "name": "${param.on}: moved left",
+      "that": [ { "path": "${param._}end.result.hero.position.x", "op": "lt", "valuePath": "${param._}mid.result.hero.position.x" } ] }
+  ]
+}

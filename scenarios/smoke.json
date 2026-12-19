@@ -21,12 +21,7 @@
     { "do": "waitEvent", "on": "game", "name": "marker arrives through the log listener and event push",
       "where": [ { "path": "message", "op": "contains", "value": "[MARK] smoke-${run.id}" } ], "timeoutMs": 10000 },
 
-    { "id": "before", "do": "call", "on": "game", "command": "status", "saveAs": "before" },
-    { "do": "call", "on": "game", "command": "input", "name": "hold right for 600 ms",
-      "args": { "timeline": [ { "action": "right", "atMs": 0, "pressMs": 600 } ] }, "timeoutMs": 10000 },
-    { "do": "call", "on": "game", "command": "status", "saveAs": "afterMove" },
-    { "do": "assert", "name": "hero moved right",
-      "that": [ { "left": "${afterMove.result.hero.position.x}", "op": "gt", "right": "${before.result.hero.position.x}" } ] },
+    { "include": "flow:walk-test", "with": { "on": "game", "walkMs": 600 } },
     { "do": "call", "on": "game", "command": "input", "name": "jump",
       "args": { "timeline": [ { "action": "jump", "pressMs": 250 } ], "wait": false } },
     { "do": "waitFor", "on": "game", "command": "status", "name": "hero leaves the ground",
@@ -35,7 +30,8 @@
     { "do": "call", "on": "game", "command": "entities", "saveAs": "entities",
       "expect": [ { "path": "result.count", "op": "gte", "value": 0 } ] },
     { "do": "call", "on": "game", "command": "time", "expect": [ { "path": "result.debugTimeScale", "op": "exists" } ] },
-    { "do": "screenshot", "on": "game", "label": "smoke", "args": { "format": "jpg", "maxWidth": 960 } }
+    // One explicit screenshot to exercise the command (failures also capture screenshots automatically).
+    { "do": "screenshot", "on": "game", "label": "smoke" }
   ],
   "teardown": [
     { "do": "call", "on": "game", "command": "input/clear", "allowError": true }

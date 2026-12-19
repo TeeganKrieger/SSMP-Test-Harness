@@ -57,6 +57,7 @@ test.
 | --- | --- |
 | `SSMPTestHarness/` | BepInEx 5 plugin (netstandard2.1). Soft dependency on SSMP (reflection only). |
 | `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
+| `flows/` | Reusable, state-verified flows (`harness flow NAME`): to-main-menu, open-multiplayer, host, join, walk-test, reset, quit. Shipped next to the binary. |
 | `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
 | `docs/nginx-ssmp-harness.conf` | Example nginx site (exposes only `/agent/`). |
 | `docs/ssmp-harness.service` | Example systemd user unit for the daemon. |
@@ -148,11 +149,23 @@ Start-Process ".\Hollow Knight Silksong.exe" -ArgumentList "--harness-instance=p
 
 ## Using the CLI (for agents)
 
+> **Agents: prefer flows + `harness status` over screenshots.** Screenshots cost many tokens and need
+> interpretation; every flow verifies its outcome through game/SSMP state and `[SSMP-TEST]` events and fails with
+> the assertion that did not hold. When a scenario/flow step fails, a small screenshot of the involved instances
+> is saved next to the report (path in the report and one stdout line) for humans; you rarely need to open it.
+
 ```sh
+harness status                                      # one cheap line per instance (state, scene, hero, SSMP, saves)
+harness flow host --instance pc-a --var slot=1      # main menu -> multiplayer menu -> host on slot 1 -> in game
+harness flow join --instance pc-a-2 --var slot=2    # main menu -> multiplayer menu -> join 127.0.0.1 -> in game
+harness flow to-main-menu --instance pc-a           # leave everything, back to the main menu
+harness flows                                       # list flows and their vars
 harness instances                                   # connected game instances (needs a running daemon)
 harness call pc-a status                            # one command, JSON response, exit 0 if ok
 harness call pc-a scene/load '{"scene":"<scene>","gate":"left1"}' --timeout 60000
-harness call pc-a screenshot '{"format":"png"}' --out shot.png
+harness call pc-a ui/list                           # clickable UI elements by text
+harness call pc-a ui/click '{"text":"YES","exact":true}'
+harness call pc-a screenshot --out shot.jpg          # last resort (640 px wide, jpg q60 by default)
 harness call pc-a-2 ssmp/command '{"text":"/tp Host"}'
 harness events --source pc-a --kind ssmp-test --follow
 harness ssmp-server start --port 26960              # optional standalone server
@@ -161,10 +174,35 @@ harness run scenarios/teleport.json --instance host=pc-a --instance client=pc-a-
 harness validate scenarios/*.json
 ```
 
-`harness run` prints one line per step and a summary, writes a JSON report (`--report FILE`, default
+`harness status [instance]` prints e.g.
+`pc-a: PLAYING | Bone_01 | hero (31.2,8.4) hp 5/5 | ssmp connected as Host (1 others) hosting sceneHost | saves=multiplayer`.
+
+`harness run` prints one line per non-skipped step (skipped ones with `--verbose`) and a summary, writes a JSON report (`--report FILE`, default
 `reports/<scenario>-<utc timestamp>.json`) and exits with **0** (all passed), **1** (a scenario failed) or
 **2** (usage error, invalid scenario, daemon unreachable). Environment: `HARNESS_DAEMON` (default
 `http://127.0.0.1:27960`), `HARNESS_LISTEN`, `HARNESS_TOKEN`, `SSMP_SERVER_PATH`.
+
+### Flows
+
+`flows/*.json` are reusable step lists (same schema as scenarios) for the sequences agents need all the time. Run one
+with `harness flow <name> [--instance NAME] [--var k=v]...` (instance defaults to the only connected one): it runs
+like a one-step scenario, writes a report (`reports/flow-<name>-<ts>.json`) and prints a single line
+(`PASSED flow host on pc-a (21.4s)  report: ...`, failures add the failing step and assertion); exit codes as for
+`run`. Every flow checks its result through `status`, `ssmp/status` and events, with timeouts; none uses screenshots.
+
+| Flow | Vars (defaults) | Does / verifies |
+| --- | --- | --- |
+| `to-main-menu` | | From anywhere: release inputs; in game `menu/main` (save); `ssmp/disconnect stopServer=true`; close SSMP's multiplayer menu. Waits for `MAIN_MENU`, not connected, not hosting, menu closed, and `ssmp.saveFolder != "multiplayer"` (with SSMP's `SeparateMultiplayerSaves` the default folder is active again; SSMP also logs `save_location_changed active=default`). |
+| `open-multiplayer` | `importAnswer=skip` (`yes`\|`no`\|`skip`) | At the main menu, `ssmp/open-menu` (SSMP's own "Start Multiplayer" handler, no menu navigation). Waits for `multiplayerMenuOpen` and, with separate saves, `saveFolder == "multiplayer"`. If SSMP shows its one-time "copy your saves" dialog (`save_import_prompt` event) it is answered via `ui/click` YES/NO, or left open (`skip`). |
+| `host` | `slot=1`, `username=Host`, `port=26960`, `fullSync` (unchanged), `importAnswer` | `to-main-menu` → `open-multiplayer` → `ssmp/host path=ui` (SSMP's Host-button handler; save folder gating; SSMP's slot selection, slot picked) → waits for `PLAYING` in a gameplay scene, hero present, connected and hosting, menu gone. With separate multiplayer saves the slot must hold a save in the *multiplayer* folder (`importAnswer=yes` on first use, or `/mpsaves import`); otherwise the step fails with `slot_unusable` and backs out of the slot screen. |
+| `join` | `address=127.0.0.1`, `port=26960`, `username=Client`, `slot=2`, `importAnswer` | Same with `ssmp/connect path=ui`; without full sync SSMP then shows its slot selection and `slot` is picked. |
+| `walk-test` | `walkMs=1500` | Holds right, then left; asserts the hero's x increased, then decreased. Needs room both ways. |
+| `reset` | | `input/clear`, time scale 1, `/difficulty reset` (sent while still connected, so the server gets it), then `to-main-menu`. |
+| `quit` | | `game/quit`, then waits until the instance's harness session is gone (the plugin says goodbye). |
+
+Use flows from scenarios with `{"include": "flow:host", "with": {"on": "host", "slot": "${hostSlot}"}}` (see
+*Scenario format*); `scenarios/common/bringup.json` is built that way. Flows look for `HARNESS_FLOWS`, then
+`./flows`, then `flows/` next to the binary.
 
 ### Local API (`/api`, loopback only)
 
@@ -198,16 +236,21 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `entities/damage` | target: `instanceId \| ssmpId \| path \| name`; `amount=1`, `attackType=Nail`, `method=hit\|takeDamage\|extra`, `direction=0`, `fromHero=true`, `ignoreInvulnerable=false` | `hit` = `HealthManager.Hit(HitInstance)` with the local hero as source (SSMP treats that as a local hit it synchronises). Returns `hpBefore`, `hpAfter`, `isDead`. |
 | `save/load` | `slot` (1-4), `via=ui\|gm`, `wait=true`, `skipIfInGame=false` | From the main menu: `UIManager.UIContinueGame(slot)` (or `GameManager.LoadGameFromUI(slot)`), waits for gameplay. |
 | `menu/main` | `save=true`, `wait=true` | `GameManager.ReturnToMainMenu`. |
+| `game/quit` | | Acknowledges, then (once the result is delivered, max ~3 s) sends `goodbye` and calls `Application.Quit()`. |
+| `ui/list` | `all=false`, `filter?` | Visible, interactable UI elements that have text: Unity `Selectable`s (Buttons, the game's MenuButtons, Toggles, ...) and anything with an `EventTrigger` reacting to click/submit (SSMP's own buttons and its "Start Multiplayer" entry). Each: `index`, `text` (all texts below it, `" \| "`-joined), `kind`, `path`, `screen` (pixel centre). `all=true` includes hidden/disabled ones (`visible:false`/`interactable:false`). |
+| `ui/click` | `text`, `exact=false`, `index?` | Case-insensitive substring match (a single whole-text match wins), or `exact`. Sends pointer enter/down/up/click/exit through `ExecuteEvents` (SSMP's `ButtonComponent` fires on pointer-up while hovered; Unity Buttons on click); falls back to `Button.onClick` / submit. `not_found` and `ambiguous` errors list the candidates in `error.details.candidates`. |
 | `time` | `scale?` (0.05–10) | Gets/sets `TimeManager.DebugTimeScale`. Speeds up waits; may affect SSMP timing, use with care. |
 | `events` | `since=0`, `limit=500`, `kind?`, `contains?` | The plugin's local ring buffer (everything, regardless of push policy). |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
-| `screenshot` | `format=jpg\|png`, `quality=75`, `maxWidth=1280` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
-| `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`. |
+| `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
+| `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`, `multiplayerMenuOpen`, `saveFolder` (`multiplayer`/`default`, SSMP's separate save folder), `saveDir`, `separateSaves`, `importPrompted`. |
 | `ssmp/players` | | Remote players: `id`, `username`, `isInLocalScene`, `team`, `skinId`, `crest`, `position` (when in the local scene). |
 | `ssmp/command` | `text` | Submits a chat line exactly like SSMP's chat box (client commands such as `/difficulty` and `/enemyhp` run locally, everything else goes to the server, where server commands such as `/tp` and `/set` run). |
-| `ssmp/connect` | `address`, `port=26960`, `username`, `transport=Udp`, `slot?`, `wait=true`, `skipIfConnected=true` | Raises SSMP's "connect" UI event. If SSMP then asks for a save (no full sync), loads `slot`. |
-| `ssmp/host` | `port=26960`, `username`, `slot?`, `fullSync?`, `transport=Udp`, `wait=true`, `skipIfConnected=true` | At the main menu: loads `slot`, then starts SSMP's server and connects to it (SSMP's own host flow). In-game: just hosts. |
-| `ssmp/disconnect` | | |
+| `ssmp/open-menu` | `wait=true` | Main menu only: opens SSMP's multiplayer menu with the same handler as its "Start Multiplayer" button (switches to the multiplayer save folder, may show the import dialog). |
+| `ssmp/close-menu` | | Leaves the multiplayer menu like pressing Pause in it (back to the main menu and the default save folder). |
+| `ssmp/connect` | `address`, `port=26960`, `username`, `transport=Udp`, `path=ui\|direct`, `slot?`, `wait=true`, `skipIfConnected=true` | `path=ui` (default): SSMP's Connect-button handler (`UiManager.OnConnectRequested`: save folder gating, refused outside the main menu while separate saves are on). `direct`: raises the connect event without the gating (old behaviour). If SSMP then shows its slot selection (no full sync), picks `slot`. |
+| `ssmp/host` | `port=26960`, `username`, `slot`, `fullSync?`, `transport=Udp`, `path=ui\|direct`, `wait=true`, `skipIfConnected=true` | `path=ui` (default, main menu only): SSMP's Host-button handler (`UiManager.OnStartHostRequested`: save folder gating, SSMP's slot selection, then server start + connect), the harness picks `slot` once the slot screen shows; SSMP itself hides its menu. Best after `ssmp/open-menu` (the `host` flow does both). `direct`: loads `slot` via `UIContinueGame` at the main menu and raises the host/connect events directly (old behaviour, also works in-game, bypasses SSMP's menu and save-folder handling, so its menu may stay drawn). |
+| `ssmp/disconnect` | `stopServer=true` | Mirrors SSMP's own return-to-menu path: raises `RequestClientDisconnectEvent` and, with `stopServer`, `RequestServerStopHostEvent` (stops the in-game server, as leaving via the pause menu does). `stopServer=false` only disconnects the client and leaves a hosted server running. Returns `wasConnected`, `wasHosting`. |
 
 SSMP commands fail with `ssmp_not_present` if SSMP is not installed, `ssmp_not_initialized` before SSMP's first
 main menu, and `ssmp_api_changed` if an SSMP internal the bridge relies on has moved.
@@ -223,7 +266,7 @@ them with a global `seq` and `source` (instance name, `ssmp-server`, or `harness
 | `ssmp-test-invalid` | Marker present but JSON unparsable | `message`, `parseError` |
 | `log` | Other log lines | `message`, `level`, `logSource`, `harness` (true for the plugin's own lines) |
 | `state` | Plugin state detection (every 0.25 s) or the SSMPServer wrapper | `name` = `game.state`, `scene.changed`, `hero.died`, `ssmp.connected`, `ssmp.disconnected`, `ssmp.sceneHost`, `harness.connected`, `ssmp-server.started`, `ssmp-server.exited`; `data` |
-| `harness` | Daemon | `instance.connected`, `instance.disconnected` |
+| `harness` | Daemon | `instance.connected` (`replacedProcesses` when it replaced stale sessions), `instance.disconnected` (`reason`, e.g. `goodbye (quit)`) |
 | `input`, `echo` | SSMPServer wrapper | console input sent / keystroke echo |
 
 Events also carry `sourceSeq` and `sourceTime` (the plugin's own numbering and clock) and `receivedAt`.
@@ -256,7 +299,8 @@ JSON with `//` comments and trailing commas allowed.
 ### Steps
 
 Common fields: `do` (type), `id` (referenceable by `since`), `name` (label), `if` (run only if truthy),
-`skip` (skip if truthy), `continueOnFailure`, `saveAs` (store the step's result in the context),
+`skip` (skip if truthy), `continueOnFailure`, `optional` (a failed check is reported as skipped and its `saveAs`
+cleared, e.g. "wait 3 s for a dialog that may not appear"), `saveAs` (store the step's result in the context),
 `timeoutMs`. A step entry `{"include": "common/bringup.json"}` is replaced by the steps of that file (array, or
 object with `steps`), resolved relative to the including file.
 
@@ -277,6 +321,22 @@ object with `steps`), resolved relative to the including file.
 assertions. `since` picks where the event search starts: `prev` (default: start of the previous step, so an event
 caused by the preceding `call` is found even if it arrived before the wait began), `start` (scenario start), `now`,
 or the `id` of an earlier step.
+
+`if`/`skip` take a value (interpolated, then truthy), an assertion object evaluated against the context
+(`{"path": "st.result.game.gameState", "op": "ne", "value": "MAIN_MENU"}`), an array of assertions (all must
+hold), or `{"all": [...]}` / `{"any": [...]}` of those.
+
+Includes: `{"include": "common/bringup.json"}` (path relative to the including file) or `{"include": "flow:NAME"}`
+(the flows directory). An included object may declare `params` (load-time parameters, written `${param.NAME}`,
+set by the include's `"with": {...}`; defaults usually point at runtime vars, e.g. `"slot": "${slot}"`) and
+`vars` (runtime var defaults, merged into the scenario unless it sets them). `${param._}` is a unique prefix per
+include for ids and `saveAs` names. `if`, `skip` and `continueOnFailure` on the include entry apply to every
+included step (combined with the step's own). `harness validate FILE --expand` shows the result.
+
+Scenario option `screenshotOnFailure` (default `true`; `--no-screenshots` on the command line): when a setup or
+main step fails, each instance the step targeted (or all roles) is captured (640 px, jpg) into `screenshots/` next
+to the report; paths go into the step's `screenshots` field and one stdout line. `waitInstances` accepts
+`"absent": true` to wait until instances are gone.
 
 ### Assertions
 
@@ -320,9 +380,10 @@ event received from all sources during the run.
 | `enemy-health-scaling.json` | Two players in a scene → host logs `health_scaled` (players 2, factor 1.5 for normal enemies); `/enemyhp` → `health_scale_state` on both; synced HP equal on both instances; client leaves → scaled back to factor 1 | Needs synced enemies in the scene (`testScene`/`testGate`). |
 | `entity-sync.json` | Host damages a synced enemy → client shows the same HP; killing it removes/deactivates it on the client | Needs synced enemies; `enemyName` to pick one. |
 
-All SSMP scenarios include `common/bringup.json` (host loads `hostSlot` and hosts SSMP in-game with full sync;
-client connects to `connectAddress`; or `--var standalone=true --var connectAddress=<linux box>` to use the
-standalone SSMPServer) and the entity scenarios include `common/same-scene.json`. Default usernames are `Host` and
+All SSMP scenarios include `common/bringup.json`, which uses the `host` and `join` flows (host hosts SSMP in-game
+with full sync on `hostSlot` through SSMP's multiplayer menu; client joins `connectAddress` with `clientSlot`;
+instances already in such a session are left alone; `importAnswer` answers SSMP's one-time save import prompt; or
+`--var standalone=true --var connectAddress=<linux box>` to have both join the standalone SSMPServer) and the entity scenarios include `common/same-scene.json`. Default usernames are `Host` and
 `Client`; the host is authorized on its own in-game server, so admin commands (`/set`) are issued from the host.
 With a standalone server the bring-up authorizes the host from the server console. Difficulty is client-owned:
 `/difficulty ...` is run on the instance whose profile is under test.
@@ -337,8 +398,16 @@ All requests carry `X-Harness-Token`.
 | `GET /agent/poll?session=S&wait=25` | | `{commands:[{id, command, args, timeoutMs}]}` (empty after `wait` s) |
 | `POST /agent/result?session=S` | `{results:[{id, ok, result \| error, durationMs}]}` | `{ok:true}` |
 | `POST /agent/events?session=S` | `{events:[...], upToSeq}` | `{lastEventSeq}` |
+| `POST /agent/goodbye?session=S` | `{processId, reason}` | `{ok, known}`; the session is dropped at once (sent on `Application.quitting` and by `game/quit`) |
 
-401 = bad token; 404 = unknown or expired session (no poll for 60 s), the plugin then says hello again. The
+401 = bad token; 404 = unknown or expired session (no poll for 60 s), the plugin then says hello again.
+
+Instance names: a hello for a name that another process already uses **replaces** that session when it is stale
+(no open poll for 5 s, or not seen for 55 s; i.e. a crashed or restarted game that never said goodbye) or comes
+from the same machine (a restarted game whose old long-poll is still open). Only a genuinely concurrent live
+process on another machine gets a `-2` suffix. To stop two live instances on one PC from evicting each other
+(when both use the same name), a process that was evicted while alive gets the suffixed name on its next hello;
+give same-PC instances distinct names (`--harness-instance=`) anyway. The
 plugin retries with exponential backoff (1 s to 30 s).
 
 ## Security notes
@@ -350,10 +419,10 @@ plugin retries with exponential backoff (1 s to 30 s).
 
 ## Known limitations and unverified parts
 
-Everything below compiles; none of it has been run inside the game yet.
+Verified in game (first run): HTTPS through nginx with UnityWebRequest, `status`, `screenshot`, events,
+input injection while unfocused, `ssmp/command`, `ssmp/host` (old direct path) from a save slot, `menu/main`,
+`ssmp/disconnect` (client part). Everything else compiles but is unverified in game:
 
-* **Input injection** relies on InControl internals (`OneAxisInputControl.Commit` / `UpdateWithValue` /
-  private `pendingTick`); reasoned from decompiled signatures (bodies are stripped in the reference assemblies).
 * **Scene loading** builds a `GameManager.SceneLoadInfo` by hand; whether `BeginSceneTransition` needs more fields
   (e.g. a scene resource location) is unknown; `method=changeToScene` is the fallback. Loading without a valid gate
   may leave the hero misplaced.
@@ -364,3 +433,9 @@ Everything below compiles; none of it has been run inside the game yet.
 * **Two instances on one PC** (Steam relaunch, single-instance enforcement) is unverified; see above.
 * `isBossGuess` on entities is a heuristic; SSMP's own boss registry is not consulted.
 * `time` uses `TimeManager.DebugTimeScale`, which SSMP's networking may not tolerate well at high values.
+* Not yet run in game: `ui/list`/`ui/click` (event simulation on SSMP's buttons and the import dialog),
+  `ssmp/open-menu`/`close-menu`, `ssmp/host`/`connect` `path=ui` (picking the slot in SSMP's slot screen via
+  `UIContinueGame` once `menuState == SAVE_PROFILES`), `ssmp/disconnect` stopping the server, `game/quit` +
+  goodbye (a blocking HttpClient call inside `Application.quitting`; pinned self-signed certificates are not
+  honoured there, so goodbye then fails and the session just expires), and the flows built on them. The flows
+  were exercised against a simulated plugin only.

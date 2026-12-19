@@ -1,0 +1,31 @@
+// Reusable flow: host SSMP in this game through the multiplayer menu's Host-button path and pick a save slot.
+//   harness flow host [--instance NAME] [--var slot=1] [--var username=Host] [--var port=26960] [--var fullSync=true]
+// to-main-menu -> open-multiplayer -> ssmp/host path=ui (SSMP's Host handler: save folder gating, its slot selection)
+// -> wait until PLAYING in a gameplay scene, connected and hosting.
+{
+  "name": "host",
+  "description": "From anywhere: main menu, multiplayer menu, host SSMP on save slot {slot}; ends in gameplay.",
+  "params": {
+    "on": "game", "slot": "${slot}", "username": "${username}", "port": "${port}", "fullSync": "${fullSync}",
+    "importAnswer": "${importAnswer}"
+  },
+  "vars": { "slot": 1, "username": "Host", "port": 26960, "fullSync": null, "importAnswer": "skip" },
+  "steps": [
+    { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
+    { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/host", "name": "${param.on}: host SSMP on slot ${param.slot}",
+      "args": {
+        "path": "ui", "slot": "${param.slot}", "username": "${param.username}", "port": "${param.port}",
+        "fullSync": "${param.fullSync}", "wait": true
+      }, "timeoutMs": 120000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hosting, in gameplay",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.game.isGameplayScene", "value": true },
+        { "path": "result.hero", "op": "exists" },
+        { "path": "result.ssmp.connected", "value": true },
+        { "path": "result.ssmp.hostingServer", "value": true },
+        { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true }
+      ], "timeoutMs": 120000, "intervalMs": 1000 }
+  ]
+}

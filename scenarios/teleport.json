@@ -9,7 +9,7 @@
   "instances": { "host": "pc-a", "client": "pc-a-2" },
   "vars": {
     "hostName": "Host", "clientName": "Client", "hostSlot": 1, "clientSlot": 2, "ssmpPort": 26960,
-    "fullSync": true, "standalone": false, "connectAddress": "127.0.0.1",
+    "fullSync": true, "standalone": false, "connectAddress": "127.0.0.1", "importAnswer": "skip",
     "hostScene": "", "hostGate": "", "clientScene": "", "clientGate": "",
     "tolerance": 3
   },

@@ -1,0 +1,12 @@
+// Reusable flow: quit the game and verify the instance's harness session is gone (the plugin says goodbye).
+//   harness flow quit [--instance NAME]
+{
+  "name": "quit",
+  "description": "game/quit, then wait until the instance has disconnected from the harness.",
+  "params": { "on": "game" },
+  "steps": [
+    { "do": "call", "on": "${param.on}", "command": "game/quit", "name": "${param.on}: quit the game", "timeoutMs": 15000 },
+    { "do": "waitInstances", "on": "${param.on}", "absent": true, "name": "${param.on}: instance disconnected",
+      "timeoutMs": 90000 }
+  ]
+}

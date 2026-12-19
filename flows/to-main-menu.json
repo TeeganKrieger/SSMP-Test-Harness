@@ -1,0 +1,31 @@
+// Reusable flow: bring an instance back to the main menu from anywhere, with no SSMP session left over.
+//   harness flow to-main-menu [--instance NAME]
+// In game: menu/main (saves; SSMP's own return-to-menu hook leaves the session). Still connected or hosting:
+// ssmp/disconnect with stopServer. SSMP multiplayer menu open: closed like pressing Pause in it.
+// Verified via status: MAIN_MENU, not connected, not hosting and, with SSMP's SeparateMultiplayerSaves, the default
+// save folder active again (ssmp.saveFolder != "multiplayer"; SSMP logs save_location_changed active=default).
+{
+  "name": "to-main-menu",
+  "description": "Return to the main menu, leave any SSMP session (stopping a hosted server), default save folder.",
+  "params": { "on": "game", "timeoutMs": 90000 },
+  "steps": [
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}st", "name": "${param.on}: read state" },
+    { "do": "call", "on": "${param.on}", "command": "input/clear", "name": "${param.on}: release injected inputs" },
+    { "do": "call", "on": "${param.on}", "command": "menu/main", "name": "${param.on}: return to the main menu",
+      "if": { "path": "${param._}st.result.game.gameState", "op": "ne", "value": "MAIN_MENU" },
+      "args": { "save": true, "wait": true }, "timeoutMs": "${param.timeoutMs}" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/disconnect", "name": "${param.on}: leave SSMP session",
+      "if": "${${param._}st.result.ssmp.present}", "args": { "stopServer": true } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP multiplayer menu",
+      "if": "${${param._}st.result.ssmp.present}", "timeoutMs": 15000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: at main menu, offline, default saves",
+      "until": [
+        { "path": "result.game.gameState", "value": "MAIN_MENU" },
+        { "path": "result.game.isInSceneTransition", "value": false },
+        { "path": "result.ssmp.connected", "op": "ne", "value": true },
+        { "path": "result.ssmp.hostingServer", "op": "ne", "value": true },
+        { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true },
+        { "path": "result.ssmp.saveFolder", "op": "ne", "value": "multiplayer" }
+      ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 500 }
+  ]
+}

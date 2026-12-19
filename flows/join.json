@@ -1,0 +1,31 @@
+// Reusable flow: join an SSMP server through the multiplayer menu's Connect-button path.
+//   harness flow join [--instance NAME] [--var address=127.0.0.1] [--var port=26960] [--var username=Client] [--var slot=2]
+// to-main-menu -> open-multiplayer -> ssmp/connect path=ui (SSMP's Connect handler: save folder gating; without full
+// sync SSMP then shows its slot selection and {slot} is picked) -> wait until PLAYING in a gameplay scene, connected.
+{
+  "name": "join",
+  "description": "From anywhere: main menu, multiplayer menu, connect to {address}:{port}; ends in gameplay.",
+  "params": {
+    "on": "game", "address": "${address}", "port": "${port}", "username": "${username}", "slot": "${slot}",
+    "importAnswer": "${importAnswer}"
+  },
+  "vars": { "address": "127.0.0.1", "port": 26960, "username": "Client", "slot": 2, "importAnswer": "skip" },
+  "steps": [
+    { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
+    { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/connect",
+      "name": "${param.on}: connect to ${param.address}:${param.port}",
+      "args": {
+        "path": "ui", "address": "${param.address}", "port": "${param.port}", "username": "${param.username}",
+        "slot": "${param.slot}", "wait": true
+      }, "timeoutMs": 90000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: connected, in gameplay",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.game.isGameplayScene", "value": true },
+        { "path": "result.hero", "op": "exists" },
+        { "path": "result.ssmp.connected", "value": true },
+        { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true }
+      ], "timeoutMs": 120000, "intervalMs": 1000 }
+  ]
+}

@@ -1,0 +1,22 @@
+// Reusable flow: clean baseline for a test. Resets SSMP's client-owned difficulty (while still connected, so the
+// server gets the reset too; also works offline), normal time scale, no held inputs, then to-main-menu.
+//   harness flow reset [--instance NAME]
+{
+  "name": "reset",
+  "description": "/difficulty reset, time scale 1, release inputs, then to-main-menu (offline, default saves).",
+  "params": { "on": "game" },
+  "steps": [
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}st", "name": "${param.on}: read state" },
+    { "do": "call", "on": "${param.on}", "command": "input/clear", "name": "${param.on}: release injected inputs" },
+    { "do": "call", "on": "${param.on}", "command": "time", "args": { "scale": 1 }, "allowError": true,
+      "name": "${param.on}: normal time scale" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "id": "${param._}diff",
+      "if": "${${param._}st.result.ssmp.present}", "args": { "text": "/difficulty reset" },
+      "name": "${param.on}: /difficulty reset" },
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: difficulty reset acknowledged", "optional": true,
+      "if": "${${param._}st.result.ssmp.present}",
+      "match": { "kind": "ssmp-test", "name": "difficulty_set", "data.source": "command" },
+      "since": "${param._}diff", "timeoutMs": 5000 },
+    { "include": "to-main-menu.json", "with": { "on": "${param.on}" } }
+  ]
+}

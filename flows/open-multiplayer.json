@@ -1,0 +1,45 @@
+// Reusable flow: from the main menu, open SSMP's multiplayer menu (same handler as its "Start Multiplayer" button,
+// no blind menu navigation) and deal with the one-time "copy your saves" prompt.
+//   harness flow open-multiplayer [--instance NAME] [--var importAnswer=yes|no|skip]
+// Verified via status (multiplayerMenuOpen; with SeparateMultiplayerSaves the multiplayer save folder is active,
+// SSMP logs save_location_changed reason=multiplayer_menu) and the save_import_prompt event.
+{
+  "name": "open-multiplayer",
+  "description": "Open SSMP's multiplayer menu from the main menu; answer the one-time import prompt (importAnswer).",
+  "params": { "on": "game", "importAnswer": "${importAnswer}" },
+  "vars": { "importAnswer": "skip" },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: at the main menu",
+      "until": [
+        { "path": "result.game.gameState", "value": "MAIN_MENU" },
+        { "path": "result.ssmp.present", "value": true },
+        { "path": "result.ssmp.initialized", "value": true }
+      ], "timeoutMs": 30000, "saveAs": "${param._}st" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/open-menu", "id": "${param._}open",
+      "name": "${param.on}: open SSMP multiplayer menu", "timeoutMs": 15000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: multiplayer menu shown",
+      "until": [ { "path": "result.ssmp.multiplayerMenuOpen", "value": true } ], "timeoutMs": 10000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: multiplayer save folder active",
+      "if": { "path": "${param._}st.result.ssmp.separateSaves", "value": true },
+      "until": [ { "path": "result.ssmp.saveFolder", "value": "multiplayer" } ], "timeoutMs": 20000 },
+
+    // One-time import prompt: only while not yet prompted (shown only if single-player saves exist).
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: import prompt shown?", "optional": true,
+      "if": [
+        { "path": "${param._}st.result.ssmp.separateSaves", "value": true },
+        { "path": "${param._}st.result.ssmp.importPrompted", "value": false }
+      ],
+      "match": { "kind": "ssmp-test", "name": "save_import_prompt", "data.shown": true },
+      "since": "${param._}open", "timeoutMs": 3000, "saveAs": "${param._}prompt" },
+    { "do": "call", "on": "${param.on}", "command": "ui/click", "name": "${param.on}: answer import prompt YES",
+      "if": [ { "path": "${param._}prompt", "op": "exists" }, { "left": "${param.importAnswer}", "value": "yes" } ],
+      "args": { "text": "YES", "exact": true } },
+    { "do": "call", "on": "${param.on}", "command": "ui/click", "name": "${param.on}: answer import prompt NO",
+      "if": [ { "path": "${param._}prompt", "op": "exists" }, { "left": "${param.importAnswer}", "value": "no" } ],
+      "args": { "text": "NO", "exact": true } },
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: import prompt answered",
+      "if": [ { "path": "${param._}prompt", "op": "exists" }, { "left": "${param.importAnswer}", "op": "in", "value": ["yes", "no"] } ],
+      "match": { "kind": "ssmp-test", "name": "save_import_prompt", "data.answer": "${param.importAnswer}" },
+      "since": "${param._}open", "timeoutMs": 10000 }
+  ]
+}
