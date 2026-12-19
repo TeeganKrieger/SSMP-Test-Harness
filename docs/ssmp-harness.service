@@ -1,0 +1,16 @@
+# Example systemd user unit for the harness daemon.
+#   mkdir -p ~/.config/systemd/user && cp docs/ssmp-harness.service ~/.config/systemd/user/
+#   dotnet publish HarnessCli -c Release -o ~/.local/share/ssmp-harness
+#   systemctl --user daemon-reload && systemctl --user enable --now ssmp-harness
+#   (loginctl enable-linger $USER  to keep it running without a login session)
+[Unit]
+Description=SSMP test harness daemon
+After=network.target
+
+[Service]
+ExecStart=%h/.local/share/ssmp-harness/harness serve --listen 127.0.0.1:27960
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

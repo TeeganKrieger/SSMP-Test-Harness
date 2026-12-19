@@ -1,0 +1,366 @@
+# SSMP Test Harness
+
+Automated, unattended in-game testing for [SSMP](https://github.com/Extremelyd1/SSMP) (Silksong Multiplayer).
+
+A BepInEx plugin inside each Hollow Knight: Silksong instance connects **outbound** to a harness daemon on a
+(headless Linux) server. Coding agents on that server drive the game instances via a CLI: load saves, host and
+join SSMP sessions, run chat commands, inject input, read hero/enemy state, damage things, take screenshots, and
+assert on structured `[SSMP-TEST]` log events. Scenarios are JSON files; results are a human summary on stdout, a
+JSON report file and an exit code.
+
+> Status: everything here compiles, and the daemon/CLI/scenario runner were exercised end-to-end against a
+> simulated plugin on Linux. **The plugin itself has not been run in-game yet.** See
+> [Known limitations](#known-limitations-and-unverified-parts).
+
+## Architecture
+
+```
+ Windows gaming PC                                     Linux server
+ ┌───────────────────────────────┐                     ┌──────────────────────────────────────────────┐
+ │ Silksong instance A (pc-a)    │  HTTPS long-poll    │ nginx :443/:80                               │
+ │  BepInEx                      │ ───────────────────▶│   /agent/  ──▶ harness serve 127.0.0.1:27960 │
+ │   SSMP (hosts in-game server) │   (outbound only)   │   /        ──▶ 404                           │
+ │   SSMPTestHarness plugin ─────┤                     │                                              │
+ ├───────────────────────────────┤                     │ harness serve                                │
+ │ Silksong instance B (pc-a-2)  │                     │   /agent/* game plugins (token)              │
+ │   SSMP (client → 127.0.0.1)   │                     │   /api/*   local agents only                 │
+ │   SSMPTestHarness plugin ─────┤                     │   optional: SSMPServer child process         │
+ └───────────────────────────────┘                     │                                              │
+          ▲ SSMP UDP 26960 (local, A↔B)               │ harness run / call / events  ◀── coding agent │
+                                                       └──────────────────────────────────────────────┘
+```
+
+* **Plugin → daemon only.** The game PC opens no ports. The plugin says hello, then long-polls
+  `GET /agent/poll` (held up to 25 s) for commands, posts results to `/agent/result` and pushes events in batches to
+  `/agent/events`. All of it is plain HTTP(S) that nginx can reverse-proxy.
+* **Daemon** (`harness serve`): listens on `127.0.0.1:27960` only. `/agent/*` requires the shared token
+  (`X-Harness-Token`). `/api/*` is the local API for agents and refuses any request that arrives with
+  `X-Forwarded-For`, `X-Real-IP`, `Forwarded` or `X-Forwarded-Host`, or from a non-loopback address (defence in
+  depth if nginx is ever misconfigured to proxy more than `/agent/`).
+* **Default SSMP topology:** two game instances on the same Windows PC. Instance A hosts SSMP in-game, instance B
+  connects to `127.0.0.1:26960`. No firewall changes anywhere. Because the in-game host runs SSMP's server in
+  process, server-side logs and `[SSMP-TEST]` server events appear in instance A's BepInEx log, which its plugin
+  already captures.
+* **Optional standalone SSMPServer** on the Linux box (started/stopped by the daemon, output captured as events).
+  This needs UDP 26960 open inbound on the Linux box (nginx cannot route UDP by domain), so it is not the default.
+
+### Why not build this into SSMPServer?
+
+It was considered (SSMP already has a connection between game and server). Rejected because the harness must work
+*before* SSMP is connected (main menu, loading a save, issuing the connect) and must keep reporting when SSMP's
+networking is the very thing that is broken. A separate, boring HTTP channel stays independent of the system under
+test.
+
+## Repository layout
+
+| Path | What |
+| --- | --- |
+| `SSMPTestHarness/` | BepInEx 5 plugin (netstandard2.1). Soft dependency on SSMP (reflection only). |
+| `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
+| `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
+| `docs/nginx-ssmp-harness.conf` | Example nginx site (exposes only `/agent/`). |
+| `docs/ssmp-harness.service` | Example systemd user unit for the daemon. |
+
+## Building
+
+```sh
+dotnet build                 # whole solution; 0 errors expected
+dotnet build -c Release SSMPTestHarness
+dotnet publish -c Release HarnessCli -o ~/.local/share/ssmp-harness
+```
+
+The plugin build mirrors SSMP: package feeds in `nuget.config`, `Silksong.GameLibs` for game assemblies,
+`BepInEx.Core` 5.4.21, `UnityEngine.Modules` 6000.0.50, `Hamunii.BepInEx.AutoPlugin`. To have builds copied into
+your game, copy `SSMPTestHarness/LocalBuildProperties_example.props` to `LocalBuildProperties.props` (gitignored)
+and set the `OutputDirectory` to `<game>/BepInEx/plugins/SSMPTestHarness`.
+
+## Setup: Linux server
+
+1. **Token.** `harness token` prints the shared secret (creating `~/.config/ssmp-test-harness/token`, mode 0600,
+   on first use). `HARNESS_TOKEN` or `--token` override it. `harness token --regenerate` rotates it.
+2. **Daemon.** `harness serve` (default `--listen 127.0.0.1:27960`). For a permanent service see
+   `docs/ssmp-harness.service`. `harness run`/`harness call` also work without a daemon: they then host the hub
+   in-process on the same address for the duration of the command (plugins reconnect to it within their backoff,
+   at most 30 s), but a long-running daemon is faster and keeps event history.
+3. **nginx.** Install `docs/nginx-ssmp-harness.conf` (adjust `server_name` and certificate paths). Only `/agent/`
+   may be proxied. Long-polling needs `proxy_buffering off` and a `proxy_read_timeout` above 30 s. The example
+   also serves `/agent/` on port 80 so `http://` works; drop that block if all PCs trust the HTTPS certificate.
+4. **Ports.** Only nginx's 443 (and/or 80). If you use the optional standalone SSMPServer: UDP 26960 inbound too.
+
+## Setup: Windows gaming PC
+
+1. Install BepInEx 5 and SSMP as usual. Copy `SSMPTestHarness.dll` to
+   `<Silksong>/BepInEx/plugins/SSMPTestHarness/`.
+2. Start the game once to generate `BepInEx/config/ssmp-test-harness.cfg`, then set:
+
+   | Section / key | Value |
+   | --- | --- |
+   | `General.Enabled` | `true` (default `false`: this is a remote-control surface) |
+   | `Connection.ServerUrl` | e.g. `https://ssmp-harness.atlas.internal` (or `http://...`) |
+   | `Connection.Token` | output of `harness token` on the server |
+   | `Connection.InstanceName` | e.g. `pc-a` (default: machine name) |
+   | `Connection.CertificateSha256` | optional: pin the server certificate (see below) |
+   | `Connection.Transport` | `Auto` (default), `UnityWebRequest` or `HttpClient` |
+   | `Events.PushLogs` | `Warnings` (default), `SsmpTestOnly` or `All` |
+   | `General.KeepRunningInBackground` | `true` (default): keeps running unfocused (needed for two instances) |
+   | `General.AllowCheats` | `true` (default): allows `hero/set`, `hero/damage`, `entities/damage`, `scene/load`, `time` |
+
+3. **No firewall changes are needed on the PC** (all connections are outbound).
+
+**TLS.** The plugin uses `UnityWebRequest`, which validates certificates with the platform TLS stack, i.e. the
+Windows certificate store: install your internal CA certificate into *Trusted Root Certification Authorities*.
+If you cannot, set `CertificateSha256` to the SHA-256 fingerprint of the server's certificate
+(`openssl x509 -in ssmp-harness.atlas.internal.crt -noout -fingerprint -sha256`); exactly that certificate is then
+accepted instead. **Plain http:** Unity 6 players can be built to refuse insecure `UnityWebRequest`s. If the game
+does, the plugin (in `Auto` mode) falls back to .NET `HttpClient` for that session, logging a warning.
+
+**Instance names.** The name in the config applies to every process using that BepInEx install. Override per
+process with the command-line argument `--harness-instance=<name>` or the environment variable
+`SSMP_HARNESS_INSTANCE`. If two live processes claim the same name, the daemon renames the second one to
+`<name>-2` (the example scenarios default to `pc-a` and `pc-a-2` for exactly that case; pin names explicitly if
+you want the host/client assignment to be deterministic).
+
+### Running two instances on one PC
+
+What is known and what is not:
+
+* Silksong is a Steamworks game. Launched directly (not through Steam), such games usually ask Steam to relaunch
+  them unless a `steam_appid.txt` containing the app id is next to the executable. Silksong's app id is
+  **1030300** (check on SteamDB). With that file and Steam running, launching
+  `Hollow Knight Silksong.exe` twice is the usual way to get two instances. **Not verified for Silksong.**
+* Unity can be built with "force single instance"; if Silksong is, a second instance will not start and you need
+  two PCs (or a VM) instead. **Unknown.**
+* Both instances share the same save directory. Use different save slots (`hostSlot` / `clientSlot` scenario
+  vars). With SSMP's full synchronisation the client plays on the host's save anyway.
+* Unfocused windows: the plugin sets `Application.runInBackground = true` and disables InControl's
+  `SuspendInBackground`, so the unfocused instance keeps simulating and receives injected input. Real keyboard
+  input only reaches the focused window, which is fine for unattended tests.
+* Running two PCs instead works the same way; set `connectAddress` to the host PC's LAN IP and allow UDP 26960 on
+  the host PC.
+
+Example launch (PowerShell, from the game folder):
+
+```powershell
+Set-Content steam_appid.txt 1030300
+Start-Process ".\Hollow Knight Silksong.exe" -ArgumentList "--harness-instance=pc-a"
+Start-Process ".\Hollow Knight Silksong.exe" -ArgumentList "--harness-instance=pc-a-2"
+```
+
+## Using the CLI (for agents)
+
+```sh
+harness instances                                   # connected game instances (needs a running daemon)
+harness call pc-a status                            # one command, JSON response, exit 0 if ok
+harness call pc-a scene/load '{"scene":"<scene>","gate":"left1"}' --timeout 60000
+harness call pc-a screenshot '{"format":"png"}' --out shot.png
+harness call pc-a-2 ssmp/command '{"text":"/tp Host"}'
+harness events --source pc-a --kind ssmp-test --follow
+harness ssmp-server start --port 26960              # optional standalone server
+harness ssmp-server input "list"                    # console command (leading slash optional)
+harness run scenarios/teleport.json --instance host=pc-a --instance client=pc-a-2 --var clientScene=<scene>
+harness validate scenarios/*.json
+```
+
+`harness run` prints one line per step and a summary, writes a JSON report (`--report FILE`, default
+`reports/<scenario>-<utc timestamp>.json`) and exits with **0** (all passed), **1** (a scenario failed) or
+**2** (usage error, invalid scenario, daemon unreachable). Environment: `HARNESS_DAEMON` (default
+`http://127.0.0.1:27960`), `HARNESS_LISTEN`, `HARNESS_TOKEN`, `SSMP_SERVER_PATH`.
+
+### Local API (`/api`, loopback only)
+
+| Method / path | Body / query | Result |
+| --- | --- | --- |
+| `GET /api/health` | | `{ok, version, instances, lastEventSeq}` |
+| `GET /api/instances` | | `{instances:[{instance, session, processId, connectedAt, lastSeen, polling, inFlight, hello}]}` |
+| `POST /api/instances/{name}/call` | `{command, args, timeoutMs}` | `{ok, result \| error:{code,message}, durationMs, roundTripMs, instance}` |
+| `GET /api/events` | `since, limit, source, kind` | `{events, lastSeq, latestSeq}` |
+| `GET /api/ssmp-server/status`, `POST .../start \| stop \| input` | start: `{path, port, fullSync, copy, pty, waitReady}`; input: `{line}` | process status |
+
+## Game commands
+
+Commands are sent with `harness call <instance> <command> '<json args>'` or from scenarios. Names accept `/` or
+`.` separators. Every command returns `{ok:true, result}` or `{ok:false, error:{code, message, details?}}`; errors
+never propagate into the game loop. Commands run as coroutines on the Unity main thread and are cancelled after
+`timeoutMs` (default 30 s, set per call).
+
+| Command | Args | Notes |
+| --- | --- | --- |
+| `help` | | List commands with descriptions. |
+| `ping` | | Liveness. |
+| `status` | | `harness` (version, instance, transport, injected inputs), `game` (version, gameState, scene, isInSceneTransition, hasFinishedEnteringScene, paused, timeScale, focused), `hero` (position, velocity, health, maxHealth, silk, silkMax, dead, transitioning, invulnerable, invincible, onGround, acceptingInput, ...; `null` outside gameplay), `ssmp` (see `ssmp/status`). |
+| `scene/load` | `scene`, `gate?`, `x?`, `y?`, `wait=true`, `method=transition\|changeToScene` | `GameManager.BeginSceneTransition(SceneLoadInfo{SceneName, EntryGateName, ...})`; waits until the scene is active and entered, then optionally places the hero at x/y. |
+| `hero/position` | `x?`, `y?`, `snapCamera=true` | Get, or set (resets motion, sets transform + rigidbody, snaps camera). |
+| `hero/set` | `health?`, `silk?`, `invincible?`, `infiniteAirJump?`, `refillHealth?`, `refillSilk?`, `x?`, `y?` | Health/silk via `HeroController.AddHealth/TakeHealth/AddSilk/TakeSilk` (keeps HUD in sync); invincibility via `PlayerData.isInvincible`. |
+| `hero/damage` | `amount=1`, `hazard=ENEMY`, `side=other` | `HeroController.TakeDamage(source, side, amount, hazard)`, i.e. the hook point of SSMP's difficulty feature. Returns `likelyBlockedBy` if invincible or in i-frames. |
+| `input` | `timeline=[{action, atMs=0, pressMs=100}]`, `wait=true`, `clear=false`; shorthand `action`, `pressMs` | Actions are `HeroActions` names (`jump`, `attack`, `dash`, `left`, `right`, `up`, `down`, `cast`, `quickCast`, `superDash`, `dreamNail`, `taunt`, `quickMap`, `openInventory`, `pause`, `menuSubmit`, `menuCancel`, ...) plus aliases (`nail`, `bind`, `harpoon`, `needolin`, ...). `input/actions` lists them. Keep `pressMs` ≥ 50. |
+| `input/clear` | | Release everything. |
+| `entities` | `includeInactive=false`, `includeDead=true`, `name?` | Every `HealthManager` in loaded scenes: `instanceId` (per process), `name`, `path` (hierarchy path, comparable across instances), `scene`, `active`, `position`, `hp`, `initHp`, `isDead`, `invincible`, `enemyType`, `isBossGuess`, and when SSMP syncs it: `ssmpId`, `ssmpRole` (`host`/`client` object), `ssmpType`. Also `isSceneHost`. |
+| `entities/damage` | target: `instanceId \| ssmpId \| path \| name`; `amount=1`, `attackType=Nail`, `method=hit\|takeDamage\|extra`, `direction=0`, `fromHero=true`, `ignoreInvulnerable=false` | `hit` = `HealthManager.Hit(HitInstance)` with the local hero as source (SSMP treats that as a local hit it synchronises). Returns `hpBefore`, `hpAfter`, `isDead`. |
+| `save/load` | `slot` (1-4), `via=ui\|gm`, `wait=true`, `skipIfInGame=false` | From the main menu: `UIManager.UIContinueGame(slot)` (or `GameManager.LoadGameFromUI(slot)`), waits for gameplay. |
+| `menu/main` | `save=true`, `wait=true` | `GameManager.ReturnToMainMenu`. |
+| `time` | `scale?` (0.05–10) | Gets/sets `TimeManager.DebugTimeScale`. Speeds up waits; may affect SSMP timing, use with care. |
+| `events` | `since=0`, `limit=500`, `kind?`, `contains?` | The plugin's local ring buffer (everything, regardless of push policy). |
+| `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
+| `screenshot` | `format=jpg\|png`, `quality=75`, `maxWidth=1280` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
+| `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`. |
+| `ssmp/players` | | Remote players: `id`, `username`, `isInLocalScene`, `team`, `skinId`, `crest`, `position` (when in the local scene). |
+| `ssmp/command` | `text` | Submits a chat line exactly like SSMP's chat box (client commands run locally, everything else goes to the server, where server commands such as `/tp`, `/difficulty`, `/set` run). |
+| `ssmp/connect` | `address`, `port=26960`, `username`, `transport=Udp`, `slot?`, `wait=true`, `skipIfConnected=true` | Raises SSMP's "connect" UI event. If SSMP then asks for a save (no full sync), loads `slot`. |
+| `ssmp/host` | `port=26960`, `username`, `slot?`, `fullSync?`, `transport=Udp`, `wait=true`, `skipIfConnected=true` | At the main menu: loads `slot`, then starts SSMP's server and connects to it (SSMP's own host flow). In-game: just hosts. |
+| `ssmp/disconnect` | | |
+
+SSMP commands fail with `ssmp_not_present` if SSMP is not installed, `ssmp_not_initialized` before SSMP's first
+main menu, and `ssmp_api_changed` if an SSMP internal the bridge relies on has moved.
+
+## Events
+
+Each game instance keeps a ring buffer (default 20 000) of events and pushes a subset to the daemon, which stores
+them with a global `seq` and `source` (instance name, `ssmp-server`, or `harness`).
+
+| `kind` | Origin | Fields |
+| --- | --- | --- |
+| `ssmp-test` | Any BepInEx log line containing `[SSMP-TEST] ` followed by JSON (the marker may be preceded by a prefix such as SSMP's `[ClassName] `) | `data` (the parsed JSON), `name` (= `data.event`, or `data.name`/`data.type`), `message`, `level`, `logSource` |
+| `ssmp-test-invalid` | Marker present but JSON unparsable | `message`, `parseError` |
+| `log` | Other log lines | `message`, `level`, `logSource`, `harness` (true for the plugin's own lines) |
+| `state` | Plugin state detection (every 0.25 s) or the SSMPServer wrapper | `name` = `game.state`, `scene.changed`, `hero.died`, `ssmp.connected`, `ssmp.disconnected`, `ssmp.sceneHost`, `harness.connected`, `ssmp-server.started`, `ssmp-server.exited`; `data` |
+| `harness` | Daemon | `instance.connected`, `instance.disconnected` |
+| `input`, `echo` | SSMPServer wrapper | console input sent / keystroke echo |
+
+Events also carry `sourceSeq` and `sourceTime` (the plugin's own numbering and clock) and `receivedAt`.
+`ssmp-test`, `state` and harness lines are always pushed; other log lines according to `Events.PushLogs`.
+After a reconnect the plugin resends what the daemon has not seen yet (deduplicated by the daemon).
+
+The SSMP fork documents its events in `docs/test-events.md` (e.g. `difficulty_set`, `difficulty_applied`,
+`damage_taken`, `damage_dealt`, `teleport_request`, `teleport_refused`, `teleport_started`, `teleport`,
+`boss_status`) and the in-progress health scaling adds `health_scaled`, `health_scale_state` and
+`health_fsm_scaled`. Scenarios match on any of them generically, e.g.
+`"match": {"kind": "ssmp-test", "name": "damage_taken", "data.applied": 1}`.
+
+## Scenario format
+
+JSON with `//` comments and trailing commas allowed.
+
+```jsonc
+{
+  "name": "ssmp-teleport",
+  "description": "...",
+  "instances": { "host": "pc-a", "client": "pc-a-2" },   // role -> instance name; override with --instance role=name
+  "vars": { "hostName": "Host", "tolerance": 3 },          // override with --var key=value
+  "timeoutMs": 600000,                                     // whole scenario (teardown gets its own 3 min)
+  "defaults": { "callTimeoutMs": 30000, "waitTimeoutMs": 60000, "pollIntervalMs": 500 },
+  "setup":    [ /* steps */ ],
+  "steps":    [ /* steps */ ],
+  "teardown": [ /* steps; always run; failures are reported but do not change the verdict */ ]
+}
+```
+
+### Steps
+
+Common fields: `do` (type), `id` (referenceable by `since`), `name` (label), `if` (run only if truthy),
+`skip` (skip if truthy), `continueOnFailure`, `saveAs` (store the step's result in the context),
+`timeoutMs`. A step entry `{"include": "common/bringup.json"}` is replaced by the steps of that file (array, or
+object with `steps`), resolved relative to the including file.
+
+| `do` | Fields | Passes when / saves |
+| --- | --- | --- |
+| `waitInstances` | `on?` (roles, default all), `timeoutMs=120000` | all instances connected / instance list |
+| `call` | `on` (role, instance name, or array), `command`, `args`, `expect` (assertions), `allowError` | command ok (unless `allowError`) and expectations hold. Saves the response `{ok, result, error, ...}`; with an `on` array: `{role: response}` |
+| `waitFor` | `on`, `command`, `args`, `until` (assertions), `timeoutMs`, `intervalMs` | polls until all `until` assertions hold. Multi-target subject is `{role: response}` |
+| `waitEvent` | `on` (role / instance / `ssmp-server` / `*`), `match`, `where`, `since`, `count=1`, `timeoutMs` | a matching event arrives. Saves the event (or array if `count` > 1) |
+| `expectNoEvent` | `on`, `match`, `where`, `since`, `withinMs=5000` | no matching event within the window |
+| `assert` | `that` (assertions against the context) | all hold |
+| `sleep` | `ms` | |
+| `ssmpServer` | `action=start\|stop\|input\|status`, `args` (start: `port`, `path`, `fullSync`, ...), `line` (input) | start fails if the server is not ready |
+| `screenshot` | `on`, `args`, `label` | writes files next to the report (`screenshots/`) |
+| `log` | `message` | prints a line |
+
+`match` is shorthand for equality assertions: `{"data.player": "Client"}`. `where` is a list of full
+assertions. `since` picks where the event search starts: `prev` (default: start of the previous step, so an event
+caused by the preceding `call` is found even if it arrived before the wait began), `start` (scenario start), `now`,
+or the `id` of an earlier step.
+
+### Assertions
+
+`{ "path": "result.hero.health", "op": "eq", "value": 5 }` evaluated against the step's subject (response or
+event). Alternatives: `{"left": "${a.b}", "op": "gt", "right": "${c.d}"}` (both interpolated), or
+`{"path": "client.result.hp", "valuePath": "host.result.hp"}` to compare two values of the same subject (e.g. two
+instances in one `waitFor`). Optional `tolerance`, `message`.
+
+Ops: `eq` (default), `ne`, `gt`, `gte`, `lt`, `lte` (numbers, numeric strings compare numerically), `approx`
+(numbers within `tolerance`, default 0.01; objects with `x`/`y` within Euclidean distance `tolerance`), `exists`,
+`notExists`, `contains`, `notContains` (substring, case-insensitive; array element; object key), `matches`
+(regex), `in` (value in array), `truthy`, `falsy`.
+
+### Paths
+
+`a.b.c`, `a[0]`, `a[-1]`, `a[?key=value]` (first element whose `key` - may be dotted - equals `value`),
+`a[?key~=sub]` (contains, case-insensitive), `a[?key!=value]`, `a[??key=value]` (all matches, array),
+`a.length`, `['odd key']`.
+
+### Interpolation
+
+`${path}` in any string is resolved against the context: vars (also under `vars.`), saved step results (by
+`saveAs` name), `instances.<role>`, `run.id`, `run.startedAt`, and `env.NAME`. A string that is exactly one
+reference is replaced by the typed JSON value; otherwise references are spliced in as text. References nest:
+`${host.result.entities[?ssmpId=${hit.result.target.ssmpId}].hp}`.
+
+### Report
+
+`reports/<scenario>-<timestamp>.json`: `scenario`, `result` (`passed`/`failed`/`error`), `durationMs`,
+`instances`, `counts`, `steps[]` (`phase`, `name`, `do`, `status`, `durationMs`, `message`, `failures[]` with
+`assertion` and `actual`, `detail` = response or event, long strings such as screenshots truncated) and every
+event received from all sources during the run.
+
+### Example scenarios
+
+| File | What it checks | Notes |
+| --- | --- | --- |
+| `smoke.json` | Harness basics on one instance: log capture round trip, input moves/jumps the hero, entities, screenshot | No SSMP needed. |
+| `difficulty.json` | `/difficulty <client> assist` → `difficulty_set` (server) + `difficulty_applied` (client); 2-mask hit → `damage_taken` raw 2 / applied 1; spikes absorbed by hazard protection; `normal` profile logs no `damage_taken` | |
+| `teleport.json` | `/set allowteleport true`, client `/tp <host>` → `teleport_request`, `teleport` ok; same scene and positions within `tolerance`; with teleport off → `teleport_refused` | Set `clientScene`/`clientGate` for a cross-scene teleport. |
+| `enemy-health-scaling.json` | Two players in a scene → host logs `health_scaled` (players 2, factor 1.5 for normal enemies); `/enemyhp` → `health_scale_state` on both; synced HP equal on both instances; client leaves → scaled back to factor 1 | Needs synced enemies in the scene (`testScene`/`testGate`). |
+| `entity-sync.json` | Host damages a synced enemy → client shows the same HP; killing it removes/deactivates it on the client | Needs synced enemies; `enemyName` to pick one. |
+
+All SSMP scenarios include `common/bringup.json` (host loads `hostSlot` and hosts SSMP in-game with full sync;
+client connects to `connectAddress`; or `--var standalone=true --var connectAddress=<linux box>` to use the
+standalone SSMPServer) and the entity scenarios include `common/same-scene.json`. Default usernames are `Host` and
+`Client`; the host is authorized on its own in-game server, so admin commands (`/set`, `/difficulty <player>`)
+are issued from the host. With a standalone server the bring-up authorizes the host from the server console.
+
+## Agent protocol (`/agent`, for reference)
+
+All requests carry `X-Harness-Token`.
+
+| Request | Body | Response |
+| --- | --- | --- |
+| `POST /agent/hello` | `{instance, processId, lastLocalEventSeq, harnessVersion, gameVersion, ssmpPresent, ...}` | `{session, instance (possibly renamed), lastEventSeq}` |
+| `GET /agent/poll?session=S&wait=25` | | `{commands:[{id, command, args, timeoutMs}]}` (empty after `wait` s) |
+| `POST /agent/result?session=S` | `{results:[{id, ok, result \| error, durationMs}]}` | `{ok:true}` |
+| `POST /agent/events?session=S` | `{events:[...], upToSeq}` | `{lastEventSeq}` |
+
+401 = bad token; 404 = unknown or expired session (no poll for 60 s), the plugin then says hello again. The
+plugin retries with exponential backoff (1 s to 30 s).
+
+## Security notes
+
+* The plugin is disabled by default and idles without a server URL and token.
+* The token is compared in constant time; the daemon never binds to non-loopback addresses unless you pass
+  `--listen` explicitly. Only expose `/agent/` through nginx.
+* `General.AllowCheats = false` restricts the plugin to observation, input and SSMP commands.
+
+## Known limitations and unverified parts
+
+Everything below compiles; none of it has been run inside the game yet.
+
+* **Input injection** relies on InControl internals (`OneAxisInputControl.Commit` / `UpdateWithValue` /
+  private `pendingTick`); reasoned from decompiled signatures (bodies are stripped in the reference assemblies).
+* **Scene loading** builds a `GameManager.SceneLoadInfo` by hand; whether `BeginSceneTransition` needs more fields
+  (e.g. a scene resource location) is unknown; `method=changeToScene` is the fallback. Loading without a valid gate
+  may leave the hero misplaced.
+* **Save loading** from the main menu via `UIManager.UIContinueGame(slot)` (or `GameManager.LoadGameFromUI`) is
+  unverified, as is SSMP's host flow triggered that way.
+* **Certificate pinning** overrides `CertificateHandler.ValidateCertificate` with `public` (the reference assembly
+  is publicized; it is `protected` at runtime, which the runtime should accept).
+* **Two instances on one PC** (Steam relaunch, single-instance enforcement) is unverified; see above.
+* `isBossGuess` on entities is a heuristic; SSMP's own boss registry is not consulted.
+* `time` uses `TimeManager.DebugTimeScale`, which SSMP's networking may not tolerate well at high values.
