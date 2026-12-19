@@ -1,0 +1,555 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+using HarnessCli.Daemon;
+
+namespace HarnessCli.Scenario;
+
+public sealed class RunOptions {
+    public Dictionary<string, string> InstanceOverrides { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> VarOverrides { get; } = new();
+    public string? ReportPath { get; set; }
+    public bool Verbose { get; set; }
+}
+
+/// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
+public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
+    public static readonly string[] StepTypes = [
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot"
+    ];
+
+    private const int DefaultCallTimeoutMs = 30000;
+    private const int DefaultWaitTimeoutMs = 60000;
+
+    private readonly JsonObject _context = new();
+    private readonly Dictionary<string, long> _stepStartSeq = new();
+    private readonly JsonArray _stepReports = [];
+    private long _scenarioStartSeq;
+    private long _previousStepStartSeq;
+    private long _currentStepStartSeq;
+    private CancellationToken _ct;
+
+    private int Defaults(string key, int fallback) => (int?) scenario["defaults"]?[key] ?? fallback;
+
+    /// <summary>Static checks without running anything. Returns a list of problems.</summary>
+    public static List<string> Validate(JsonObject scenario) {
+        var problems = new List<string>();
+        if (scenario["name"] is null) problems.Add("missing 'name'");
+        if (scenario["instances"] is not null and not JsonObject) problems.Add("'instances' must be an object {role: instanceName}");
+        var ids = new HashSet<string>();
+        foreach (var phase in new[] { "setup", "steps", "teardown" }) {
+            if (scenario[phase] is null) continue;
+            if (scenario[phase] is not JsonArray steps) {
+                problems.Add($"'{phase}' must be an array");
+                continue;
+            }
+
+            for (var i = 0; i < steps.Count; i++) {
+                var where = $"{phase}[{i}]";
+                if (steps[i] is not JsonObject step) {
+                    problems.Add($"{where}: step must be an object");
+                    continue;
+                }
+
+                var type = (string?) step["do"];
+                if (type == null || !StepTypes.Contains(type)) {
+                    problems.Add($"{where}: 'do' must be one of {string.Join(", ", StepTypes)}");
+                    continue;
+                }
+
+                if ((string?) step["id"] is { } id && !ids.Add(id)) problems.Add($"{where}: duplicate id '{id}'");
+                switch (type) {
+                    case "call" or "waitFor" or "screenshot" when step["on"] is null:
+                        problems.Add($"{where}: '{type}' needs 'on'");
+                        break;
+                    case "call" or "waitFor" when step["command"] is null:
+                        problems.Add($"{where}: '{type}' needs 'command'");
+                        break;
+                    case "waitFor" when step["until"] is not JsonArray:
+                        problems.Add($"{where}: 'waitFor' needs an 'until' array of assertions");
+                        break;
+                    case "waitEvent" or "expectNoEvent" when step["match"] is null && step["where"] is null:
+                        problems.Add($"{where}: '{type}' needs 'match' and/or 'where'");
+                        break;
+                    case "assert" when step["that"] is not JsonArray:
+                        problems.Add($"{where}: 'assert' needs a 'that' array");
+                        break;
+                    case "ssmpServer" when (string?) step["action"] is not ("start" or "stop" or "input" or "status"):
+                        problems.Add($"{where}: 'ssmpServer' action must be start, stop, input or status");
+                        break;
+                }
+
+                foreach (var key in new[] { "expect", "until", "where", "that" }) {
+                    if (step[key] is JsonArray arr) {
+                        foreach (var a in arr) {
+                            var op = (string?) a?["op"] ?? "eq";
+                            if (!Assertions.Ops.Contains(op)) problems.Add($"{where}.{key}: unknown op '{op}'");
+                        }
+                    }
+                }
+            }
+        }
+
+        return problems;
+    }
+
+    public async Task<JsonObject> Run(CancellationToken ct = default) {
+        var sw = Stopwatch.StartNew();
+        var startedAt = DateTime.UtcNow;
+        var name = (string?) scenario["name"] ?? Path.GetFileNameWithoutExtension(file);
+        var totalTimeout = (int?) scenario["timeoutMs"] ?? 15 * 60 * 1000;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(totalTimeout);
+        _ct = cts.Token;
+
+        BuildContext();
+        output.WriteLine($"Scenario: {name}  ({file})");
+        output.WriteLine($"Backend:  {backend.Description}");
+        output.WriteLine($"Roles:    {string.Join(", ", ((JsonObject) _context["instances"]!).Select(kv => $"{kv.Key}={kv.Value}"))}");
+
+        string result = "passed";
+        string? error = null;
+        try {
+            _scenarioStartSeq = await backend.LatestEventSeq();
+            _previousStepStartSeq = _currentStepStartSeq = _scenarioStartSeq;
+            foreach (var phase in new[] { "setup", "steps" }) {
+                if (!await RunPhase(phase, abortOnFailure: true)) {
+                    result = "failed";
+                    break;
+                }
+            }
+        } catch (Exception e) when (e is HttpRequestException or HubException) {
+            result = "error";
+            error = e.Message;
+            output.WriteLine($"  ERROR: {e.Message}");
+        }
+
+        if (_ct.IsCancellationRequested && result == "passed") {
+            result = "failed";
+            error = $"Scenario timeout ({totalTimeout} ms) exceeded";
+        }
+
+        // Teardown always runs, with its own budget, and never changes the verdict (failures are reported).
+        using (var teardownCts = new CancellationTokenSource(TimeSpan.FromMinutes(3))) {
+            _ct = teardownCts.Token;
+            try {
+                await RunPhase("teardown", abortOnFailure: false);
+            } catch (Exception e) {
+                output.WriteLine($"  teardown error: {e.Message}");
+            }
+        }
+
+        var events = new JsonArray();
+        try {
+            var resp = await backend.Events(null, _scenarioStartSeq, 20000);
+            foreach (var e in (JsonArray) resp["events"]!) events.Add(Truncate(e?.DeepClone()));
+        } catch (Exception e) {
+            output.WriteLine($"  (could not collect events: {e.Message})");
+        }
+
+        var counts = _stepReports.OfType<JsonObject>().GroupBy(s => (string?) s["phase"] == "teardown" ? "teardown-" + s["status"] : (string) s["status"]!)
+            .ToDictionary(g => g.Key, g => g.Count());
+        var report = new JsonObject {
+            ["scenario"] = name,
+            ["description"] = scenario["description"]?.DeepClone(),
+            ["file"] = file,
+            ["result"] = result,
+            ["error"] = error,
+            ["startedAt"] = startedAt.ToString("o"),
+            ["finishedAt"] = DateTime.UtcNow.ToString("o"),
+            ["durationMs"] = sw.ElapsedMilliseconds,
+            ["backend"] = backend.Description,
+            ["instances"] = _context["instances"]!.DeepClone(),
+            ["counts"] = JsonSerializer.SerializeToNode(counts),
+            ["steps"] = _stepReports.DeepClone(),
+            ["eventsFromSeq"] = _scenarioStartSeq,
+            ["events"] = events
+        };
+
+        output.WriteLine(
+            $"Result:   {result.ToUpperInvariant()}  ({counts.GetValueOrDefault("passed")} passed, {counts.GetValueOrDefault("failed")} failed, " +
+            $"{counts.GetValueOrDefault("error")} errors, {counts.GetValueOrDefault("skipped")} skipped; " +
+            $"teardown failures: {counts.GetValueOrDefault("teardown-failed") + counts.GetValueOrDefault("teardown-error")}) in {sw.Elapsed.TotalSeconds:0.0}s");
+        return report;
+    }
+
+    private void BuildContext() {
+        var vars = scenario["vars"] as JsonObject ?? new JsonObject();
+        foreach (var (k, v) in options.VarOverrides) {
+            vars[k] = double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d)
+                ? JsonValue.Create(d)
+                : v is "true" or "false" ? JsonValue.Create(v == "true") : JsonValue.Create(v);
+        }
+
+        _context["vars"] = vars.DeepClone();
+        foreach (var (k, v) in vars) _context[k] = v?.DeepClone();
+
+        var instances = scenario["instances"] as JsonObject ?? new JsonObject();
+        var resolved = new JsonObject();
+        foreach (var (role, v) in instances) {
+            // Values may reference vars: "${vars.hostInstance}"
+            resolved[role] = JsonPath.Stringify(Interpolator.Apply(v, _context)) ?? role;
+        }
+
+        foreach (var (role, name) in options.InstanceOverrides) resolved[role] = name;
+        _context["instances"] = resolved;
+        _context["run"] = new JsonObject {
+            ["id"] = Guid.NewGuid().ToString("N")[..8], ["startedAt"] = DateTime.UtcNow.ToString("o")
+        };
+    }
+
+    private string ResolveInstance(string roleOrName) =>
+        (string?) _context["instances"]?[roleOrName] ?? roleOrName;
+
+    private async Task<bool> RunPhase(string phase, bool abortOnFailure) {
+        if (scenario[phase] is not JsonArray steps || steps.Count == 0) return true;
+        var ok = true;
+        for (var i = 0; i < steps.Count; i++) {
+            var raw = (JsonObject) steps[i]!;
+            if (_ct.IsCancellationRequested) {
+                Record(phase, i, raw, "skipped", 0, "scenario timeout", null, null);
+                continue;
+            }
+
+            var sw = Stopwatch.StartNew();
+            _previousStepStartSeq = _currentStepStartSeq;
+            _currentStepStartSeq = await backend.LatestEventSeq();
+            if ((string?) raw["id"] is { } id) _stepStartSeq[id] = _currentStepStartSeq;
+
+            StepOutcome outcome;
+            try {
+                if (raw["skip"] is { } skip && Assertions.Truthy(Interpolator.Apply(skip, _context))) {
+                    Record(phase, i, raw, "skipped", 0, "skip condition true", null, null);
+                    continue;
+                }
+
+                outcome = await ExecuteStep(raw);
+            } catch (ScenarioException e) {
+                outcome = StepOutcome.Error(e.Message);
+            } catch (HubException e) {
+                outcome = StepOutcome.Error($"{e.Code}: {e.Message}");
+            } catch (HttpRequestException e) {
+                outcome = StepOutcome.Error($"daemon unreachable: {e.Message}");
+            } catch (OperationCanceledException) {
+                outcome = StepOutcome.Error("cancelled (scenario timeout)");
+            } catch (Exception e) when (e is FormatException or JsonException or InvalidOperationException) {
+                outcome = StepOutcome.Error($"{e.GetType().Name}: {e.Message}");
+            }
+
+            if (outcome.Saved != null && (string?) raw["saveAs"] is { } saveAs) {
+                _context[saveAs] = outcome.Saved.DeepClone();
+            }
+
+            Record(phase, i, raw, outcome.Status, sw.ElapsedMilliseconds, outcome.Message, outcome.Failures, outcome.Detail);
+            if (outcome.Status is "failed" or "error" && (bool?) raw["continueOnFailure"] != true) {
+                ok = false;
+                if (abortOnFailure) return false;
+            }
+        }
+
+        return ok;
+    }
+
+    private void Record(string phase, int index, JsonObject raw, string status, long ms, string? message, JsonArray? failures, JsonNode? detail) {
+        var label = (string?) raw["name"] ?? (string?) raw["id"] ?? Describe(raw);
+        var rep = new JsonObject {
+            ["phase"] = phase,
+            ["index"] = index,
+            ["id"] = (string?) raw["id"],
+            ["name"] = label,
+            ["do"] = (string?) raw["do"],
+            ["status"] = status,
+            ["durationMs"] = ms,
+            ["message"] = message,
+            ["failures"] = failures?.DeepClone(),
+            ["detail"] = Truncate(detail?.DeepClone())
+        };
+        _stepReports.Add(rep);
+        var tag = status switch { "passed" => "PASS", "failed" => "FAIL", "error" => "ERR ", _ => "SKIP" };
+        output.WriteLine($"  [{phase}] {tag} {label} ({ms / 1000.0:0.0}s){(status != "passed" && message != null ? ": " + message : "")}");
+        if (failures != null && status != "passed") {
+            foreach (var f in failures.OfType<JsonObject>()) {
+                output.WriteLine($"         - {f["assertion"]} (actual: {Short(f["actual"])})");
+            }
+        }
+    }
+
+    private static string Describe(JsonObject raw) {
+        var type = (string?) raw["do"] ?? "?";
+        return type switch {
+            "call" or "waitFor" => $"{type} {raw["on"]?.ToJsonString(Json.Compact).Trim('"')} {raw["command"]}",
+            "waitEvent" or "expectNoEvent" => $"{type} {raw["on"]?.ToString() ?? "*"} {raw["match"]?.ToJsonString(Json.Compact)}",
+            "ssmpServer" => $"ssmpServer {raw["action"]}",
+            "sleep" => $"sleep {raw["ms"]}ms",
+            _ => type
+        };
+    }
+
+    private static string Short(JsonNode? n) {
+        var s = n?.ToJsonString(Json.Compact) ?? "<missing>";
+        return s.Length > 200 ? s[..197] + "..." : s;
+    }
+
+    /// <summary>Replaces very long strings (screenshots) so reports stay readable.</summary>
+    private static JsonNode? Truncate(JsonNode? node) {
+        switch (node) {
+            case JsonObject o:
+                foreach (var key in o.Select(kv => kv.Key).ToList()) o[key] = Truncate(o[key]?.DeepClone());
+                return o;
+            case JsonArray a:
+                for (var i = 0; i < a.Count; i++) a[i] = Truncate(a[i]?.DeepClone());
+                return a;
+            case JsonValue v when v.TryGetValue<string>(out var s) && s.Length > 4096:
+                return JsonValue.Create($"<{s.Length} chars omitted>");
+            default:
+                return node;
+        }
+    }
+
+    // Steps -----------------------------------------------------------------------------------------------------------
+
+    private sealed record StepOutcome(string Status, string? Message, JsonArray? Failures, JsonNode? Detail, JsonNode? Saved) {
+        public static StepOutcome Pass(JsonNode? detail = null, JsonNode? saved = null, string? message = null) =>
+            new("passed", message, null, detail, saved ?? detail);
+
+        public static StepOutcome Fail(string message, JsonArray? failures = null, JsonNode? detail = null) =>
+            new("failed", message, failures, detail, detail);
+
+        public static StepOutcome Error(string message) => new("error", message, null, null, null);
+    }
+
+    private async Task<StepOutcome> ExecuteStep(JsonObject raw) {
+        // Assertion arrays are interpolated lazily per evaluation; everything else once, now.
+        var step = (JsonObject) Interpolator.Apply(raw, _context)!;
+        var type = (string?) step["do"];
+        return type switch {
+            "waitInstances" => await WaitInstances(step),
+            "call" => await CallStep(step),
+            "waitFor" => await WaitForStep(step),
+            "waitEvent" => await WaitEventStep(step, expectAbsent: false),
+            "expectNoEvent" => await WaitEventStep(step, expectAbsent: true),
+            "assert" => AssertStep(step),
+            "sleep" => await SleepStep(step),
+            "ssmpServer" => await SsmpServerStep(step),
+            "log" => LogStep(step),
+            "screenshot" => await ScreenshotStep(step),
+            _ => StepOutcome.Error($"Unknown step type '{type}'")
+        };
+    }
+
+    private static JsonArray Check(JsonNode? subject, JsonArray? assertions) {
+        var failures = new JsonArray();
+        if (assertions == null) return failures;
+        foreach (var a in assertions.OfType<JsonObject>()) {
+            var r = Assertions.Evaluate(subject, a);
+            if (!r.Pass) failures.Add(new JsonObject { ["assertion"] = r.Description, ["actual"] = r.Actual });
+        }
+
+        return failures;
+    }
+
+    private List<string> Targets(JsonObject step) => step["on"] switch {
+        JsonArray arr => arr.Select(n => (string) n!).ToList(),
+        { } n => [(string) n!],
+        _ => throw new ScenarioException("step needs 'on'")
+    };
+
+    private async Task<StepOutcome> WaitInstances(JsonObject step) {
+        var roles = step["on"] != null ? Targets(step) : ((JsonObject) _context["instances"]!).Select(kv => kv.Key).ToList();
+        var names = roles.Select(ResolveInstance).ToList();
+        var timeout = (int?) step["timeoutMs"] ?? 120000;
+        var sw = Stopwatch.StartNew();
+        List<string> missing;
+        JsonArray instances;
+        do {
+            instances = await backend.Instances();
+            var connected = instances.Select(i => ((string?) i?["instance"])?.ToLowerInvariant()).ToHashSet();
+            missing = names.Where(n => !connected.Contains(n.ToLowerInvariant())).ToList();
+            if (missing.Count == 0) return StepOutcome.Pass(instances);
+            await Task.Delay(500, _ct);
+        } while (sw.ElapsedMilliseconds < timeout);
+
+        return StepOutcome.Fail($"instances not connected after {timeout} ms: {string.Join(", ", missing)}", null, instances);
+    }
+
+    private async Task<JsonObject> Call(string target, JsonObject step) {
+        var timeout = (int?) step["timeoutMs"] ?? Defaults("callTimeoutMs", DefaultCallTimeoutMs);
+        return await backend.Call(ResolveInstance(target), (string) step["command"]!, step["args"] as JsonObject, timeout);
+    }
+
+    /// <summary>Runs a command on one or more targets; for multiple targets the result is {role: response}.</summary>
+    private async Task<StepOutcome> CallStep(JsonObject step) {
+        var targets = Targets(step);
+        var allowError = (bool?) step["allowError"] ?? false;
+        var expect = step["expect"] as JsonArray;
+        var responses = await Task.WhenAll(targets.Select(t => Call(t, step)));
+        var failures = new JsonArray();
+        var combined = new JsonObject();
+        for (var i = 0; i < targets.Count; i++) {
+            var resp = responses[i];
+            combined[targets[i]] = resp;
+            if (!allowError && (bool?) resp["ok"] != true) {
+                failures.Add(new JsonObject {
+                    ["assertion"] = $"{targets[i]}: command succeeded",
+                    ["actual"] = resp["error"]?.DeepClone()
+                });
+                continue;
+            }
+
+            foreach (var f in Check(resp, expect)) {
+                var fo = (JsonObject) f!.DeepClone();
+                fo["assertion"] = $"{targets[i]}: {fo["assertion"]}";
+                failures.Add(fo);
+            }
+        }
+
+        JsonNode saved = targets.Count == 1 && step["on"] is not JsonArray ? responses[0] : combined;
+        return failures.Count == 0
+            ? StepOutcome.Pass(saved)
+            : StepOutcome.Fail($"{failures.Count} expectation(s) failed", failures, saved);
+    }
+
+    private async Task<StepOutcome> WaitForStep(JsonObject step) {
+        var timeout = (int?) step["timeoutMs"] ?? Defaults("waitTimeoutMs", DefaultWaitTimeoutMs);
+        var interval = (int?) step["intervalMs"] ?? Defaults("pollIntervalMs", 500);
+        var callTimeout = Math.Min(timeout, Defaults("callTimeoutMs", DefaultCallTimeoutMs));
+        var targets = Targets(step);
+        var until = step["until"] as JsonArray;
+        var sw = Stopwatch.StartNew();
+        JsonObject last = new();
+        JsonArray failures = [];
+        var attempts = 0;
+        while (true) {
+            attempts++;
+            var callStep = (JsonObject) step.DeepClone();
+            callStep["timeoutMs"] = callTimeout;
+            var responses = await Task.WhenAll(targets.Select(t => Call(t, callStep)));
+            failures = [];
+            last = new JsonObject();
+            JsonNode subject;
+            if (targets.Count == 1 && step["on"] is not JsonArray) {
+                subject = responses[0];
+                if ((bool?) responses[0]["ok"] != true) {
+                    failures.Add(new JsonObject { ["assertion"] = "command succeeded", ["actual"] = responses[0]["error"]?.DeepClone() });
+                }
+            } else {
+                for (var i = 0; i < targets.Count; i++) last[targets[i]] = responses[i];
+                subject = last;
+            }
+
+            if (failures.Count == 0) {
+                // For multi-target steps assertion paths start with the role: "host.result.hp".
+                failures = Check(subject, until);
+            }
+
+            last = subject as JsonObject ?? last;
+            if (failures.Count == 0) return StepOutcome.Pass(last, message: $"after {attempts} attempt(s)");
+            if (sw.ElapsedMilliseconds + interval > timeout) break;
+            await Task.Delay(interval, _ct);
+        }
+
+        return StepOutcome.Fail($"condition not met within {timeout} ms ({attempts} attempts)", failures, last);
+    }
+
+    private long ResolveSince(JsonObject step) {
+        var since = (string?) step["since"] ?? "prev";
+        return since switch {
+            "prev" => _previousStepStartSeq,
+            "start" => _scenarioStartSeq,
+            "now" => _currentStepStartSeq,
+            _ when _stepStartSeq.TryGetValue(since, out var s) => s,
+            _ => throw new ScenarioException($"since: unknown step id '{since}' (use prev, start, now or a previous step id)")
+        };
+    }
+
+    private async Task<StepOutcome> WaitEventStep(JsonObject step, bool expectAbsent) {
+        var on = (string?) step["on"] ?? "*";
+        string? source = on == "*" ? null : ResolveInstance(on);
+        var timeout = (int?) step[expectAbsent ? "withinMs" : "timeoutMs"] ??
+                      (expectAbsent ? 5000 : Defaults("waitTimeoutMs", DefaultWaitTimeoutMs));
+        var needed = (int?) step["count"] ?? 1;
+        var assertions = new JsonArray();
+        foreach (var a in Assertions.FromMatch(step["match"] as JsonObject)) assertions.Add(a);
+        if (step["where"] is JsonArray where) {
+            foreach (var a in where) assertions.Add(a?.DeepClone());
+        }
+
+        var cursor = ResolveSince(step);
+        var sw = Stopwatch.StartNew();
+        var matched = new JsonArray();
+        var scanned = 0;
+        while (true) {
+            var resp = await backend.Events(source, cursor, 2000);
+            foreach (var e in ((JsonArray) resp["events"]!).OfType<JsonObject>()) {
+                scanned++;
+                cursor = Math.Max(cursor, (long?) e["seq"] ?? cursor);
+                if (Check(e, assertions).Count == 0) {
+                    matched.Add(e.DeepClone());
+                    if (expectAbsent) {
+                        return StepOutcome.Fail("unexpected matching event", null, e.DeepClone());
+                    }
+
+                    if (matched.Count >= needed) {
+                        JsonNode saved = needed == 1 ? e.DeepClone() : matched;
+                        return StepOutcome.Pass(saved);
+                    }
+                }
+            }
+
+            cursor = Math.Max(cursor, (long?) resp["lastSeq"] ?? cursor);
+            if (sw.ElapsedMilliseconds > timeout) break;
+            await Task.Delay(250, _ct);
+        }
+
+        return expectAbsent
+            ? StepOutcome.Pass(null, message: $"no matching event in {timeout} ms")
+            : StepOutcome.Fail($"{matched.Count}/{needed} matching event(s) from '{on}' within {timeout} ms (scanned {scanned})",
+                null, new JsonObject { ["matched"] = matched, ["criteria"] = assertions });
+    }
+
+    private StepOutcome AssertStep(JsonObject step) {
+        var failures = Check(_context, step["that"] as JsonArray);
+        return failures.Count == 0 ? StepOutcome.Pass() : StepOutcome.Fail($"{failures.Count} assertion(s) failed", failures);
+    }
+
+    private async Task<StepOutcome> SleepStep(JsonObject step) {
+        await Task.Delay((int?) step["ms"] ?? 1000, _ct);
+        return StepOutcome.Pass();
+    }
+
+    private async Task<StepOutcome> SsmpServerStep(JsonObject step) {
+        var action = (string?) step["action"] ?? "status";
+        var args = step["args"] as JsonObject ?? new JsonObject();
+        if (action == "input") args["line"] = step["line"]?.DeepClone() ?? args["line"]?.DeepClone();
+        var result = await backend.SsmpServer(action, args);
+        if (action == "start" && (bool?) result["ready"] == false) {
+            return StepOutcome.Fail((string?) result["error"] ?? "SSMPServer not ready", null, result);
+        }
+
+        return StepOutcome.Pass(result);
+    }
+
+    private StepOutcome LogStep(JsonObject step) {
+        output.WriteLine($"         > {JsonPath.Stringify(step["message"])}");
+        return StepOutcome.Pass();
+    }
+
+    private async Task<StepOutcome> ScreenshotStep(JsonObject step) {
+        var targets = Targets(step);
+        var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ReportPath ?? "reports/x.json"))!, "screenshots");
+        Directory.CreateDirectory(dir);
+        var saved = new JsonObject();
+        foreach (var t in targets) {
+            var resp = await backend.Call(ResolveInstance(t), "screenshot", step["args"] as JsonObject ?? new JsonObject(),
+                (int?) step["timeoutMs"] ?? DefaultCallTimeoutMs);
+            if ((bool?) resp["ok"] != true) return StepOutcome.Fail($"screenshot on {t} failed", null, resp);
+            var format = (string?) resp["result"]?["format"] ?? "jpg";
+            var path = Path.Combine(dir, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{t}-{(string?) step["label"] ?? "shot"}.{format}");
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String((string) resp["result"]!["data"]!));
+            saved[t] = path;
+        }
+
+        return StepOutcome.Pass(saved);
+    }
+}

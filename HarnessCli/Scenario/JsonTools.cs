@@ -1,0 +1,349 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace HarnessCli.Scenario;
+
+/// <summary>
+/// Minimal JSON path used by scenarios:
+///   a.b.c          object members
+///   a[0], a[-1]    array index (negative = from end)
+///   a[?k=v]        first array element whose member k (may be dotted) equals v (string comparison)
+///   a[?k~=v]       ... contains v (case-insensitive);  a[?k!=v] ... not equal
+///   a[??k~=v]      all matching elements (array)
+///   a.length       element count of an array/object or length of a string
+///   ['odd key']    quoted member name
+/// </summary>
+public static class JsonPath {
+    public static bool TrySelect(JsonNode? root, string path, out JsonNode? value) {
+        value = root;
+        if (string.IsNullOrWhiteSpace(path) || path == "$") return true;
+        if (path.StartsWith("$.")) path = path[2..];
+
+        var i = 0;
+        while (i < path.Length) {
+            if (path[i] == '.') {
+                i++;
+                continue;
+            }
+
+            if (path[i] == '[') {
+                var end = FindClose(path, i);
+                var inner = path[(i + 1)..end];
+                i = end + 1;
+                if (!ApplyBracket(ref value, inner)) return false;
+                continue;
+            }
+
+            var start = i;
+            while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
+            var name = path[start..i];
+            if (!ApplyMember(ref value, name)) return false;
+        }
+
+        return true;
+    }
+
+    public static JsonNode? Select(JsonNode? root, string path) => TrySelect(root, path, out var v) ? v : null;
+
+    private static int FindClose(string path, int open) {
+        var depth = 0;
+        char? quote = null;
+        for (var j = open; j < path.Length; j++) {
+            var c = path[j];
+            if (quote != null) {
+                if (c == quote) quote = null;
+                continue;
+            }
+
+            if (c is '\'' or '"') quote = c;
+            else if (c == '[') depth++;
+            else if (c == ']' && --depth == 0) return j;
+        }
+
+        throw new FormatException($"Unclosed '[' in path '{path}'");
+    }
+
+    private static bool ApplyMember(ref JsonNode? node, string name) {
+        switch (node) {
+            case JsonObject obj when obj.TryGetPropertyValue(name, out var v):
+                node = v;
+                return true;
+            case JsonObject obj when name == "length":
+                node = obj.Count;
+                return true;
+            case JsonArray arr when name == "length":
+                node = arr.Count;
+                return true;
+            case JsonValue val when name == "length" && val.TryGetValue<string>(out var s):
+                node = s.Length;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool ApplyBracket(ref JsonNode? node, string inner) {
+        inner = inner.Trim();
+        if (inner.Length >= 2 && (inner[0] == '\'' || inner[0] == '"')) {
+            return ApplyMember(ref node, inner[1..^1]);
+        }
+
+        if (inner.StartsWith('?')) {
+            var all = inner.StartsWith("??");
+            var expr = inner[(all ? 2 : 1)..];
+            if (node is not JsonArray arr) return false;
+            var (key, op, expected) = ParseFilter(expr);
+            var matches = arr.Where(e => FilterMatch(e, key, op, expected)).ToList();
+            if (all) {
+                node = new JsonArray(matches.Select(m => m?.DeepClone()).ToArray());
+                return true;
+            }
+
+            if (matches.Count == 0) return false;
+            node = matches[0];
+            return true;
+        }
+
+        if (int.TryParse(inner, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx)) {
+            if (node is not JsonArray a) return false;
+            if (idx < 0) idx += a.Count;
+            if (idx < 0 || idx >= a.Count) return false;
+            node = a[idx];
+            return true;
+        }
+
+        return ApplyMember(ref node, inner);
+    }
+
+    private static (string key, string op, string expected) ParseFilter(string expr) {
+        foreach (var op in new[] { "~=", "!=", "=" }) {
+            var idx = expr.IndexOf(op, StringComparison.Ordinal);
+            if (idx > 0) {
+                var value = expr[(idx + op.Length)..].Trim();
+                if (value.Length >= 2 && (value[0] == '\'' || value[0] == '"') && value[^1] == value[0]) value = value[1..^1];
+                return (expr[..idx].Trim(), op, value);
+            }
+        }
+
+        throw new FormatException($"Invalid filter '[?{expr}]' (use key=value, key~=value or key!=value)");
+    }
+
+    private static bool FilterMatch(JsonNode? element, string key, string op, string expected) {
+        var found = TrySelect(element, key, out var v);
+        var actual = found ? Stringify(v) : null;
+        return op switch {
+            "=" => actual == expected,
+            "!=" => actual != expected,
+            "~=" => actual != null && actual.Contains(expected, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    /// <summary>String form used for comparisons/interpolation: raw string for strings, JSON otherwise.</summary>
+    public static string? Stringify(JsonNode? node) {
+        if (node == null) return null;
+        if (node is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        if (node is JsonValue b && b.GetValueKind() is JsonValueKind.True or JsonValueKind.False) {
+            return b.GetValue<bool>() ? "true" : "false";
+        }
+
+        return node.ToJsonString();
+    }
+
+    public static bool TryNumber(JsonNode? node, out double d) {
+        d = 0;
+        if (node is not JsonValue v) return false;
+        switch (v.GetValueKind()) {
+            case JsonValueKind.Number:
+                // In-memory values may be backed by int/long/float; parse the JSON text to be type-agnostic.
+                return double.TryParse(v.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out d);
+            case JsonValueKind.String:
+                return double.TryParse(v.GetValue<string>(), NumberStyles.Float, CultureInfo.InvariantCulture, out d);
+            default:
+                return false;
+        }
+    }
+}
+
+/// <summary>
+/// ${path} interpolation against the scenario context. A string that is exactly "${path}" is replaced by the
+/// referenced JSON value (type preserved); otherwise each ${...} is replaced by its string form.
+/// ${env.NAME} reads environment variables. Unresolvable references raise an error.
+/// </summary>
+public static partial class Interpolator {
+    [GeneratedRegex(@"\$\{([^}]+)\}")]
+    private static partial Regex Ref();
+
+    public static JsonNode? Apply(JsonNode? node, JsonObject context) {
+        switch (node) {
+            case null:
+                return null;
+            case JsonObject obj: {
+                var copy = new JsonObject();
+                foreach (var (k, v) in obj) copy[k] = Apply(v, context);
+                return copy;
+            }
+            case JsonArray arr:
+                return new JsonArray(arr.Select(e => Apply(e, context)).ToArray());
+            case JsonValue val when val.TryGetValue<string>(out var s):
+                return ApplyString(s, context);
+            default:
+                return node.DeepClone();
+        }
+    }
+
+    public static JsonNode? ApplyString(string s, JsonObject context) {
+        var matches = Ref().Matches(s);
+        if (matches.Count == 0) return JsonValue.Create(s);
+        if (matches.Count == 1 && matches[0].Value == s) {
+            return Resolve(matches[0].Groups[1].Value.Trim(), context)?.DeepClone();
+        }
+
+        var sb = new StringBuilder();
+        var last = 0;
+        foreach (Match m in matches) {
+            sb.Append(s, last, m.Index - last);
+            sb.Append(JsonPath.Stringify(Resolve(m.Groups[1].Value.Trim(), context)) ?? "null");
+            last = m.Index + m.Length;
+        }
+
+        sb.Append(s, last, s.Length - last);
+        return JsonValue.Create(sb.ToString());
+    }
+
+    private static JsonNode? Resolve(string expr, JsonObject context) {
+        if (expr.StartsWith("env.")) {
+            var value = Environment.GetEnvironmentVariable(expr[4..]);
+            if (value == null) throw new ScenarioException($"Environment variable '{expr[4..]}' is not set");
+            return JsonValue.Create(value);
+        }
+
+        if (!JsonPath.TrySelect(context, expr, out var v)) {
+            throw new ScenarioException($"Cannot resolve '${{{expr}}}'");
+        }
+
+        return v;
+    }
+}
+
+public sealed class ScenarioException(string message) : Exception(message);
+
+/// <summary>Assertion evaluation. See README "Assertions" for the operator list.</summary>
+public static class Assertions {
+    public sealed record Outcome(bool Pass, string Description, JsonNode? Actual);
+
+    public static readonly string[] Ops = [
+        "eq", "ne", "gt", "gte", "lt", "lte", "approx", "exists", "notExists", "contains", "notContains",
+        "matches", "in", "truthy", "falsy"
+    ];
+
+    /// <summary>
+    /// Evaluates {path|left, op=eq, value|right, tolerance?} against <paramref name="subject"/>. Values must already be
+    /// interpolated.
+    /// </summary>
+    public static Outcome Evaluate(JsonNode? subject, JsonObject a) {
+        var op = (string?) a["op"] ?? "eq";
+        bool found;
+        JsonNode? actual;
+        string what;
+        if (a.ContainsKey("left")) {
+            actual = a["left"];
+            found = true;
+            what = $"left({JsonPath.Stringify(actual) ?? "null"})";
+        } else {
+            var path = (string?) a["path"] ?? "";
+            found = JsonPath.TrySelect(subject, path, out actual);
+            what = path.Length == 0 ? "value" : path;
+        }
+
+        var expected = a.ContainsKey("value") ? a["value"] : a["right"];
+        var tolerance = (double?) a["tolerance"];
+        var pass = op switch {
+            "exists" => found && actual != null,
+            "notExists" => !found || actual == null,
+            "truthy" => found && Truthy(actual),
+            "falsy" => !found || !Truthy(actual),
+            _ when !found => false,
+            "eq" => EqualsLoose(actual, expected),
+            "ne" => !EqualsLoose(actual, expected),
+            "gt" => Compare(actual, expected) is > 0,
+            "gte" => Compare(actual, expected) is >= 0,
+            "lt" => Compare(actual, expected) is < 0,
+            "lte" => Compare(actual, expected) is <= 0,
+            "approx" => Approx(actual, expected, tolerance ?? 0.01),
+            "contains" => Contains(actual, expected),
+            "notContains" => !Contains(actual, expected),
+            "matches" => JsonPath.Stringify(actual) is { } s && Regex.IsMatch(s, JsonPath.Stringify(expected) ?? ""),
+            "in" => expected is JsonArray arr && arr.Any(e => EqualsLoose(actual, e)),
+            _ => throw new ScenarioException($"Unknown assertion op '{op}' (valid: {string.Join(", ", Ops)})")
+        };
+
+        var desc = (string?) a["message"] ??
+                   $"{what} {op}{(expected != null ? " " + Short(expected) : "")}{(tolerance != null ? $" ±{tolerance}" : "")}";
+        return new Outcome(pass, desc, found ? actual?.DeepClone() : null);
+    }
+
+    private static string Short(JsonNode n) {
+        var s = n.ToJsonString();
+        return s.Length > 120 ? s[..117] + "..." : s;
+    }
+
+    public static bool Truthy(JsonNode? n) => n switch {
+        null => false,
+        JsonValue v when v.GetValueKind() == JsonValueKind.False => false,
+        JsonValue v when v.GetValueKind() == JsonValueKind.Number => JsonPath.TryNumber(v, out var d) && d != 0,
+        JsonValue v when v.GetValueKind() == JsonValueKind.String => v.GetValue<string>().Length > 0,
+        _ => true
+    };
+
+    public static bool EqualsLoose(JsonNode? a, JsonNode? b) {
+        if (a == null || b == null) return a == null && b == null;
+        if (a is JsonValue && b is JsonValue) {
+            // Numeric comparison when at least one side is a JSON number ("3" == 3, 3.0 == 3).
+            var numeric = a.GetValueKind() == JsonValueKind.Number || b.GetValueKind() == JsonValueKind.Number;
+            if (numeric && JsonPath.TryNumber(a, out var x) && JsonPath.TryNumber(b, out var y)) {
+                return Math.Abs(x - y) < 1e-9;
+            }
+
+            return JsonPath.Stringify(a) == JsonPath.Stringify(b);
+        }
+
+        return JsonNode.DeepEquals(a, b);
+    }
+
+    private static int? Compare(JsonNode? a, JsonNode? b) {
+        if (JsonPath.TryNumber(a, out var x) && JsonPath.TryNumber(b, out var y)) return x.CompareTo(y);
+        var sa = JsonPath.Stringify(a);
+        var sb = JsonPath.Stringify(b);
+        return sa == null || sb == null ? null : string.CompareOrdinal(sa, sb);
+    }
+
+    /// <summary>Numbers: |a-b| ≤ tol. Objects with x/y: Euclidean distance ≤ tol (positions).</summary>
+    private static bool Approx(JsonNode? a, JsonNode? b, double tol) {
+        if (JsonPath.TryNumber(a, out var x) && JsonPath.TryNumber(b, out var y)) return Math.Abs(x - y) <= tol;
+        if (a is JsonObject oa && b is JsonObject ob &&
+            JsonPath.TryNumber(oa["x"], out var ax) && JsonPath.TryNumber(oa["y"], out var ay) &&
+            JsonPath.TryNumber(ob["x"], out var bx) && JsonPath.TryNumber(ob["y"], out var by)) {
+            return Math.Sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by)) <= tol;
+        }
+
+        return false;
+    }
+
+    private static bool Contains(JsonNode? actual, JsonNode? expected) => actual switch {
+        JsonArray arr => arr.Any(e => EqualsLoose(e, expected)),
+        JsonObject obj => expected != null && obj.ContainsKey(JsonPath.Stringify(expected) ?? ""),
+        _ => JsonPath.Stringify(actual) is { } s && s.Contains(JsonPath.Stringify(expected) ?? "", StringComparison.OrdinalIgnoreCase)
+    };
+
+    /// <summary>Converts a `match` shorthand object ({path: expected}) into eq assertions.</summary>
+    public static IEnumerable<JsonObject> FromMatch(JsonObject? match) {
+        if (match == null) yield break;
+        foreach (var (k, v) in match) {
+            yield return new JsonObject { ["path"] = k, ["op"] = "eq", ["value"] = v?.DeepClone() };
+        }
+    }
+}

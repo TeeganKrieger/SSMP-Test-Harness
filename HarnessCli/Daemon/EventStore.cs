@@ -1,0 +1,96 @@
+using System.Text.Json.Nodes;
+
+namespace HarnessCli.Daemon;
+
+/// <summary>
+/// Thread-safe ring buffer of events from all sources (game instances, the SSMPServer process, the hub itself).
+/// Every event gets a global, monotonically increasing "seq" and a "source".
+/// </summary>
+public sealed class EventStore {
+    private readonly object _lock = new();
+    private readonly JsonObject?[] _buffer;
+    private long _nextSeq = 1;
+
+    public EventStore(int capacity = 200_000) {
+        _buffer = new JsonObject?[capacity];
+    }
+
+    public long LastSeq {
+        get {
+            lock (_lock) return _nextSeq - 1;
+        }
+    }
+
+    public JsonObject Add(string source, JsonObject evt) {
+        lock (_lock) {
+            // Keep the producer's own sequence/time under different names.
+            if (evt["seq"] is { } s) {
+                evt.Remove("seq");
+                evt["sourceSeq"] = s;
+            }
+
+            if (evt["source"] is { } logSource) {
+                // From the plugin this is the BepInEx log source (e.g. "SSMP"); "source" becomes the instance.
+                evt.Remove("source");
+                evt["logSource"] = logSource;
+            }
+
+            if (evt["time"] is { } t) {
+                evt.Remove("time");
+                evt["sourceTime"] = t;
+            }
+
+            evt["seq"] = _nextSeq;
+            evt["source"] = source;
+            evt["receivedAt"] = DateTime.UtcNow.ToString("o");
+            _buffer[_nextSeq % _buffer.Length] = evt;
+            _nextSeq++;
+        }
+
+        return evt;
+    }
+
+    public JsonObject AddHarness(string name, JsonObject? data = null) =>
+        Add("harness", new JsonObject { ["kind"] = "harness", ["name"] = name, ["data"] = data ?? new JsonObject() });
+
+    /// <summary>Events with seq &gt; since, optionally restricted to a source (case-insensitive) and kind.</summary>
+    public List<JsonObject> Query(long since, int limit, string? source = null, string? kind = null) {
+        var result = new List<JsonObject>();
+        lock (_lock) {
+            var oldest = Math.Max(1, _nextSeq - _buffer.Length);
+            for (var seq = Math.Max(since + 1, oldest); seq < _nextSeq && result.Count < limit; seq++) {
+                var e = _buffer[seq % _buffer.Length];
+                if (e == null) continue;
+                if (source != null && source != "*" &&
+                    !string.Equals((string?) e["source"], source, StringComparison.OrdinalIgnoreCase)) continue;
+                if (kind != null && (string?) e["kind"] != kind) continue;
+                // Return copies so callers cannot mutate the store.
+                result.Add((JsonObject) e.DeepClone());
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Parses a raw text log line the same way the plugin does ([SSMP-TEST] JSON anywhere in the line).</summary>
+    public static JsonObject FromLogLine(string line) {
+        const string marker = "[SSMP-TEST] ";
+        var evt = new JsonObject { ["kind"] = "log", ["message"] = line };
+        var idx = line.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0) return evt;
+        try {
+            var data = JsonNode.Parse(line[(idx + marker.Length)..].Trim());
+            evt["kind"] = "ssmp-test";
+            evt["data"] = data;
+            if (data is JsonObject o) {
+                var name = o["event"] ?? o["name"] ?? o["type"];
+                if (name != null) evt["name"] = name.ToString();
+            }
+        } catch (Exception e) {
+            evt["kind"] = "ssmp-test-invalid";
+            evt["parseError"] = e.Message;
+        }
+
+        return evt;
+    }
+}
