@@ -136,7 +136,9 @@ internal sealed class GameCommands {
                 ["menuState"] = UIManager._instance != null ? UIManager._instance.menuState.ToString() : null,
                 ["uiState"] = UIManager._instance != null ? UIManager._instance.uiState.ToString() : null,
                 ["mainMenuButtons"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MainMenuButtonCount() : null,
-                ["mainMenuBroken"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MainMenuButtonCount() == 0 : null,
+                ["mainMenuBroken"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MenuBroken() : null,
+                ["eventSystems"] = EventSystemCount(),
+                ["uiManagers"] = UiManagerCount(),
                 ["activeScene"] = SceneManager.GetActiveScene().name,
                 ["isInSceneTransition"] = gm != null && Try(() => gm.IsInSceneTransition),
                 ["hasFinishedEnteringScene"] = gm != null && Try(() => gm.HasFinishedEnteringScene),
@@ -660,6 +662,8 @@ internal sealed class GameCommands {
     }
 
     /// <summary>Active, interactable Selectables under the main menu screen (0 = black/broken main menu without buttons).</summary>
+    internal static int? MainMenuButtons() => MainMenuButtonCount();
+
     private static int? MainMenuButtonCount() {
         try {
             var ui = UIManager._instance;
@@ -671,11 +675,64 @@ internal sealed class GameCommands {
         }
     }
 
+    /// <summary>Active EventSystems in the loaded scenes: more than one ("There can be only one active Event System") breaks menu navigation.</summary>
+    internal static int? EventSystemCount() {
+        try {
+            return UnityEngine.Object.FindObjectsByType<UnityEngine.EventSystems.EventSystem>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+        } catch {
+            return null;
+        }
+    }
+
+    internal static int? UiManagerCount() {
+        try {
+            return UnityEngine.Object.FindObjectsByType<UIManager>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length;
+        } catch {
+            return null;
+        }
+    }
+
+    /// <summary>Broken main menu: no buttons, or duplicate EventSystems / UIManagers.</summary>
+    internal static bool? MenuBroken() {
+        var buttons = MainMenuButtonCount();
+        if (buttons == null) return null;
+        return buttons == 0 || (EventSystemCount() ?? 0) > 1 || (UiManagerCount() ?? 0) > 1;
+    }
+
+    /// <summary>Destroys duplicate EventSystems and UIManagers (keeps the UIManager singleton and its EventSystem). Returns what was removed.</summary>
+    internal static JArray DedupeUi() {
+        var removed = new JArray();
+        try {
+            var keepUi = UIManager._instance;
+            foreach (var ui in UnityEngine.Object.FindObjectsByType<UIManager>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+                if (ui == null || ui == keepUi || keepUi == null) continue;
+                removed.Add($"UIManager {ui.gameObject.name} ({ui.gameObject.scene.name})");
+                UnityEngine.Object.Destroy(ui.gameObject);
+            }
+
+            var all = UnityEngine.Object.FindObjectsByType<UnityEngine.EventSystems.EventSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (all.Length > 1) {
+                var keep = (keepUi != null ? keepUi.GetComponentInChildren<UnityEngine.EventSystems.EventSystem>(true) : null)
+                           ?? UnityEngine.EventSystems.EventSystem.current ?? all[0];
+                foreach (var es in all) {
+                    if (es == null || es == keep) continue;
+                    removed.Add($"EventSystem {es.gameObject.name} ({es.gameObject.scene.name})");
+                    es.enabled = false;
+                    UnityEngine.Object.Destroy(es);
+                }
+            }
+        } catch (Exception e) {
+            removed.Add("dedupe failed: " + e.Message);
+        }
+
+        return removed;
+    }
+
     private IEnumerator ForceMenu(CommandRequest req) {
         var gm = RequireGm();
         var before = TransitionDiagnostics(gm);
         if (gm.GameState == GameState.MAIN_MENU && !(req.Bool("reload") ?? false)) {
-            req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before, ["mainMenuButtons"] = MainMenuButtonCount() };
+            req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount() };
             yield break;
         }
 
@@ -687,7 +744,12 @@ internal sealed class GameCommands {
             try { gm.LoadScene("Menu_Title"); rs.Add("GameManager.LoadScene(Menu_Title)"); } catch (Exception e) { rs.Add("LoadScene failed: " + e.Message); }
             var t0 = Time.realtimeSinceStartup;
             while (!req.Cancelled && Time.realtimeSinceStartup - t0 < 12f && (MainMenuButtonCount() ?? 0) == 0) yield return null;
-            req.Result = new JObject { ["reloaded"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["before"] = before };
+            // A Menu_Title reload next to the persistent UIManager can leave a second UIManager/EventSystem: remove the duplicates.
+            yield return null;
+            var removed = DedupeUi();
+            foreach (var x in removed) rs.Add("removed duplicate " + x);
+            if (removed.Count > 0) _plugin.Log.LogWarning($"[game/force-menu] reload: {string.Join("; ", removed.Select(x => (string?) x))}");
+            req.Result = new JObject { ["reloaded"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount(), ["uiManagers"] = UiManagerCount(), ["removedDuplicates"] = removed, ["before"] = before };
             yield break;
         }
 
@@ -743,6 +805,8 @@ internal sealed class GameCommands {
             yield return null;
         }
 
+        yield return null;
+        foreach (var x in DedupeUi()) steps.Add("removed duplicate " + x);
         _plugin.Log.LogWarning($"[game/force-menu] from {before.ToString(Newtonsoft.Json.Formatting.None)}: {string.Join(", ", steps.Select(x => (string?) x))}");
         req.Result = new JObject {
             ["before"] = before, ["steps"] = steps, ["stage"] = stage, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),

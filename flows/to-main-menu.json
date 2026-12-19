@@ -5,10 +5,12 @@
 // (ReturnToMainMenu without saving, then the game's emergency return). Still connected or hosting:
 // ssmp/disconnect with stopServer. SSMP multiplayer menu open: closed like pressing Pause in it.
 // menu/main never saves while the default save folder is active (plugin: default_saves_protected rules, default_save_loaded).
-// Verified via status: MAIN_MENU, not connected, not hosting and, with SSMP's SeparateMultiplayerSaves, the default
-// save folder active again (ssmp.saveFolder != "multiplayer"; SSMP logs save_location_changed active=default).
+// Verified via status: MAIN_MENU, not connected, not hosting. The save folder is NOT checked: after ssmp/host or
+// ssmp/connect with path=direct SSMP's multiplayer_flow_ended swap back to the default folder does not happen and the
+// folder stays "multiplayer" (either is accepted; the next open-multiplayer/host handles both).
 // Broken menu detection: status game.mainMenuButtons counts active interactable buttons of the main menu screen; 0 at
-// MAIN_MENU = "menu_broken" (black menu, no buttons). Then game/force-menu reload=true (reloads Menu_Title), closes the SSMP
+// MAIN_MENU, or more than one active EventSystem / UIManager (game.eventSystems, game.uiManagers) = "menu_broken"
+// (black menu, no buttons, or a multiplayer menu that cannot open). Then game/force-menu reload=true (reloads Menu_Title), closes the SSMP
 // menu again and re-checks; still 0 -> the flow FAILS with "menu_broken: restart the game" (the driver must restart the instance).
 {
   "name": "to-main-menu",
@@ -31,14 +33,13 @@
       "if": "${${param._}st.result.ssmp.present}", "args": { "stopServer": true } },
     { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP multiplayer menu",
       "if": "${${param._}st.result.ssmp.present}", "timeoutMs": 15000 },
-    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: at main menu, offline, default saves",
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: at main menu, offline",
       "until": [
         { "path": "result.game.gameState", "value": "MAIN_MENU" },
         { "path": "result.game.isInSceneTransition", "value": false },
         { "path": "result.ssmp.connected", "op": "ne", "value": true },
         { "path": "result.ssmp.hostingServer", "op": "ne", "value": true },
-        { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true },
-        { "path": "result.ssmp.saveFolder", "op": "ne", "value": "multiplayer" }
+        { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true }
       ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 500 },
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin", "name": "${param.on}: main menu usable (buttons)" },
     { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: menu_broken (${${param._}fin.result.game.mainMenuButtons} buttons): reload Menu_Title",

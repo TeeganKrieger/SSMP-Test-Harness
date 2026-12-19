@@ -59,6 +59,7 @@ test.
 | `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
 | `SSMPTestHarness/Shared/` | Unity-free logic (UI row labels, geometry, ASCII grid) compiled into both; `harness selftest` tests it. |
 | `scenes/`, `data/` | `scenes/all-scenes.txt` (census scene list), `data/bosses.json` (boss matrix table); shipped next to the binary. `tools/` generates them (`gen_scenes.py`, `gen_bosses.py`, `DllScan`). |
+| `plans/` | Ready-made session plans (`plans/census-full.json`); shipped next to the binary. |
 | `flows/` | Reusable, state-verified flows (`harness flow NAME`, list: `harness flows`). Shipped next to the binary. |
 | `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
 | `docs/nginx-ssmp-harness.conf` | Example nginx site (exposes only `/agent/`). |
@@ -320,6 +321,13 @@ step marked `always` runs even if an earlier one in the group failed, e.g. resto
    `census.md`: totals, per-type table (scenes, count, registered yes/no/partial), unregistered types ranked, scenes that failed to load.
    An instance that dies stops; its scene goes back to the queue. Needs SSMP connected, otherwise everything counts as unregistered
    (recorded as `ssmpConnected=false`, the md says "unknown").
+   **Full census in one go:** with three instances connected (`pc-a`, `pc-a-2`, `pc-a-3`, games on the main menu or already in the
+   session), `harness session plans/census-full.json` (next to the binary: `~/.local/share/ssmp-harness/plans/census-full.json`) runs
+   save-integrity baseline, bring-up (host + 2 joins), the census over all of `scenes/all-scenes.txt` on the 3 instances at once
+   (about 30 scenes per 45 s) and the integrity verify. After a crash or restart: `harness session plans/census-full.json --resume`
+   (finished scenes stay in `census/census.json`; `--var`-free; failed scenes: `--resume --retry-failed`). Change instance names or
+   scene file by editing the plan's `instances` / census `vars`. The census records per-scene and per-instance fps (`fpsAvg`, `fpsMin`;
+   table "Performance per instance" in census.md, `perInstance` in census.json).
 3. **Entity matrix.** `harness gen-plan entity-matrix --census census.json --pairs pc-a:pc-a-2,pc-a-3:pc-a-4 --out ent.json`
    (`--types A,B`, `--only-registered`, `--skip-boss`, `--observe-ms 10000`) then `harness session ent.json`. One step per type running
    `entity-type-check` (below), pooled over the pairs, each pair in a different room (an in-process room lock prevents two pairs in the
@@ -785,3 +793,16 @@ screenshot cost line. Everything else compiles but is unverified in game:
 * `damage_prevented` is aggregated: one event per second per (`via`, `source`, `hazardType`) with `count`, summed `amount`, `windowMs`, last `hp`/`lastHit`. `via` is `HeroController.TakeDamage`, `PlayerData.TakeHealth`, `HeroController.TakeHealth` or `health-watch ...`.
 * `status.game.mainMenuButtons` / `mainMenuBroken` (only at MAIN_MENU): number of active, interactable buttons on the main menu screen; 0 means a black/broken menu. `to-main-menu` checks it, runs `game/force-menu reload=true` (reloads Menu_Title) and, if the menu is still broken, fails with `menu_broken ... restart the game instance`.
 * `boss-death-respawn`: default scene `Bone_04`; turns god mode off and refuses to run in a room with an active boss fight unless `allowBossArena=true`. A host stuck dead (hp 0, not PLAYING after `timeoutMs`, 30 s) is reported as `STUCK DEAD` and recovered via `to-main-menu`.
+
+### Menu health and fight detection notes
+
+* `status game.mainMenuBroken` is true at the main menu when it has no buttons, more than one active `EventSystem`
+  (`game.eventSystems`) or more than one `UIManager` (`game.uiManagers`). `ssmp/open-menu` fails with `menu_broken` after
+  10 s (`menuTimeoutMs`). `game/force-menu reload=true` reloads Menu_Title and then removes duplicate UIManagers/EventSystems
+  (also after every forced return); `to-main-menu` runs this when the menu is broken and fails with "restart the game" otherwise.
+* `to-main-menu` accepts either save folder afterwards (direct host/connect leaves `multiplayer` active).
+* `same-scene` stands the heroes up first when `hero.atBench` (a bench refuses `/tp`).
+* `entities`: `fightActiveCount` counts only boss-like entities (name contains "boss", BossSceneController, or `initHp >= bossMinHp`,
+  default 120, or an explicit `name` filter) plus an active "Battle Scene"/"Boss Scene" FSM (`battleSceneActive`); other busy
+  enemies are in `activeNonBossCount`. Entities carry `bossLike`.
+* `playerdata/get` serializes collections/classes as JSON (`{type,count,items}` for collections, max 200 items).

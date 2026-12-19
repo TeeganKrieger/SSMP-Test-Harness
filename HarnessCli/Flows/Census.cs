@@ -163,6 +163,12 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         }
 
         await Task.Delay(I("settleMs", 2500), FlowContext.Ct);
+        var stat = await Hx.Call(backend, instance, "status", null, 10000);
+        if (Hx.Ok(stat) && Hx.R(stat)?["harness"]?["perf"] is JsonObject perf) {
+            row["fpsAvg"] = perf["fpsAvg"]?.DeepClone();
+            row["fpsMin"] = perf["fpsMin"]?.DeepClone();
+        }
+
         var ssmp = await Hx.Call(backend, instance, "ssmp/status", null, 10000);
         var connected = Hx.Ok(ssmp) && (bool?) Hx.R(ssmp)?["connected"] == true;
         row["ssmpConnected"] = connected;
@@ -220,6 +226,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         var types = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         int ents = 0, reg = 0, items = 0, itemsWorld = 0, itemsPersonal = 0, ok = 0, anySsmp = 0;
         var failed = new JsonArray();
+        var perInst = new SortedDictionary<string, (int scenes, double sum, int n, double min)>(StringComparer.Ordinal);
         foreach (var (name, node) in scenes) {
             if (node is not JsonObject r) continue;
             if ((string?) r["status"] != "ok") {
@@ -229,6 +236,13 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
 
             ok++;
             if ((bool?) r["ssmpConnected"] == true) anySsmp++;
+            if ((string?) r["instance"] is { } inst) {
+                perInst.TryGetValue(inst, out var pi);
+                pi.scenes++;
+                if (r["fpsAvg"]?.GetValueKind() == System.Text.Json.JsonValueKind.Number) { pi.sum += (double) r["fpsAvg"]!; pi.n++; }
+                if (r["fpsMin"]?.GetValueKind() == System.Text.Json.JsonValueKind.Number) pi.min = pi.min == 0 ? (double) r["fpsMin"]! : Math.Min(pi.min, (double) r["fpsMin"]!);
+                perInst[inst] = pi;
+            }
             foreach (var e in (r["entities"] as JsonArray ?? []).OfType<JsonObject>()) {
                 ents++;
                 var type = (string?) e["type"] ?? "?";
@@ -270,6 +284,9 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
                 ["scenes"] = scenes.Count, ["ok"] = ok, ["failed"] = failed.Count, ["entities"] = ents, ["registered"] = reg, ["unregistered"] = ents - reg,
                 ["types"] = types.Count, ["unregisteredTypes"] = unreg.Count, ["items"] = items, ["itemsWorld"] = itemsWorld, ["itemsPersonal"] = itemsPersonal
             },
+            ["perInstance"] = new JsonObject(perInst.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?) new JsonObject {
+                ["scenes"] = kv.Value.scenes, ["fpsAvg"] = kv.Value.n > 0 ? Math.Round(kv.Value.sum / kv.Value.n, 1) : null, ["fpsMin"] = kv.Value.min > 0 ? Math.Round(kv.Value.min, 1) : null
+            }))),
             ["types"] = new JsonArray(ordered.Select(t => (JsonNode) t).ToArray()),
             ["unregisteredTypes"] = new JsonArray(unreg.Select(t => (JsonNode) t.DeepClone()).ToArray()),
             ["failedScenes"] = failed
@@ -296,6 +313,15 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         sb.AppendLine($"Instances: {string.Join(", ", (agg["instances"] as JsonArray ?? []).Select(x => (string?) x))}. Scenes {t["scenes"]} (ok {t["ok"]}, failed/not run {t["failed"]}). " +
                       $"Entities {t["entities"]}: registered {t["registered"]}, unregistered {t["unregistered"]}. Types {t["types"]} ({t["unregisteredTypes"]} with unregistered members). " +
                       $"Persistent items {t["items"]} (world {t["itemsWorld"]}, personal {t["itemsPersonal"]}). SSMP connected in {agg["ssmpScenes"]} scene(s).");
+        if (agg["perInstance"] is JsonObject pin && pin.Count > 0) {
+            sb.AppendLine();
+            sb.AppendLine("## Performance per instance");
+            sb.AppendLine();
+            sb.AppendLine("| Instance | Scenes | Avg fps (mean of scene samples) | Min fps (worst scene) |");
+            sb.AppendLine("| --- | --- | --- | --- |");
+            foreach (var (k, v) in pin) sb.AppendLine($"| {Hx.Md(k)} | {v?["scenes"]} | {v?["fpsAvg"]?.ToString() ?? "-"} | {v?["fpsMin"]?.ToString() ?? "-"} |");
+        }
+
         sb.AppendLine();
         sb.AppendLine("## Unregistered types (ranked by scenes, then count)");
         sb.AppendLine();

@@ -169,6 +169,7 @@ internal sealed class EntityCommands {
         var includeDead = req.Bool("includeDead") ?? true;
         var nameFilter = req.Str("name");
         var details = req.Bool("details") ?? false;
+        var bossMinHp = req.Int("bossMinHp") ?? 120;
         var ssmp = _plugin.Ssmp.EntityMap();
         var list = new JArray();
         var present = new HashSet<int>();
@@ -184,6 +185,7 @@ internal sealed class EntityCommands {
             }
 
             var d = Describe(hm, ssmp);
+            d["bossLike"] = (bool?) d["isBossGuess"] == true || hm.initHp >= bossMinHp;
             if (details) AddDetails(hm, d);
             Remember(d);
             list.Add(d);
@@ -202,15 +204,39 @@ internal sealed class EntityCommands {
             }
         }
 
+        var battle = BattleSceneActive();
         var result = new JObject {
             ["scene"] = GameCommands.CurrentScene(),
             ["count"] = list.Count,
             ["entities"] = list,
-            ["fightActiveCount"] = list.Count(e => (bool?) e["fightActive"] == true),
+            // Only real bosses count: boss-like (name/BossSceneController) or hp >= bossMinHp (default 120), or an explicit name filter.
+            ["fightActiveCount"] = list.Count(e => (bool?) e["fightActive"] == true && ((bool?) e["bossLike"] == true || nameFilter != null)) + (battle ? 1 : 0),
+            ["battleSceneActive"] = battle,
+            ["activeNonBossCount"] = list.Count(e => (bool?) e["fightActive"] == true && (bool?) e["bossLike"] != true && nameFilter == null),
             ["isSceneHost"] = SafeSceneHost()
         };
         if (destroyed.Count > 0) result["destroyed"] = destroyed;
         return result;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex BattleDone = new(
+        @"^\s*(idle|init|inactive|dormant|wait.*|none|end|ended|complete[d]?|done|finished|dead|disabled|activated|check.*complete.*)\s*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>True when a "Battle Scene" FSM in a loaded scene is in a running state (not idle/finished).</summary>
+    private static bool BattleSceneActive() {
+        try {
+            foreach (var f in UnityEngine.Object.FindObjectsByType<PlayMakerFSM>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)) {
+                if (f == null || !f.gameObject.activeInHierarchy) continue;
+                if (!f.FsmName.Equals("Battle Scene", StringComparison.OrdinalIgnoreCase) && !f.FsmName.Equals("Boss Scene", StringComparison.OrdinalIgnoreCase)) continue;
+                var st = f.ActiveStateName ?? "";
+                if (st.Length > 0 && !BattleDone.IsMatch(st)) return true;
+            }
+        } catch {
+            // best effort
+        }
+
+        return false;
     }
 
     /// <summary>Forget entities of unloaded scenes (called on scene change).</summary>

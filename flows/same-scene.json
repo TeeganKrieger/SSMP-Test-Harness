@@ -29,6 +29,12 @@
               { "path": "${param._}hst.result.game.scene", "op": "ne", "value": "${param.scene}" } ],
       "with": { "on": "${param.host}", "scene": "${param.scene}", "gate": "${param.gate}" } },
     { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "scenes of both", "saveAs": "${param._}both" },
+    // A hero sitting on a bench refuses /tp ("Cannot teleport while sitting at a bench"): stand up first.
+    { "include": "stand-up.json", "if": [ { "path": "${param._}both.${param.client}.result.hero.atBench", "value": true },
+        { "path": "${param._}both.${param.client}.result.game.scene", "op": "ne", "valuePath": "${param._}both.${param.host}.result.game.scene" } ],
+      "with": { "on": "${param.client}" } },
+    { "include": "stand-up.json", "if": { "path": "${param._}both.${param.host}.result.hero.atBench", "value": true },
+      "with": { "on": "${param.host}" } },
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "${param.host}: /set allowteleport true",
       "skip": { "path": "${param._}both.${param.client}.result.game.scene", "valuePath": "${param._}both.${param.host}.result.game.scene" },
       "args": { "text": "/set allowteleport true" } },

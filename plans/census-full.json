@@ -1,0 +1,137 @@
+{
+  "name": "census-full",
+  "description": "Full room census: all confirmed scenes of scenes/all-scenes.txt on 3 instances at once (bring-up, census, save-integrity verify at the end). Run: harness session plans/census-full.json; resume: add --resume (finished scenes are kept in <report dir>/census/census.json).",
+  "vars": {},
+  "instances": [
+    "pc-a",
+    "pc-a-2",
+    "pc-a-3"
+  ],
+  "defaults": {
+    "timeoutMs": 300000,
+    "recover": true,
+    "checkpointEvery": 25,
+    "abortOnSaveChange": true
+  },
+  "rebring": {
+    "pc-a": [
+      {
+        "id": "up-pc-a",
+        "name": "host pc-a slot 1",
+        "flow": "host",
+        "instance": "pc-a",
+        "timeoutMs": 420000,
+        "vars": {
+          "slot": "1",
+          "username": "Host",
+          "fullSync": "true"
+        }
+      }
+    ],
+    "pc-a-2": [
+      {
+        "id": "up-pc-a-2",
+        "name": "join pc-a-2 slot 2",
+        "flow": "join",
+        "instance": "pc-a-2",
+        "timeoutMs": 420000,
+        "vars": {
+          "slot": "2",
+          "username": "Client",
+          "address": "127.0.0.1"
+        }
+      }
+    ],
+    "pc-a-3": [
+      {
+        "id": "up-pc-a-3",
+        "name": "join pc-a-3 slot 3",
+        "flow": "join",
+        "instance": "pc-a-3",
+        "timeoutMs": 420000,
+        "vars": {
+          "slot": "3",
+          "username": "Third",
+          "address": "127.0.0.1"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "id": "integrity-baseline",
+      "name": "save-integrity baseline",
+      "checkpoint": "save-integrity",
+      "mode": "baseline",
+      "instance": "pc-a"
+    },
+    {
+      "id": "up-pc-a",
+      "name": "host pc-a slot 1",
+      "flow": "host",
+      "instance": "pc-a",
+      "timeoutMs": 420000,
+      "vars": {
+        "slot": "1",
+        "username": "Host",
+        "fullSync": "true"
+      }
+    },
+    {
+      "id": "up-pc-a-2",
+      "name": "join pc-a-2 slot 2",
+      "flow": "join",
+      "instance": "pc-a-2",
+      "timeoutMs": 420000,
+      "vars": {
+        "slot": "2",
+        "username": "Client",
+        "address": "127.0.0.1"
+      }
+    },
+    {
+      "id": "up-pc-a-3",
+      "name": "join pc-a-3 slot 3",
+      "flow": "join",
+      "instance": "pc-a-3",
+      "timeoutMs": 420000,
+      "vars": {
+        "slot": "3",
+        "username": "Third",
+        "address": "127.0.0.1"
+      }
+    },
+    {
+      "id": "up-check",
+      "name": "check-pair",
+      "flow": "check-pair",
+      "timeoutMs": 60000,
+      "vars": {
+        "hostInstance": "pc-a",
+        "clientInstance": "pc-a-2",
+        "hostUsername": "Host",
+        "clientUsername": "Client"
+      }
+    },
+    {
+      "id": "census",
+      "name": "census of all scenes (3 instances, resumable)",
+      "flow": "census",
+      "timeoutMs": 5400000,
+      "retries": 0,
+      "vars": {
+        "instances": "pc-a,pc-a-2,pc-a-3",
+        "sceneFile": "all-scenes.txt",
+        "resume": "true",
+        "retryFailed": "false"
+      }
+    },
+    {
+      "id": "integrity-verify",
+      "name": "save-integrity verify",
+      "checkpoint": "save-integrity",
+      "mode": "verify",
+      "instance": "pc-a"
+    }
+  ]
+}

@@ -97,7 +97,16 @@ internal sealed class SsmpCommands {
         if (!AtMainMenu()) throw new HarnessException("wrong_state", "The multiplayer menu can only be opened from the main menu");
         if (Ssmp.MultiplayerMenuOpen() != true) Ssmp.OpenMultiplayerMenu();
         if (req.Bool("wait") ?? true) {
-            while (!req.Cancelled && Ssmp.MultiplayerMenuOpen() != true) yield return null;
+            var t0 = Time.realtimeSinceStartup;
+            var limit = (req.Int("menuTimeoutMs") ?? 10000) / 1000f;
+            while (!req.Cancelled && Ssmp.MultiplayerMenuOpen() != true) {
+                if (Time.realtimeSinceStartup - t0 > limit) {
+                    throw new HarnessException("menu_broken",
+                        $"The SSMP multiplayer menu did not open within {limit:0}s: the main menu is broken (eventSystems {Game.GameCommands.EventSystemCount()}, uiManagers {Game.GameCommands.UiManagerCount()}, buttons {Game.GameCommands.MainMenuButtons()}). Try game/force-menu reload=true, else restart the game.");
+                }
+
+                yield return null;
+            }
         }
 
         req.Result = Ssmp.Status();

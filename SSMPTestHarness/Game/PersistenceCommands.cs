@@ -246,10 +246,32 @@ internal sealed class PersistenceCommands {
             case null: return null;
             case bool or int or float or string: return JToken.FromObject(v);
             case Enum e: return e.ToString();
-            case ICollection c: return $"{v.GetType().Name} (count {c.Count})";
+            case IEnumerable en: return Complex(v, en.Cast<object>().Count());
             default:
-                var s = v.ToString();
-                return s.Length > 120 ? s.Substring(0, 117) + "..." : s;
+                var t = v.GetType();
+                if (t.IsPrimitive || t == typeof(decimal)) return JToken.FromObject(v);
+                return Complex(v, null);
+        }
+    }
+
+    /// <summary>Complex PlayerData values (collections, serializable classes) as JSON; collections as {type,count,items (max 200)}.</summary>
+    private static JToken Complex(object v, int? count) {
+        try {
+            var ser = new Newtonsoft.Json.JsonSerializer { ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore, MaxDepth = 6 };
+            var tok = JToken.FromObject(v, ser);
+            if (count.HasValue || tok is JArray) {
+                var n = count ?? ((JArray) tok).Count;
+                if (tok is JArray a && a.Count > 200) tok = new JArray(a.Take(200));
+                else if (tok is JObject o && o.Count > 200) tok = new JObject(o.Properties().Take(200));
+                return new JObject { ["type"] = v.GetType().Name, ["count"] = n, ["items"] = tok };
+            }
+
+            var text = tok.ToString(Newtonsoft.Json.Formatting.None);
+            if (text.Length > 4000) return new JObject { ["type"] = v.GetType().Name, ["json"] = text.Substring(0, 4000) + "...", ["truncated"] = true };
+            return tok;
+        } catch (Exception e) {
+            var s = v.ToString() ?? "";
+            return new JObject { ["type"] = v.GetType().Name, ["count"] = count, ["text"] = s.Length > 120 ? s.Substring(0, 117) + "..." : s, ["serializeError"] = e.GetType().Name };
         }
     }
 
