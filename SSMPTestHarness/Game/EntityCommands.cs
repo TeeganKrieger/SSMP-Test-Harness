@@ -52,6 +52,10 @@ internal sealed class EntityCommands {
         return sb.ToString();
     }
 
+    private static readonly System.Text.RegularExpressions.Regex IdleState = new(
+        @"^\s*(idle|dormant|inactive|sleep(ing)?|asleep|init|wait(ing)?( for.*)?|rest|pause[d]?|none|dummy|hidden|disabled)\s*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     private JObject Describe(HealthManager hm, Dictionary<GameObject, (ushort id, string role, string type)> ssmp) {
         var go = hm.gameObject;
         var obj = new JObject {
@@ -70,6 +74,15 @@ internal sealed class EntityCommands {
             ["isBossGuess"] = go.name.IndexOf("boss", StringComparison.OrdinalIgnoreCase) >= 0 ||
                               go.GetComponentInParent<BossSceneController>() != null
         };
+
+        // Boss detection: the "Control" FSM (on the entity or its parent) and whether it left its idle/dormant states.
+        var control = go.GetComponents<PlayMakerFSM>().Concat(go.GetComponentsInParent<PlayMakerFSM>(true))
+            .FirstOrDefault(f => f != null && string.Equals(f.FsmName, "Control", StringComparison.OrdinalIgnoreCase));
+        if (control != null) {
+            var st = control.ActiveStateName ?? "";
+            obj["controlState"] = st;
+            obj["fightActive"] = go.activeInHierarchy && !hm.isDead && st.Length > 0 && !IdleState.IsMatch(st);
+        }
 
         // The entity can be the SSMP object itself or a child of it (health managers on sub-objects).
         var t = go.transform;
@@ -186,6 +199,7 @@ internal sealed class EntityCommands {
             ["scene"] = GameCommands.CurrentScene(),
             ["count"] = list.Count,
             ["entities"] = list,
+            ["fightActiveCount"] = list.Count(e => (bool?) e["fightActive"] == true),
             ["isSceneHost"] = SafeSceneHost()
         };
         if (destroyed.Count > 0) result["destroyed"] = destroyed;

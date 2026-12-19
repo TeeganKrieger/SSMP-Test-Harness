@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using BepInEx;
 using BepInEx.Logging;
@@ -76,9 +77,21 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new ActCommands().Register(dispatcher);
             Perf.Attach(Events);
             dispatcher.RegisterSync("hero/godmode",
-                "God mode via the game's own CheatManager.Invincibility = FullInvincible (not saved). Args: on (bool; omit to " +
-                "read). Hits it swallows are logged as harness events 'damage_prevented'. Default off.",
-                req => req.Bool("on") is { } on ? GodMode.Set(on) : GodMode.Status());
+                "God mode via the game's own CheatManager.Invincibility = FullInvincible (not saved). Args: on (bool; aliases enabled/enable/god; omit to " +
+                "read; any other args are rejected). Hits it swallows are logged as harness events 'damage_prevented'. Default off.",
+                req => {
+                    var want = req.Bool("on") ?? req.Bool("enabled") ?? req.Bool("enable") ?? req.Bool("god");
+                    if (want == null) {
+                        var stray = req.Args.Properties().Select(p => p.Name).Where(n => n != "allowDefaultSaves").ToList();
+                        if (stray.Count > 0) throw new HarnessException("bad_args", $"hero/godmode takes 'on' (bool); unknown arg(s): {string.Join(", ", stray)}");
+                        return GodMode.Status();
+                    }
+
+                    var st = GodMode.Set(want.Value);
+                    st["requested"] = want.Value;
+                    if ((bool?) st["god"] != want.Value) throw new HarnessException("godmode_failed", "CheatManager.Invincibility did not change", st);
+                    return st;
+                });
 
             Application.quitting += OnApplicationQuitting;
             Link = new AgentLink(this, Settings, dispatcher, Events, Logger, HelloInfo);
@@ -160,6 +173,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             _lastDead = dead;
         }
 
+        CheckDefaultSaveLoaded(gameState);
+
         if (!Ssmp.Present) return;
         bool? connected = null;
         bool? sceneHost = null;
@@ -180,6 +195,18 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             Events.AddState("ssmp.sceneHost", new JObject { ["isSceneHost"] = sceneHost, ["scene"] = scene });
             _lastSceneHost = sceneHost;
         }
+    }
+
+    private bool _defaultSaveWarned;
+
+    /// <summary>A gameplay state with the default (single-player) save folder active: log default_save_loaded loudly, once per occurrence.</summary>
+    private void CheckDefaultSaveLoaded(string? gameState) {
+        var inGame = gameState is "PLAYING" or "PAUSED" or "CUTSCENE" or "ENTERING_LEVEL" or "EXITING_LEVEL";
+        if (!inGame || !Ssmp.Present) { _defaultSaveWarned = false; return; }
+        if (SaveGuard.IsMultiplayerActive(Ssmp.SaveInfo()) || _defaultSaveWarned) return;
+        _defaultSaveWarned = true;
+        Logger.LogError("default_save_loaded: a game is running with the DEFAULT (single-player) save folder; the harness will not save it (menu/main save=false)");
+        Events.AddState("default_save_loaded", new JObject { ["scene"] = GameCommands.CurrentScene(), ["gameState"] = gameState });
     }
 
     private void OnApplicationQuitting() {

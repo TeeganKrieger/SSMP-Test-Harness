@@ -9,7 +9,8 @@
 // other instance goes to {stagingScene} (Bay_01), {on} re-enters, then the other follows; the scene host is logged.
 // Then (if {enterX} is set) the hero is teleported onto the standable floor at x={enterX} nearest to y={enterY}
 // (give it, e.g. Tut_03 enterY=20 -> arena floor 17.6; default the current height + 2) and walks {enterWalk} units (default -3, i.e. left); up to {waitMs} it waits for a battle-scene
-// or boss FSM to leave its state at entry, prints the changes, "fight started: 1|0", and bossHp: the boss entities
+// or boss FSM to leave its state at entry, prints the changes, "fight started: 1|0" (1 also when an active boss entity's
+// Control FSM is out of its idle/dormant states: entities fightActive/controlState/fightActiveCount), and bossHp: the boss entities
 // (hp) on {on} and, if given, {otherInstance}.
 //   harness flow boss-start --var scene=Tut_03 --var gate=left1 --var bossName="Mossbone Mother" --var enterX=40 \
 //     [--var battleScene="Battle Scene"] [--var world=blackthread] [--var god=true]
@@ -164,12 +165,12 @@
       "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "print": "result.changed", "saveAs": "${param._}bc" },
     { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: ${param.bossName} FSMs now", "if": "${param.bossName}",
       "args": { "name": "${param.bossName}", "compareTo": "boss-enter-boss" }, "print": "result.lines", "saveAs": "${param._}bb" },
+    { "do": "call", "on": "${param.on}", "command": "entities", "name": "bossHp on ${param.on}", "if": "${param.bossName}",
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "saveAs": "${param._}bh" },
     { "do": "log", "skip": "${param.bossName}",
       "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount})" },
     { "do": "log", "if": "${param.bossName}",
-      "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount} + ${${param._}bb.result.changedCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount}, boss FSMs changed: ${${param._}bb.result.changedCount} ${${param._}bb.result.changed})" },
-    { "do": "call", "on": "${param.on}", "command": "entities", "name": "bossHp on ${param.on}", "if": "${param.bossName}",
-      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "saveAs": "${param._}bh" },
+      "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount} + ${${param._}bb.result.changedCount} + ${${param._}bh.result.fightActiveCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount}, boss FSMs changed: ${${param._}bb.result.changedCount} ${${param._}bb.result.changed}, boss entities with Control FSM out of idle/dormant: ${${param._}bh.result.fightActiveCount})" },
     { "do": "call", "on": "${param.otherInstance}", "command": "entities", "name": "bossHp on ${param.otherInstance}",
       "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
       "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "optional": true }

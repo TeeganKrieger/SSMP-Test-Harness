@@ -7,14 +7,19 @@
 // killer=scenehost (default) | nonhost: who deals the killing hit (entities/damage {damage} ignoring invulnerability,
 // up to {hits} times until the boss is dead or gone). A boss with phases/a scripted death may need more hits or
 // the game's own sequence; the flow then fails at the defeat event.
+// restoreAfter=true (default): at the end PlayerData of both players is put back to the "boss-start" snapshot (restoreSnapshot) for
+// blackThreadWorld and {defeatedFlag} (playerdata/restore, in memory + undo log; a snapshot that does not exist on an instance is skipped), so a
+// host that ran boss-start world=normal + serverReset does not stay at blackThreadWorld=false / defeated=false. The server's per-player
+// world data is NOT touched: use boss-restore with defeatedFlag/defeatedValue for that. restoreAfter=false keeps the post-fight state.
 {
   "name": "boss-defeat-shared",
   "description": "Kill the boss with both players in the scene; boss_defeat_shared on the server and the defeated flag true on both.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
-              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}" },
+              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}",
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "20", "timeoutMs": "30000" },
+            "damage": "200", "hits": "20", "timeoutMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ] },
@@ -46,6 +51,12 @@
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both",
       "args": { "names": [ "${param.defeatedFlag}" ] },
       "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
-                 { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": 10000 }
+                 { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": 10000 },
+    { "do": "call", "on": "${param.host}", "command": "playerdata/restore", "name": "${param.host}: PlayerData back to '${param.restoreSnapshot}' (blackThreadWorld, ${param.defeatedFlag})",
+      "if": { "left": "${param.restoreAfter}", "value": "true" }, "optional": true, "print": "result.lines",
+      "args": { "snapshot": "${param.restoreSnapshot}", "match": "^(blackThreadWorld|${param.defeatedFlag})$" } },
+    { "do": "call", "on": "${param.client}", "command": "playerdata/restore", "name": "${param.client}: PlayerData back to '${param.restoreSnapshot}'",
+      "if": { "left": "${param.restoreAfter}", "value": "true" }, "optional": true, "print": "result.lines",
+      "args": { "snapshot": "${param.restoreSnapshot}", "match": "^(blackThreadWorld|${param.defeatedFlag})$" } }
   ]
 }

@@ -19,7 +19,7 @@ internal sealed class SaveIntegrity(IHarnessBackend backend, IReadOnlyDictionary
         var machine = (string?) info?["hello"]?["machine"] ?? instance;
         var dir = Path.Combine(Program.ReportDir(), "save-baselines");
         Directory.CreateDirectory(dir);
-        var file = Path.Combine(dir, $"{Safe(machine)}-{Safe(label)}.json");
+        var file = BaselineFile(machine, label);
         var now = new JsonObject();
         foreach (var folder in new[] { "default", "multiplayer" }) {
             var r = await backend.Call(instance, "saves/hash", new JsonObject { ["folder"] = folder }, 120000);
@@ -67,7 +67,10 @@ internal sealed class SaveIntegrity(IHarnessBackend backend, IReadOnlyDictionary
 
     private static int Count(JsonNode? folder) => (folder?["files"] as JsonArray)?.Count ?? 0;
 
-    private static string Safe(string s) => string.Concat(s.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
+    internal static string BaselineFile(string machine, string label) =>
+        Path.Combine(Program.ReportDir(), "save-baselines", $"{Safe(machine)}-{Safe(label)}.json");
+
+    internal static string Safe(string s) => string.Concat(s.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
 
     /// <summary>"changed NAME (size a -> b)", "added NAME", "removed NAME", by relative name and SHA-256.</summary>
     internal static List<string> Compare(JsonNode? before, JsonNode? after) {

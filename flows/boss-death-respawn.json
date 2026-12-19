@@ -42,7 +42,7 @@
     { "do": "waitEvent", "on": "${param.victim}", "since": "${param._}mark", "name": "${param.victim}: local_death", "saveAs": "${param._}death",
       "match": { "kind": "ssmp-test", "name": "local_death" }, "print": "data", "timeoutMs": 15000 },
     { "do": "waitFor", "on": "${param.victim}", "command": "status", "name": "${param.victim}: PLAYING again at ${${param._}death.data.respawnScene} with full HP",
-      "saveAs": "${param._}back", "optional": true,
+      "saveAs": "${param._}back", "allowDead": true,
       "until": [ { "path": "result.game.scene", "value": "${${param._}death.data.respawnScene}" },
                  { "path": "result.game.gameState", "value": "PLAYING" },
                  { "path": "result.hero", "op": "exists" },
@@ -52,7 +52,9 @@
     { "do": "expectNoEvent", "on": "${param.victim}", "since": "${param._}mark", "name": "${param.victim}: no death_respawn_stuck (fails with its details)",
       "match": { "kind": "ssmp-test", "name": "death_respawn_stuck" }, "withinMs": 300 },
     { "do": "assert", "name": "${param.victim}: respawned (PLAYING, respawn scene, full HP) within ${param.timeoutMs} ms",
-      "that": [ { "path": "${param._}back.result.game.gameState", "value": "PLAYING" } ] },
+      "that": [ { "path": "${param._}back.result.game.gameState", "value": "PLAYING" },
+                { "path": "${param._}back.result.game.scene", "value": "${${param._}death.data.respawnScene}" },
+                { "path": "${param._}back.result.hero.health", "valuePath": "${param._}back.result.hero.maxHealth" } ] },
     { "do": "log", "message": "respawned in ${${param._}back.result.game.scene}, hp ${${param._}back.result.hero.health}/${${param._}back.result.hero.maxHealth}" },
 
     // Scene host hand-over, from the server's point of view.

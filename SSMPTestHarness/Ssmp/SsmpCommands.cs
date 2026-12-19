@@ -140,6 +140,7 @@ internal sealed class SsmpCommands {
                         new JObject { ["saveFolder"] = Ssmp.SaveInfo()["saveDir"] });
                 }
 
+                SaveGuard.Require(Ssmp, req, _plugin.Log);
                 if (AtMainMenu()) UIManager._instance.UIContinueGame(slot);
                 yield break;
             }
@@ -221,6 +222,7 @@ internal sealed class SsmpCommands {
                         throw new HarnessException("bad_args", "At the main menu, ssmp/host needs 'slot' (save to host)");
                     }
 
+                    SaveGuard.Require(Ssmp, req, _plugin.Log);
                     UIManager._instance.UIContinueGame(slot.Value);
                 }
 

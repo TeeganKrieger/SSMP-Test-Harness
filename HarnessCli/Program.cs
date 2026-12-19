@@ -122,6 +122,9 @@ public static class Program {
         await using var hub = new Hub(token);
         await using var server = new DaemonServer(hub, Listen(a), msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"));
         server.Start();
+        using var watchCts = new CancellationTokenSource();
+        _ = Flows.SaveWatch.RunDaemon(hub, msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"), watchCts.Token);
+        if (Daemon.Hub.AllowDefaultSaves) Console.WriteLine("\u001b[1;31mWARNING: HARNESS_ALLOW_DEFAULT_SAVES is set: agents may pass allowDefaultSaves=true\u001b[0m");
         Console.WriteLine($"harness daemon {Version} listening on {server.Prefix} (agents: /agent/, local API: /api/)");
         Console.WriteLine($"token file: {TokenStore.FilePath}");
         var done = new TaskCompletionSource();
@@ -639,6 +642,15 @@ public static class Program {
         Console.WriteLine(summary);
         Console.WriteLine(shotLine);
         Console.WriteLine(TextTokenLine(printed));
+        try {
+            // Default save folder watchdog: re-hash after every flow, red warning on any change vs the baseline.
+            var conn = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
+            var target = instances["game"]?.ToString() ?? conn.FirstOrDefault();
+            if (target != null && flowName != "save-integrity") await Flows.SaveWatch.CheckInstance(backend, target, Console.Out, $"after flow {flowName}");
+        } catch {
+            // watchdog only
+        }
+
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
     }
 

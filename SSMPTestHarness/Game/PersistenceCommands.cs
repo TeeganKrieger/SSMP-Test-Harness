@@ -231,20 +231,7 @@ internal sealed class PersistenceCommands {
 
     // Safety ----------------------------------------------------------------------------------------------------------
 
-    private JObject RequireWritable(CommandRequest req) {
-        var info = _plugin.Ssmp.SaveInfo();
-        var mp = (string?) info["saveFolder"] == "multiplayer" && (bool?) info["separateSaves"] == true;
-        if (mp) return info;
-        if (req.Bool("allowDefaultSaves") == true) {
-            _plugin.Log.LogWarning($"[{req.Command}] writing with allowDefaultSaves=true (save folder: {info["saveFolder"] ?? "unknown"})");
-            return info;
-        }
-
-        throw new HarnessException("unsafe_save_folder",
-            $"{req.Command} refused: SSMP's separate multiplayer save folder is not active (saveFolder={info["saveFolder"] ?? "unknown"}, " +
-            $"separateSaves={info["separateSaves"] ?? "unknown"}). Host/join first, or pass allowDefaultSaves=true (DANGEROUS: " +
-            "the change is saved into the normal save slot).", info);
-    }
+    private JObject RequireWritable(CommandRequest req) => SaveGuard.Require(_plugin.Ssmp, req, _plugin.Log);
 
     // PlayerData ------------------------------------------------------------------------------------------------------
 

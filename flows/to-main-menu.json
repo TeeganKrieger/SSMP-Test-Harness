@@ -4,6 +4,7 @@
 // outside a scene transition; if the game is still not at the main menu (e.g. stuck in EXITING_LEVEL), game/force-menu
 // (ReturnToMainMenu without saving, then the game's emergency return). Still connected or hosting:
 // ssmp/disconnect with stopServer. SSMP multiplayer menu open: closed like pressing Pause in it.
+// menu/main never saves while the default save folder is active (plugin: default_saves_protected rules, default_save_loaded).
 // Verified via status: MAIN_MENU, not connected, not hosting and, with SSMP's SeparateMultiplayerSaves, the default
 // save folder active again (ssmp.saveFolder != "multiplayer"; SSMP logs save_location_changed active=default).
 {

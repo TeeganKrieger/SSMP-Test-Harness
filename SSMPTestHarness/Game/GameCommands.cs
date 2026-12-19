@@ -45,8 +45,10 @@ internal sealed class GameCommands {
         d.RegisterSync("input/actions", "List injectable action names.",
             _ => new JArray(InputInjector.ActionNames.Cast<object>().ToArray()));
         d.Register("save/load",
-            "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false.", SaveLoad);
-        d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true.", MainMenu);
+            "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false, ensureMultiplayer=true " +
+            "(opens SSMP's multiplayer menu to swap to the multiplayer save folder first), allowDefaultSaves=false (refused with " +
+            "default_saves_protected unless the multiplayer folder is active).", SaveLoad);
+        d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true. Never saves while the default save folder is active (save forced false, default_save_loaded logged).", MainMenu);
         d.Register("game/force-menu",
             "Recovery: back to the main menu even mid-transition (e.g. stuck in EXITING_LEVEL after a hung teleport). Stage 1: " +
             "allow fetch+activation of the pending GameManager.sceneLoad (a fetched scene waiting with allowSceneActivation=false " +
@@ -469,6 +471,11 @@ internal sealed class GameCommands {
             throw new HarnessException("wrong_state", $"save/load needs the main menu (state is {gm.GameState})");
         }
 
+        if (!SaveGuard.Allowed(_plugin.Ssmp, req, out _) && (req.Bool("ensureMultiplayer") ?? true)) {
+            yield return EnsureMultiplayerFolder(req);
+        }
+
+        SaveGuard.Require(_plugin.Ssmp, req, _plugin.Log);
         var via = (req.Str("via") ?? "ui").ToLowerInvariant();
         switch (via) {
             case "ui":
@@ -500,6 +507,22 @@ internal sealed class GameCommands {
         req.Result = new JObject { ["slot"] = slot, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
     }
 
+    /// <summary>Opens SSMP's multiplayer menu (its handler swaps to the multiplayer save folder) and waits for the swap.</summary>
+    private IEnumerator EnsureMultiplayerFolder(CommandRequest req) {
+        if (!_plugin.Ssmp.Present) yield break; // Require() then refuses
+        if (_plugin.Ssmp.MultiplayerMenuOpen() != true) _plugin.Ssmp.OpenMultiplayerMenu();
+        var start = Time.realtimeSinceStartup;
+        while (!req.Cancelled && Time.realtimeSinceStartup - start < 15f) {
+            if (SaveGuard.IsMultiplayerActive(_plugin.Ssmp.SaveInfo())) {
+                yield return new WaitForSecondsRealtime(0.5f);
+                yield break;
+            }
+
+            yield return null;
+        }
+        // not swapped: SaveGuard.Require throws default_saves_protected next
+    }
+
     private IEnumerator MainMenu(CommandRequest req) {
         var gm = RequireGm();
         if (gm.GameState == GameState.MAIN_MENU) {
@@ -508,14 +531,24 @@ internal sealed class GameCommands {
         }
 
         InputInjector.Clear();
-        gm.StartCoroutine(gm.ReturnToMainMenu(req.Bool("save") ?? true));
+        var saveRequested = req.Bool("save") ?? true;
+        var save = saveRequested && GuardedSave(req);
+        gm.StartCoroutine(gm.ReturnToMainMenu(save));
         if (req.Bool("wait") ?? true) {
             while (!req.Cancelled && (GM.UnsafeInstance == null || GM.UnsafeInstance.GameState != GameState.MAIN_MENU)) {
                 yield return null;
             }
         }
 
-        req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString() };
+        req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["saved"] = save, ["saveSuppressed"] = saveRequested && !save };
+    }
+
+    /// <summary>False (and a loud default_save_loaded log) when a save would go to the default folder.</summary>
+    private bool GuardedSave(CommandRequest req) {
+        if (SaveGuard.Allowed(_plugin.Ssmp, req, out var info)) return true;
+        _plugin.Log.LogError($"default_save_loaded: [{req.Command}] a game is loaded from the DEFAULT save folder (saveFolder={info["saveFolder"] ?? "unknown"}); leaving WITHOUT saving");
+        _plugin.Events.AddState("default_save_loaded", new JObject { ["command"] = req.Command, ["saveFolder"] = info["saveFolder"], ["scene"] = CurrentScene() });
+        return false;
     }
 
     private static readonly System.Reflection.BindingFlags AnyInstance =
@@ -640,7 +673,7 @@ internal sealed class GameCommands {
             // ignore
         }
 
-        var save = req.Bool("save") ?? false;
+        var save = (req.Bool("save") ?? false) && GuardedSave(req);
         var start = Time.realtimeSinceStartup;
         var escalate = (req.Int("escalateMs") ?? 20000) / 1000f;
         // Stage 1: unblock a pending scene load, then the game's own ReturnToMainMenu (no game-state guard).

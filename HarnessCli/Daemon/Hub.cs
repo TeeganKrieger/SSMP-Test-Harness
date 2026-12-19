@@ -351,6 +351,10 @@ public sealed class Hub : IAsyncDisposable {
         _sessions.Values.FirstOrDefault(s =>
             !s.Closed && string.Equals(s.Instance, name, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Daemon-side switch (env HARNESS_ALLOW_DEFAULT_SAVES=1, default off): only then is an agent's allowDefaultSaves arg passed on.</summary>
+    public static bool AllowDefaultSaves { get; } =
+        Environment.GetEnvironmentVariable("HARNESS_ALLOW_DEFAULT_SAVES") is "1" or "true" or "yes";
+
     /// <summary>Sends a command and waits for the response. Always returns {ok, result|error, durationMs}.</summary>
     public async Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs,
         CancellationToken ct = default) {
@@ -359,6 +363,11 @@ public sealed class Hub : IAsyncDisposable {
         if (session == null) {
             return Error("instance_not_connected",
                 $"No game instance named '{instance}' is connected (connected: {string.Join(", ", _sessions.Values.Where(s => !s.Closed).Select(s => s.Instance))})");
+        }
+
+        if (!AllowDefaultSaves && args != null && args.ContainsKey("allowDefaultSaves")) {
+            args = (JsonObject) args.DeepClone();
+            args.Remove("allowDefaultSaves"); // the plugin guard (default_saves_protected) then cannot be overridden by an agent
         }
 
         var cmd = new PendingCommand {
