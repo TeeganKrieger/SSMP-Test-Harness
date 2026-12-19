@@ -22,8 +22,6 @@ internal static class PlanGen {
     }
 
     // --- shared ---------------------------------------------------------------------------------------------------
-    private static readonly string[] DefaultNames = ["Host", "Client", "Third", "Fourth", "Fifth", "Sixth"];
-
     private static (List<(string name, string host, string client)> pairs, List<string> all) PairsOf(Args a) {
         var pairs = Pairs.Parse(a.Option("pairs") ?? "pc-a:pc-a-2");
         var all = pairs.SelectMany(p => new[] { p.host, p.client }).ToList();
@@ -62,7 +60,8 @@ internal static class PlanGen {
         var slots = (a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
         var names = (a.Option("usernames") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
         string Slot(int i) => i < slots.Count ? slots[i] : (i + 1).ToString();
-        string User(int i) => i < names.Count ? names[i] : DefaultNames[Math.Min(i, DefaultNames.Length - 1)];
+        // Not given (--usernames A,B,C): "" = each instance's own SSMP settings name (never invented names like Host/Client).
+        string User(int i) => i < names.Count ? names[i] : "";
         var steps = new List<JsonObject>();
         var rebring = new JsonObject();
         var hostStep = FlowStep("up-" + all[0], $"host {all[0]} slot {Slot(0)}", "host", new JsonObject { ["slot"] = Slot(0), ["username"] = User(0), ["fullSync"] = "true" }, all[0], 420000);
@@ -98,6 +97,11 @@ internal static class PlanGen {
     private static JsonObject Bringup(Args a) => BringupPlan(a);
 
     // --- entity matrix ---------------------------------------------------------------------------------------------
+    /// <summary>
+    /// One step per ACTIVE entity type (active at census sample time), ordered by type. Representative scene per type: an
+    /// entity of the type active there, few other active enemies, loaded fast (census "ms"); registered ones preferred. The
+    /// scene is passed as preferScene (entity-type-check falls back to other census scenes if it fails there).
+    /// </summary>
     private static JsonObject EntityMatrix(Args a) {
         var census = a.Option("census") ?? Path.Combine(Program.ReportDir(), "census", "census.json");
         if (!File.Exists(census)) throw new CliError($"census file {census} not found (run `harness flow census` first, or pass --census FILE)");
@@ -108,22 +112,52 @@ internal static class PlanGen {
         Prelude(plan, steps, all, a);
         var only = (a.Option("types") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unplanned = new JsonArray();
+        // type -> best (scene, entity) by (registered first, fewest other active entities, fastest load).
+        var best = new SortedDictionary<string, (string scene, string gate, JsonObject ent, int others, long ms, bool reg)>(StringComparer.Ordinal);
+        var inactiveOnly = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (sname, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
+            if (node is not JsonObject r || (string?) r["status"] != "ok") continue;
+            var ents = (r["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var active = ents.Where(e => (bool?) e["active"] != false && (bool?) e["isDead"] != true).ToList();
+            long ms = (long?) r["ms"] ?? long.MaxValue;
+            foreach (var e in ents) {
+                var type = (string?) e["type"] ?? "?";
+                if (!active.Contains(e)) { inactiveOnly.Add(type); continue; }
+                var cand = (sname, (string?) r["gate"] ?? "left1", e, active.Count - 1, ms, (bool?) e["registered"] == true);
+                if (!best.TryGetValue(type, out var cur) || Better(cand, cur)) best[type] = cand;
+            }
+        }
+
+        foreach (var t in inactiveOnly.Where(t => !best.ContainsKey(t)).OrderBy(x => x, StringComparer.Ordinal)) unplanned.Add(new JsonObject { ["type"] = t, ["reason"] = "never active in the census (inactive/pooled only)" });
         var n = 0;
-        foreach (var t in (doc["types"] as JsonArray ?? []).OfType<JsonObject>()) {
-            var type = (string) t["type"]!;
+        var bossGuess = new HashSet<string>((doc["types"] as JsonArray ?? []).OfType<JsonObject>().Where(t => (bool?) t["bossGuess"] == true).Select(t => (string) t["type"]!));
+        foreach (var (type, b) in best) {
             if (only.Count > 0 && !only.Contains(type)) continue;
-            if (a.Flag("only-registered") && (int) t["registeredCount"]! == 0) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not registered (--only-registered)" }); continue; }
-            if (a.Flag("skip-boss") && (bool?) t["bossGuess"] == true) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "boss (use boss-matrix)" }); continue; }
+            if (a.Flag("only-registered") && !b.reg) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not registered (--only-registered)" }); continue; }
+            if (a.Flag("skip-boss") && bossGuess.Contains(type)) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "boss (use boss-matrix)" }); continue; }
             var id = $"ent-{++n:000}-{System.Text.RegularExpressions.Regex.Replace(type, @"[^A-Za-z0-9]", "")}";
-            steps.Add(FlowStep(id, type, "entity-type-check", new JsonObject {
-                ["type"] = type, ["census"] = Path.GetFullPath(census), ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}",
+            steps.Add(FlowStep(id, $"{type} @ {b.scene}", "entity-type-check", new JsonObject {
+                ["type"] = type, ["census"] = Path.GetFullPath(census), ["preferScene"] = b.scene, ["gate"] = b.gate, ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}",
                 ["observeMs"] = a.Option("observe-ms") ?? "10000"
             }, null, int.Parse(a.Option("step-timeout") ?? "240000"), "pairs"));
         }
 
+        var perCheckS = (int.Parse(a.Option("observe-ms") ?? "10000") / 1000.0) + 45; // 2 scene loads + settle + observe + damage/kill + 3 s no-repeat check
+        var bring = a.Flag("no-bringup") ? 0 : 240.0 * all.Count;
+        var estMin = (bring + n * perCheckS / pairs.Count) / 60.0;
+        plan["description"] = $"{plan["description"]} {n} ACTIVE entity type(s), one representative scene each, ordered by type; {pairs.Count} pair(s); estimated {estMin:0} min (about {perCheckS:0} s per type per pair + bring-up).";
+        plan["estimate"] = new JsonObject { ["types"] = n, ["pairs"] = pairs.Count, ["secondsPerTypePerPair"] = Math.Round(perCheckS), ["minutes"] = Math.Round(estMin) };
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
+        Console.WriteLine($"entity-matrix: {n} active type(s), {pairs.Count} pair(s), estimated duration about {estMin:0} min ({estMin / 60:0.0} h)");
         return plan;
+    }
+
+    private static bool Better((string scene, string gate, JsonObject ent, int others, long ms, bool reg) a, (string scene, string gate, JsonObject ent, int others, long ms, bool reg) b) {
+        if (a.reg != b.reg) return a.reg;
+        if (a.others != b.others) return a.others < b.others;
+        if (a.ms != b.ms) return a.ms < b.ms;
+        return string.CompareOrdinal(a.scene, b.scene) < 0;
     }
 
     // --- boss matrix -----------------------------------------------------------------------------------------------

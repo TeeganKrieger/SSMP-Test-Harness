@@ -115,7 +115,11 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             res[^1] = (res[^1].c, res[^1].score + ents.Count);
         }
 
-        return res.OrderBy(x => x.score).Select(x => x.c).ToList();
+        var ordered = res.OrderBy(x => x.score).Select(x => x.c).ToList();
+        // preferScene (entity-matrix plans): the representative scene first, the other census scenes as fallback.
+        var prefer = V("preferScene");
+        if (prefer.Length > 0) ordered = ordered.OrderBy(c => string.Equals(c.scene, prefer, StringComparison.Ordinal) ? 0 : 1).ToList();
+        return ordered;
     }
 
     private static bool Matches(JsonObject e, string type) =>

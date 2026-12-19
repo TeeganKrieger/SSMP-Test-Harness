@@ -45,9 +45,6 @@ Aqueduct_02  # Aqueduct
 Aqueduct_03  # Aqueduct
 Aqueduct_04  # Aqueduct
 Aqueduct_05  # Aqueduct
-Aqueduct_05_caravan  # Aqueduct
-Aqueduct_05_festival  # Aqueduct
-Aqueduct_05_pre  # Aqueduct
 Aqueduct_06  # Aqueduct
 Aqueduct_07  # Aqueduct
 Aqueduct_08  # Aqueduct
@@ -120,7 +117,6 @@ Bone_East_04c  # Bone
 Bone_East_05  # Bone
 Bone_East_07  # Bone
 Bone_East_08  # Bone
-Bone_East_08_boss_beastfly  # boss/arena room (still loadable; census tags it)
 Bone_East_09  # Bone
 Bone_East_09b  # Bone
 Bone_East_10  # Bone
@@ -178,7 +174,6 @@ Cog_10  # Cog
 Cog_10_Destroyed  # Cog
 Cog_Bench  # Cog
 Cog_Dancers  # Cog
-Cog_Dancers_boss  # boss/arena room (still loadable; census tags it)
 Coral_02  # Coral
 Coral_03  # Coral
 Coral_10  # Coral
@@ -273,7 +268,6 @@ Greymoor_05  # Greymoor
 Greymoor_06  # Greymoor
 Greymoor_07  # Greymoor
 Greymoor_08  # Greymoor
-Greymoor_08_caravan  # Greymoor
 Greymoor_10  # Greymoor
 Greymoor_11  # Greymoor
 Greymoor_12  # Greymoor
@@ -293,7 +287,6 @@ Hang_02  # Hang
 Hang_03  # Hang
 Hang_03_top  # Hang
 Hang_04  # Hang
-Hang_04_boss  # boss/arena room (still loadable; census tags it)
 Hang_06  # Hang
 Hang_06_bank  # Hang
 ?Hang_06b  # dll-only
@@ -508,7 +501,6 @@ Under_23  # Under
 Under_27  # Under
 Ward_01  # Ward
 Ward_02  # Ward
-Ward_02_boss  # boss/arena room (still loadable; census tags it)
 Ward_02b  # Ward
 Ward_03  # Ward
 Ward_04  # Ward

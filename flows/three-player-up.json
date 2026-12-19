@@ -15,7 +15,7 @@
   },
   "vars": {
     "hostInstance": "pc-a", "clientInstance": "pc-a-2", "thirdInstance": "pc-a-3", "hostSlot": 1, "clientSlot": 2, "thirdSlot": 3,
-    "hostUsername": "Saltymate8", "clientUsername": "Fiance", "thirdUsername": "Third", "port": 26960, "importAnswer": "skip",
+    "hostUsername": "", "clientUsername": "", "thirdUsername": "", "port": 26960, "importAnswer": "skip",
     "joinNewGame": false, "adoptStory": ""
   },
   "steps": [

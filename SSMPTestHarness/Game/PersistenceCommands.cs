@@ -266,8 +266,16 @@ internal sealed class PersistenceCommands {
                 return new JObject { ["type"] = v.GetType().Name, ["count"] = n, ["items"] = tok };
             }
 
+            // A serializable object holding exactly one list (e.g. DiscoveredLocations {savedData: [...]}): add its length as "count".
+            int? listCount = null;
+            if (tok is JObject obj) {
+                var lists = obj.Properties().Where(p => p.Value is JArray).ToList();
+                if (lists.Count == 1 && obj["count"] == null) listCount = ((JArray) lists[0].Value).Count;
+            }
+
             var text = tok.ToString(Newtonsoft.Json.Formatting.None);
-            if (text.Length > 4000) return new JObject { ["type"] = v.GetType().Name, ["json"] = text.Substring(0, 4000) + "...", ["truncated"] = true };
+            if (text.Length > 4000) return new JObject { ["type"] = v.GetType().Name, ["count"] = listCount, ["json"] = text.Substring(0, 4000) + "...", ["truncated"] = true };
+            if (listCount.HasValue) ((JObject) tok)["count"] = listCount.Value;
             return tok;
         } catch (Exception e) {
             var s = v.ToString() ?? "";

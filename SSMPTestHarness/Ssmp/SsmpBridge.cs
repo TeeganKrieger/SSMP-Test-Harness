@@ -285,6 +285,17 @@ internal sealed class SsmpBridge {
         InvokeMethod(ui, m, address, port, username, t, null);
     }
 
+    /// <summary>The username in this instance's SSMP settings (ModSettings.Username), null if unavailable.</summary>
+    public string? SettingsUsername() {
+        try {
+            var settings = Get(RequireUiManager(), "_modSettings") ?? Get(RequireClientManager(), "_modSettings");
+            var v = settings?.GetType().GetProperty("Username", All)?.GetValue(settings) as string;
+            return string.IsNullOrEmpty(v) ? null : v;
+        } catch (Exception) {
+            return null;
+        }
+    }
+
     /// <summary>
     /// What SSMP's own Connect/Host buttons do before raising the request (ConnectInterface.SaveConnectionSettings):
     /// ModSettings.Username = name; ModSettings.Save() (this instance slot's settings file), so that later menu-only

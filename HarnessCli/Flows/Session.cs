@@ -36,6 +36,8 @@ internal sealed class Session {
     private readonly SemaphoreSlim _checkpointGate = new(1, 1);
     private bool _retryFailed;
     private HashSet<string>? _only;
+    /// <summary>Steps whose flow keeps its own per-item state (census): --retry-failed re-runs them even when finished, so they retry their failed items.</summary>
+    private readonly HashSet<string> _itemRetrySteps = new();
 
     private static readonly HashSet<string> Terminal = ["pass", "fail", "timeout", "error", "skipped-dead", "skipped-abort", "skipped-group"];
 
@@ -90,6 +92,8 @@ internal sealed class Session {
             Validate(steps[i]);
         }
 
+        foreach (var st0 in steps) if ((string?) st0["flow"] == "census") _itemRetrySteps.Add((string) st0["id"]!);
+        FlowContext.ForceRecover = ForceRecover;
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), "sessions");
         Directory.CreateDirectory(dir);
         _statePath = a.Option("state") ?? Path.Combine(dir, $"{name}.state.json");
@@ -182,7 +186,7 @@ internal sealed class Session {
         string? s;
         lock (_lock) s = (string?) (((JsonObject) _state["steps"]!)[id] as JsonObject)?["status"];
         if (s == null) return false;
-        if (_retryFailed && s is "fail" or "timeout" or "error" or "skipped-dead" or "skipped-abort") return false;
+        if (_retryFailed && (s is "fail" or "timeout" or "error" or "skipped-dead" or "skipped-abort" || (_itemRetrySteps.Contains(id) && s == "pass"))) return false;
         return Terminal.Contains(s);
     }
 
@@ -373,6 +377,7 @@ internal sealed class Session {
         var name = Str(step["flow"]);
         var vars = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (k, v) in step["vars"] as JsonObject ?? new JsonObject()) vars[k] = Str(v);
+        if (_retryFailed && name == "census") vars["retryFailed"] = "true"; // re-run the failed scenes of the finished census
         var instances = new JsonObject();
         if (step["instance"] != null) instances["game"] = Str(step["instance"]);
         foreach (var (k, v) in step["instances"] as JsonObject ?? new JsonObject()) instances[k] = Str(v);
@@ -415,24 +420,41 @@ internal sealed class Session {
             await Hx.Call(_backend, i, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 10000);
             await Task.Delay(6000);
             if (await Health(i) == null) { _out.WriteLine($"       recover {i}: /unstick fixed it"); anyFixed = true; continue; }
-            var fr = new FlowResult();
-            FlowContext.Current = fr;
-            var r = "error";
-            try { r = await Program.RunFlowAny(_backend, "to-main-menu", new Dictionary<string, string>(), new JsonObject { ["game"] = i }, TextWriter.Null, 180000); } catch (Exception e) when (e is CliError or HubException or HttpRequestException) { }
-            if (r != "passed") { MarkDead(i, "to-main-menu failed"); continue; }
-            var rebring = (_plan["rebring"] as JsonObject)?[i] as JsonArray;
-            var okAll = true;
-            foreach (var rs in (rebring ?? []).OfType<JsonObject>()) {
-                var s = (JsonObject) Interp(rs, unitVars ?? new Dictionary<string, string>())!;
-                var (stt, f2) = await Execute(s, unitVars ?? new Dictionary<string, string>(), (int?) s["timeoutMs"] ?? 600000, CancellationToken.None);
-                if (stt != "pass") { okAll = false; _out.WriteLine($"       rebring {i}: {Describe(s)} -> {stt}: {f2.Evidence}"); break; }
-            }
-
-            if (!okAll) MarkDead(i, "rebring failed");
-            else { anyFixed = true; _out.WriteLine($"       recover {i}: back via to-main-menu{(rebring?.Count > 0 ? " + rebring" : "")}"); }
+            if (await ToMenuAndRebring(i, unitVars)) anyFixed = true;
         }
 
         return anyFixed;
+    }
+
+    /// <summary>to-main-menu, then the plan's rebring steps for the instance; marks it dead when that fails. True if the instance is back.</summary>
+    private async Task<bool> ToMenuAndRebring(string i, Dictionary<string, string>? unitVars) {
+        FlowContext.Ct = CancellationToken.None;
+        var fr = new FlowResult();
+        FlowContext.Current = fr;
+        var r = "error";
+        try { r = await Program.RunFlowAny(_backend, "to-main-menu", new Dictionary<string, string>(), new JsonObject { ["game"] = i }, TextWriter.Null, 180000); } catch (Exception e) when (e is CliError or HubException or HttpRequestException) { }
+        if (r != "passed") { MarkDead(i, "to-main-menu failed"); return false; }
+        var rebring = (_plan["rebring"] as JsonObject)?[i] as JsonArray;
+        foreach (var rs in (rebring ?? []).OfType<JsonObject>()) {
+            var s = (JsonObject) Interp(rs, unitVars ?? new Dictionary<string, string>())!;
+            var (stt, f2) = await Execute(s, unitVars ?? new Dictionary<string, string>(), (int?) s["timeoutMs"] ?? 600000, CancellationToken.None);
+            if (stt != "pass") {
+                _out.WriteLine($"       rebring {i}: {Describe(s)} -> {stt}: {f2.Evidence}");
+                MarkDead(i, "rebring failed");
+                return false;
+            }
+        }
+
+        _out.WriteLine($"       recover {i}: back via to-main-menu{(rebring?.Count > 0 ? " + rebring" : "")}");
+        return true;
+    }
+
+    /// <summary>For flows running inside a session step (census load watchdog): force an instance back (to-main-menu + rebring), no health check first.</summary>
+    private async Task<bool> ForceRecover(string instance) {
+        if (_dead.Contains(instance)) return false;
+        var ok = await ToMenuAndRebring(instance, null);
+        Save();
+        return ok;
     }
 
     private void MarkDead(string i, string why) {
@@ -447,7 +469,7 @@ internal sealed class Session {
         if (!Hx.Ok(st)) return $"status failed ({Hx.Err(st)})";
         var g = Hx.R(st)?["game"];
         var gs = (string?) g?["gameState"];
-        if ((bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING") return $"stuck in {gs}/transition";
+        if ((bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING" or "ENTERING_LEVEL") return $"stuck in {gs}/transition";
         if (gs == "MAIN_MENU") return "at the main menu";
         var ssmp = Hx.R(st)?["ssmp"];
         if (ssmp?["present"] is JsonValue p && (bool?) p == true && (bool?) ssmp["connected"] != true) return "SSMP not connected";

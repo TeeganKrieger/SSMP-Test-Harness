@@ -728,10 +728,36 @@ internal sealed class GameCommands {
         return removed;
     }
 
+    /// <summary>Back out of SSMP's menus (slot selection, multiplayer menu) and, if the main menu screen is still empty, UIManager.UIGoToMainMenu. Waits up to 5 s for buttons.</summary>
+    private IEnumerator RepairMenu(JArray steps) {
+        var ui = UIManager._instance;
+        if (ui == null) { steps.Add("repair: no UIManager"); yield break; }
+        try {
+            if (_plugin.Ssmp.Present) {
+                if (ui.menuState == GlobalEnums.MainMenuState.SAVE_PROFILES) { _plugin.Ssmp.SaveMenuBack(); steps.Add("repair: SSMP slot selection Back"); }
+                if (_plugin.Ssmp.MultiplayerMenuOpen() == true) { _plugin.Ssmp.CloseMultiplayerMenu(); steps.Add("repair: closed SSMP multiplayer menu"); }
+            }
+        } catch (Exception e) {
+            steps.Add("repair: SSMP back failed: " + e.Message);
+        }
+
+        var t0 = Time.realtimeSinceStartup;
+        while (Time.realtimeSinceStartup - t0 < 1.5f && (MainMenuButtonCount() ?? 0) == 0) yield return null;
+        if ((MainMenuButtonCount() ?? 0) == 0) {
+            try { ui.UIGoToMainMenu(); steps.Add($"repair: UIGoToMainMenu (menuState was {ui.menuState})"); } catch (Exception e) { steps.Add("repair: UIGoToMainMenu failed: " + e.Message); }
+            t0 = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - t0 < 5f && (MainMenuButtonCount() ?? 0) == 0) yield return null;
+        }
+
+        steps.Add($"repair: mainMenuButtons {MainMenuButtonCount()}, menuState {ui.menuState}");
+    }
+
     private IEnumerator ForceMenu(CommandRequest req) {
         var gm = RequireGm();
         var before = TransitionDiagnostics(gm);
-        if (gm.GameState == GameState.MAIN_MENU && !(req.Bool("reload") ?? false)) {
+        // A main menu without buttons / left in a sub-menu (e.g. SSMP's slot selection after a failed host) is repaired here even without reload=true.
+        var menuBroken = gm.GameState == GameState.MAIN_MENU && (MenuBroken() == true || (UIManager._instance != null && UIManager._instance.menuState != GlobalEnums.MainMenuState.MAIN_MENU));
+        if (gm.GameState == GameState.MAIN_MENU && !(req.Bool("reload") ?? false) && !menuBroken) {
             req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount() };
             yield break;
         }
@@ -740,6 +766,13 @@ internal sealed class GameCommands {
             // reload=true: the menu is up but broken (no buttons): reload Menu_Title and wait until it has buttons.
             var rs = new JArray();
             InputInjector.Clear();
+            // First the cheap repair: leave SSMP's menus / slot selection and go back to the main menu screen.
+            yield return RepairMenu(rs);
+            if (!(req.Bool("reload") ?? false) && MenuBroken() != true) {
+                req.Result = new JObject { ["repaired"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount(), ["uiManagers"] = UiManagerCount(), ["before"] = before };
+                yield break;
+            }
+
             ResetTransitionState(gm, rs);
             try { gm.LoadScene("Menu_Title"); rs.Add("GameManager.LoadScene(Menu_Title)"); } catch (Exception e) { rs.Add("LoadScene failed: " + e.Message); }
             var t0 = Time.realtimeSinceStartup;
@@ -749,6 +782,7 @@ internal sealed class GameCommands {
             var removed = DedupeUi();
             foreach (var x in removed) rs.Add("removed duplicate " + x);
             if (removed.Count > 0) _plugin.Log.LogWarning($"[game/force-menu] reload: {string.Join("; ", removed.Select(x => (string?) x))}");
+            if ((MainMenuButtonCount() ?? 0) == 0) yield return RepairMenu(rs); // the reload can leave the persistent UIManager in a sub-menu state
             req.Result = new JObject { ["reloaded"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount(), ["uiManagers"] = UiManagerCount(), ["removedDuplicates"] = removed, ["before"] = before };
             yield break;
         }

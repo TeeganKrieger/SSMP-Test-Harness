@@ -9,7 +9,7 @@
   "params": {
     "on": "game", "slot": "${slot}", "importAnswer": "${importAnswer}", "scene": "${scene}", "gate": "${gate}"
   },
-  "vars": { "slot": 1, "importAnswer": "skip", "scene": "Bone_04", "gate": "left1", "username": "Host" },
+  "vars": { "slot": 1, "importAnswer": "skip", "scene": "Bone_04", "gate": "left1", "username": "" },
   "steps": [
     { "include": "reset.json", "with": { "on": "${param.on}" } },
     { "include": "host.json", "with": { "on": "${param.on}", "slot": "${param.slot}", "fullSync": true,

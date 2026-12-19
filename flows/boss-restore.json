@@ -18,7 +18,7 @@
               "port": "${port}" },
   "vars": { "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "true",
             "defeatedFlag": "", "defeatedValue": "true",
-            "save": "false", "hostSlot": 1, "hostUsername": "Host", "clientSlot": 2, "clientUsername": "Client", "port": 26960 },
+            "save": "false", "hostSlot": 1, "hostUsername": "", "clientSlot": 2, "clientUsername": "", "port": 26960 },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData changes since '${param.snapshot}'",
       "args": { "diff": "changes", "snapshot": "${param.snapshot}" }, "print": "result.changes", "optional": true },

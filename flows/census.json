@@ -10,6 +10,13 @@
 //   harness flow census [--var instances=pc-a,pc-a-2] [--var sceneFile=all-scenes.txt|live|PATH] [--var scenes=A,B:gate]
 //     [--var includeUnverified=true] [--var includeExcluded=true] [--var maxScenes=20] [--var startAt=Bone_04] [--var retryFailed=true]
 // sceneFile=live asks the running game (scenes/list). all-scenes.txt: "!" = excluded (menu/cutscene/memory/boss rush), "?" = unverified.
+// Load watchdog (sceneWatchdogMs, default 60 s for scene/load + arrival): a scene that hangs the loader (instance stuck in ENTERING_LEVEL
+// etc.) is aborted via to-main-menu + the session plan's rebring steps for that instance, recorded as status "unloadable" (not a
+// failure; skipped on resume unless retryUnloadable=true) and the instance carries on. Known hangers (*_boss, *_caravan, *_festival,
+// *_pre variants) are not in all-scenes.txt but in scenes/unloadable-scenes.txt (sceneFile=unloadable-scenes.txt, or includeUnloadable=true).
+// Entities are split active / inactive (pooled "(Clone)" ones counted separately) in census.json (types[].activeCount etc.) and census.md.
+// fps is sampled after the settle period (perf window = settle), so the load frames do not count.
+// reaggregate=true: no instances needed; rewrites census.json/census.md from the scenes already recorded (new report layout).
 // Without an SSMP connection every entity is "unregistered" (ssmpConnected=false is recorded): connect the instances first.
 {
   "name": "census",
@@ -17,6 +24,6 @@
   "multiInstance": true,
   "description": "Room census over many scenes with N concurrent instances: entities (SSMP registered?), persistent items -> census.json/md. Resumable.",
   "vars": { "instances": "", "sceneFile": "all-scenes.txt", "scenes": "", "startAt": "", "maxScenes": "0", "includeUnverified": "false", "includeExcluded": "false",
-            "settleMs": "2500", "loadTimeoutMs": "60000", "out": "", "resume": "true", "retryFailed": "false", "god": "true", "items": "true",
+            "settleMs": "2500", "loadTimeoutMs": "60000", "out": "", "resume": "true", "retryFailed": "false", "god": "true", "sceneWatchdogMs": "60000", "includeUnloadable": "false", "retryUnloadable": "false", "reaggregate": "false", "items": "true",
             "safeScene": "Bay_01", "classes": "", "registry": "" }
 }

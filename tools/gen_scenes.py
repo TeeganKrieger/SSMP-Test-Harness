@@ -27,5 +27,11 @@ for s in sorted(set(confirmed) | {d for d in dll if prefix(d) in known}):
     if EXCL.search(s): lines.append(f'!{s}  # {note(s)}'); n['excl'] += 1
     elif s in confirmed: lines.append(f'{s}  # {note(s)}'); n['ok'] += 1
     else: lines.append(f'?{s}  # dll-only'); n['unv'] += 1
+# Variants that hang scene/load go to a separate opt-in list (scenes/unloadable-scenes.txt), not all-scenes.txt.
+UNLOADABLE = re.compile(r'(_boss$|_boss_|_caravan$|_festival$|_pre$)', re.I)
+bad = [l for l in lines[1:] if UNLOADABLE.search(l.lstrip('!?').split()[0])]
+lines = [lines[0]] + [l for l in lines[1:] if l not in bad]
+if bad:
+    open(out.replace('all-scenes', 'unloadable-scenes'), 'w').write('# Scene variants that hang the loader. Opt-in only.\n' + '\n'.join(bad) + '\n')
 open(out, 'w').write('\n'.join(lines) + '\n')
 print(n)

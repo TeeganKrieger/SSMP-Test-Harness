@@ -14,7 +14,7 @@
   },
   "vars": {
     "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostSlot": 1, "clientSlot": 2,
-    "hostUsername": "Host", "clientUsername": "Client", "port": 26960, "importAnswer": "skip",
+    "hostUsername": "", "clientUsername": "", "port": 26960, "importAnswer": "skip",
     "joinNewGame": false, "adoptStory": ""
   },
   "steps": [

@@ -24,6 +24,8 @@ public static class FlowContext {
     public static FlowResult? Current { get => ResultLocal.Value; set => ResultLocal.Value = value; }
     /// <summary>The result object to fill in (a throw-away one outside a session).</summary>
     public static FlowResult Result => Current ??= new FlowResult();
+    /// <summary>Set by a running session: forces an instance back to a working state (to-main-menu + the plan's rebring steps); false = it is dead now. Null outside a session.</summary>
+    public static Func<string, Task<bool>>? ForceRecover { get; set; }
 }
 
 /// <summary>Small helpers shared by the builtin flows.</summary>

@@ -1,5 +1,5 @@
 // Reusable flow: join an SSMP server through the multiplayer menu's Connect-button path.
-//   harness flow join [--instance NAME] [--var address=127.0.0.1] [--var port=26960] [--var username=Client] [--var slot=2]
+//   harness flow join [--instance NAME] [--var address=127.0.0.1] [--var port=26960] [--var username=NAME (default: SSMP settings name)] [--var slot=2]
 // to-main-menu -> open-multiplayer -> ssmp/connect path=ui (SSMP's Connect handler: save folder gating; without full
 // sync SSMP then shows its slot selection and {slot} is picked) -> connected -> get-controllable (with full sync a
 // new player starts a new game: opening cutscene, Tut_01 bind prompt) -> verify PLAYING, connected.
@@ -15,7 +15,7 @@
     "on": "game", "address": "${address}", "port": "${port}", "username": "${username}", "slot": "${slot}",
     "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
   },
-  "vars": { "address": "127.0.0.1", "port": 26960, "username": "Client", "slot": 2, "importAnswer": "skip",
+  "vars": { "address": "127.0.0.1", "port": 26960, "username": "", "slot": 2, "importAnswer": "skip",
             "joinNewGame": false, "adoptStory": "" },
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },

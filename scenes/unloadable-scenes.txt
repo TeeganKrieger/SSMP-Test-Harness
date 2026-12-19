@@ -1,0 +1,11 @@
+# Scene variants that hang the loader (scene/load never completes: boss arenas, caravan/festival/pre variants). Opt-in only:
+#   harness flow census --var sceneFile=unloadable-scenes.txt  (or include them with includeUnloadable=true)
+# Census with its load watchdog marks them "unloadable" and recovers the instance; do not put them in all-scenes.txt.
+Aqueduct_05_caravan  # Aqueduct
+Aqueduct_05_festival  # Aqueduct
+Aqueduct_05_pre  # Aqueduct
+Bone_East_08_boss_beastfly  # boss/arena room (still loadable; census tags it)
+Cog_Dancers_boss  # boss/arena room (still loadable; census tags it)
+Greymoor_08_caravan  # Greymoor
+Hang_04_boss  # boss/arena room (still loadable; census tags it)
+Ward_02_boss  # boss/arena room (still loadable; census tags it)

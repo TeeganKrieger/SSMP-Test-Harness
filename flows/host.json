@@ -1,5 +1,5 @@
 // Reusable flow: host SSMP in this game through the multiplayer menu's Host-button path and pick a save slot.
-//   harness flow host [--instance NAME] [--var slot=1] [--var username=Host] [--var port=26960] [--var fullSync=true]
+//   harness flow host [--instance NAME] [--var slot=1] [--var username=NAME (default: the instance's own SSMP settings name)] [--var port=26960] [--var fullSync=true]
 // to-main-menu -> open-multiplayer -> ssmp/host path=ui (SSMP's Host handler: save folder gating, its slot selection)
 // -> wait until connected and hosting -> get-controllable (cutscenes, bind prompt, bench) -> verify.
 {
@@ -9,7 +9,7 @@
     "on": "game", "slot": "${slot}", "username": "${username}", "port": "${port}", "fullSync": "${fullSync}",
     "importAnswer": "${importAnswer}"
   },
-  "vars": { "slot": 1, "username": "Host", "port": 26960, "fullSync": null, "importAnswer": "skip" },
+  "vars": { "slot": 1, "username": "", "port": 26960, "fullSync": null, "importAnswer": "skip" },
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },

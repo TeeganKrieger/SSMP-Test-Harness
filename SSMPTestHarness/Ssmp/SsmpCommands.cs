@@ -157,13 +157,24 @@ internal sealed class SsmpCommands {
             yield return null;
         }
 
-        throw new HarnessException("timeout", $"SSMP's save slot selection did not appear within {maxSeconds:0}s");
+        // Do not leave the menu half-open (slot selection / multiplayer menu): that left the main menu with 0 buttons.
+        var ui = UIManager._instance;
+        var diag = $"menuState {ui?.menuState}, multiplayerMenuOpen {Ssmp.MultiplayerMenuOpen()}, buttons {Game.GameCommands.MainMenuButtons()}, connected {SafeConnected()}";
+        try {
+            if (AtMainMenu() && SaveProfilesShown()) Ssmp.SaveMenuBack();
+            if (AtMainMenu() && Ssmp.MultiplayerMenuOpen() == true) Ssmp.CloseMultiplayerMenu();
+        } catch (HarnessException) {
+            // best effort
+        }
+
+        throw new HarnessException("timeout", $"SSMP's save slot selection did not appear within {maxSeconds:0}s ({diag}); backed out of the SSMP menus");
     }
 
     private IEnumerator Connect(CommandRequest req) {
         var address = req.RequireStr("address");
         var port = req.Int("port") ?? 26960;
-        var username = req.RequireStr("username");
+        var username = req.Str("username");
+        if (string.IsNullOrEmpty(username)) username = Ssmp.SettingsUsername() ?? throw new HarnessException("bad_args", "username not given and SSMP's settings have none");
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
         var path = (req.Str("path") ?? "ui").ToLowerInvariant();
@@ -198,7 +209,8 @@ internal sealed class SsmpCommands {
 
     private IEnumerator Host(CommandRequest req) {
         var port = req.Int("port") ?? 26960;
-        var username = req.RequireStr("username");
+        var username = req.Str("username");
+        if (string.IsNullOrEmpty(username)) username = Ssmp.SettingsUsername() ?? throw new HarnessException("bad_args", "username not given and SSMP's settings have none");
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
         var path = (req.Str("path") ?? "ui").ToLowerInvariant();

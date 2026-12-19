@@ -222,6 +222,34 @@ internal static class ValidationSelfTest {
             var bs = (bd["steps"] as JsonArray)!.OfType<JsonObject>().ToList();
             Check(bs.Count(s => s["group"] != null) > 0 && bs.Count(s => s["group"] != null) % 3 == 0 && (bd["unplanned"] as JsonArray)!.Count > 0, $"boss-matrix: {bs.Count(s => s["group"] != null) / 3} bosses x3 steps in groups, unknown ones listed as unplanned");
         } else Console.WriteLine("skip bosses.json not next to the binary");
+        // 8. census: active vs inactive/pooled split; entity-matrix = active types only, representative scene with fewest other enemies
+        {
+            JsonObject Ent(string n, string type, bool active) => new() { ["name"] = n, ["baseName"] = n, ["type"] = type, ["active"] = active, ["isDead"] = false, ["registered"] = true, ["path"] = n };
+            JsonObject Scene(string name, long ms, params JsonObject[] e) => new() { ["scene"] = name, ["status"] = "ok", ["gate"] = "left1", ["ms"] = ms, ["ssmpConnected"] = true, ["entities"] = new JsonArray(e.Select(x => (JsonNode) x).ToArray()), ["items"] = new JsonArray() };
+            var scenes = new JsonObject {
+                ["A_01"] = Scene("A_01", 3000, Ent("Bug", "Bug", true), Ent("Fly", "Fly", true), Ent("Fly (1)", "Fly", true)),
+                ["A_02"] = Scene("A_02", 2000, Ent("Bug", "Bug", true)),
+                ["A_03"] = Scene("A_03", 1000, Ent("Spawn(Clone)", "Spawn", false), Ent("Hidden", "Hidden", false), Ent("Bug", "Bug", false)),
+                ["A_04_boss"] = new JsonObject { ["scene"] = "A_04_boss", ["status"] = "unloadable", ["error"] = "hang" }
+            };
+            var agg = Census.Aggregate(scenes, ["pc-a"], DateTime.UtcNow, true);
+            var tt = (JsonArray) agg["types"]!;
+            JsonObject T(string n) => tt.OfType<JsonObject>().First(x => (string?) x["type"] == n);
+            var tot = (JsonObject) agg["totals"]!;
+            Check((int) T("Bug")["activeCount"]! == 2 && (int) T("Bug")["inactiveCount"]! == 1 && (int) T("Spawn")["pooledCount"]! == 1 && (int) T("Spawn")["activeCount"]! == 0 && (int) tot["activeTypes"]! == 2 && (int) tot["inactiveOnlyTypes"]! == 2 && (int) tot["unloadable"]! == 1 && (int) tot["failed"]! == 0,
+                "census aggregate: active vs inactive/pooled split, unloadable not a failure");
+            Check(Census.Markdown(agg).Contains("## Active entity types") && Census.Markdown(agg).Contains("## Inactive / pooled-only entity types"), "census.md has the active / inactive sections");
+            var cf = Path.Combine(tmp, "census-mini.json");
+            File.WriteAllText(cf, new JsonObject { ["scenes"] = scenes }.ToJsonString());
+            var mp = Path.Combine(tmp, "em.json");
+            PlanGen.Command(new Args(["entity-matrix", "--census", cf, "--out", mp, "--no-bringup"]));
+            var md = JsonNode.Parse(File.ReadAllText(mp))!;
+            var ms2 = (md["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "entity-type-check").ToList();
+            var bugScene = (string?) ms2.FirstOrDefault(x => (string?) x["vars"]!["type"] == "Bug")?["vars"]?["preferScene"];
+            Check(ms2.Select(x => (string?) x["vars"]!["type"]).SequenceEqual(["Bug", "Fly"]) && bugScene == "A_02", $"entity-matrix: active types only ({string.Join(",", ms2.Select(x => (string?) x["vars"]!["type"]))}), Bug in A_02 (fewest other enemies)");
+            Check((md["unplanned"] as JsonArray)!.Count == 2, "entity-matrix: inactive-only types listed as unplanned");
+        }
+
         // validate the shipped flows
         foreach (var f in new[] { "census", "entity-type-check", "world-flag-batch" }) {
             Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "flows", f + ".json")), $"flow {f}.json shipped");

@@ -6,13 +6,14 @@
 // (the host must show the same hp), the CLIENT kills it (dead on both within ~8 s), 3 s later no entity_repeated_death event and
 // no revival. Bosses (isBossGuess) get only the read-only checks unless allowBoss=true; use boss-matrix for them.
 // SceneData changes the kill caused are restored afterwards (restore=true). Writes <report dir>/entity-checks/<type>-<ts>.json.
+// preferScene=NAME: try that census scene first (entity-matrix plans), the others as fallback.
 //   harness flow entity-type-check --var type=Mossgrub [--var hostInstance=pc-a --var clientInstance=pc-a-2] [--var census=FILE]
 {
   "name": "entity-type-check",
   "builtin": "entity-type-check",
   "multiInstance": true,
   "description": "One entity type, host + client in a census scene: registered, hp, drift, anim/FSM, damage and kill by the client, no repeated death.",
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "type": "", "census": "", "scene": "", "gate": "left1", "entityPath": "", "entityName": "",
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "type": "", "census": "", "scene": "", "preferScene": "", "gate": "left1", "entityPath": "", "entityName": "",
             "observeMs": "10000", "sampleMs": "1000", "driftTolerance": "1.5", "god": "true", "tries": "3", "settleMs": "3000", "loadTimeoutMs": "60000",
             "allowBoss": "false", "restore": "true" }
 }

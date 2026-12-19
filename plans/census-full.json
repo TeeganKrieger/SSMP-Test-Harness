@@ -1,6 +1,6 @@
 {
   "name": "census-full",
-  "description": "Full room census: all confirmed scenes of scenes/all-scenes.txt on 3 instances at once (bring-up, census, save-integrity verify at the end). Run: harness session plans/census-full.json; resume: add --resume (finished scenes are kept in <report dir>/census/census.json).",
+  "description": "Full room census: all confirmed scenes of scenes/all-scenes.txt on 3 instances at once (three-player-up bring-up with each instance's own SSMP username, census with load watchdog, save-integrity verify at the end). Run: harness session plans/census-full.json; resume: add --resume; re-run failed scenes of the finished census: --resume --retry-failed. Known-unloadable variants live in scenes/unloadable-scenes.txt (opt-in).",
   "vars": {},
   "instances": [
     "pc-a",
@@ -23,7 +23,6 @@
         "timeoutMs": 420000,
         "vars": {
           "slot": "1",
-          "username": "Host",
           "fullSync": "true"
         }
       }
@@ -37,7 +36,6 @@
         "timeoutMs": 420000,
         "vars": {
           "slot": "2",
-          "username": "Client",
           "address": "127.0.0.1"
         }
       }
@@ -51,7 +49,6 @@
         "timeoutMs": 420000,
         "vars": {
           "slot": "3",
-          "username": "Third",
           "address": "127.0.0.1"
         }
       }
@@ -66,51 +63,17 @@
       "instance": "pc-a"
     },
     {
-      "id": "up-pc-a",
-      "name": "host pc-a slot 1",
-      "flow": "host",
-      "instance": "pc-a",
-      "timeoutMs": 420000,
-      "vars": {
-        "slot": "1",
-        "username": "Host",
-        "fullSync": "true"
-      }
-    },
-    {
-      "id": "up-pc-a-2",
-      "name": "join pc-a-2 slot 2",
-      "flow": "join",
-      "instance": "pc-a-2",
-      "timeoutMs": 420000,
-      "vars": {
-        "slot": "2",
-        "username": "Client",
-        "address": "127.0.0.1"
-      }
-    },
-    {
-      "id": "up-pc-a-3",
-      "name": "join pc-a-3 slot 3",
-      "flow": "join",
-      "instance": "pc-a-3",
-      "timeoutMs": 420000,
-      "vars": {
-        "slot": "3",
-        "username": "Third",
-        "address": "127.0.0.1"
-      }
-    },
-    {
-      "id": "up-check",
-      "name": "check-pair",
-      "flow": "check-pair",
-      "timeoutMs": 60000,
+      "id": "up",
+      "name": "three-player-up (host pc-a slot 1; pc-a-2 slot 2, pc-a-3 slot 3; usernames from each instance's SSMP settings)",
+      "flow": "three-player-up",
+      "timeoutMs": 1200000,
       "vars": {
         "hostInstance": "pc-a",
         "clientInstance": "pc-a-2",
-        "hostUsername": "Host",
-        "clientUsername": "Client"
+        "thirdInstance": "pc-a-3",
+        "hostSlot": "1",
+        "clientSlot": "2",
+        "thirdSlot": "3"
       }
     },
     {

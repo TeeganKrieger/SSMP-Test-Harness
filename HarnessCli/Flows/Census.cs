@@ -25,8 +25,12 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
     private string V(string n, string d = "") => Hx.Var(vars, n, d);
     private int I(string n, int d) => Hx.IntVar(vars, n, d);
 
+    /// <summary>Scene variants that hang scene/load (see scenes/unloadable-scenes.txt).</summary>
+    internal static readonly System.Text.RegularExpressions.Regex UnloadableName = new(@"(_boss$|_boss_|_caravan$|_festival$|_pre$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     public async Task<int> Run() {
         _classes = SaveClasses.Load(V("classes").Length > 0 ? V("classes") : null, V("registry").Length > 0 ? V("registry") : null, m => output.WriteLine($"(warning: {m})"));
+        if (Hx.BoolVar(vars, "reaggregate", false)) return Reaggregate();
         var connected = await Hx.Connected(backend);
         _instances = Hx.ListVar(vars, "instances");
         if (_instances.Count == 0) _instances = connected;
@@ -41,6 +45,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             try {
                 var old = JsonNode.Parse(File.ReadAllText(_jsonPath)) as JsonObject;
                 foreach (var (k, v) in old?["scenes"] as JsonObject ?? new JsonObject()) _scenes[k] = v?.DeepClone();
+                MarkKnownUnloadable();
                 if (DateTime.TryParse((string?) old?["startedAt"], null, System.Globalization.DateTimeStyles.RoundtripKind, out var st)) _started = st;
             } catch (System.Text.Json.JsonException) {
                 output.WriteLine($"(existing {_jsonPath} unreadable; starting fresh)");
@@ -49,7 +54,8 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
 
         var list = await SceneList.Load(backend, vars, _instances[0], output);
         var retryFailed = Hx.BoolVar(vars, "retryFailed", false);
-        var todo = list.Where(s => !(_scenes[s.scene] is JsonObject r && ((string?) r["status"] == "ok" || ((string?) r["status"] != "not-run" && !retryFailed)))).ToList();
+        var retryUnloadable = Hx.BoolVar(vars, "retryUnloadable", false);
+        var todo = list.Where(s => !(_scenes[s.scene] is JsonObject r && ((string?) r["status"] == "ok" || ((string?) r["status"] == "unloadable" && !retryUnloadable) || ((string?) r["status"] != "not-run" && !retryFailed)))).ToList();
         var maxScenes = I("maxScenes", 0);
         if (maxScenes > 0) todo = todo.Take(maxScenes).ToList();
         _total = todo.Count;
@@ -75,9 +81,31 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         res.Evidence = $"{t["ok"]}/{t["scenes"]} scenes ok, {t["entities"]} entities ({t["registered"]} registered, {t["unregistered"]} not), {t["types"]} types ({t["unregisteredTypes"]} unregistered), {t["failed"]} failed";
         res.ReportPath = _mdPath;
         if ((int) t["failed"]! > 0) res.Issues.Add($"{t["failed"]} scene(s) failed to load or not run (census.md)");
+        if ((int) t["unloadable"]! > 0) output.WriteLine($"({t["unloadable"]} scene(s) marked unloadable by the load watchdog: not counted as failures)");
         if (_dead.Count > 0) res.Issues.Add($"instance(s) died during census: {string.Join(", ", _dead)}");
         output.WriteLine($"census done: {res.Evidence}; {_mdPath}");
         return (int) t["failed"]! == 0 && _dead.Count == 0 ? 0 : 1;
+    }
+
+    private int Reaggregate() {
+        var outDir = V("out").Length > 0 ? V("out") : Path.Combine(Program.ReportDir(), "census");
+        _jsonPath = Path.Combine(outDir, "census.json");
+        _mdPath = Path.Combine(outDir, "census.md");
+        if (!File.Exists(_jsonPath)) throw new CliError($"reaggregate: {_jsonPath} not found");
+        var old = JsonNode.Parse(File.ReadAllText(_jsonPath)) as JsonObject ?? throw new CliError("reaggregate: census.json is not an object");
+        foreach (var (k, v) in old["scenes"] as JsonObject ?? new JsonObject()) _scenes[k] = v?.DeepClone();
+        MarkKnownUnloadable();
+        _instances = (old["instances"] as JsonArray ?? []).Select(x => (string) x!).ToList();
+        if (DateTime.TryParse((string?) old["startedAt"], null, System.Globalization.DateTimeStyles.RoundtripKind, out var st)) _started = st;
+        var agg = Write(final: true);
+        output.WriteLine($"reaggregated {_scenes.Count} scene(s): {agg["totals"]!["activeTypes"]} active types, {agg["totals"]!["inactiveOnlyTypes"]} inactive-only; {_mdPath}");
+        return 0;
+    }
+
+    /// <summary>Old results: scenes of the known-unloadable variants that failed to load are "unloadable", not failures.</summary>
+    private void MarkKnownUnloadable() {
+        foreach (var (k, v) in _scenes)
+            if (v is JsonObject r && (string?) r["status"] == "load-failed" && UnloadableName.IsMatch(k)) r["status"] = "unloadable";
     }
 
     private async Task Worker(string instance, ConcurrentQueue<(string scene, string gate, int attempt)> queue, bool god) {
@@ -91,6 +119,24 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             }
 
             var alive = await Alive(instance);
+            if (alive != null && (string?) row["status"] == "load-failed" && !alive.StartsWith("disconnected") && !alive.StartsWith("status unavailable")) {
+                // Load watchdog: the scene hung the loader (instance stuck in a transition). Abort via to-main-menu (+ the plan's rebring), mark the scene unloadable.
+                row["status"] = "unloadable";
+                row["error"] = $"{row["error"]} (watchdog: {alive})";
+                output.WriteLine($"[{instance}] {item.scene} hung the loader ({alive}); recovering (to-main-menu + rebring), scene marked unloadable");
+                var back = FlowContext.ForceRecover != null && await FlowContext.ForceRecover(instance);
+                if (back) {
+                    if (god) await Hx.Call(backend, instance, "hero/godmode", new JsonObject { ["on"] = true }, 10000);
+                    Record(row, instance);
+                    continue;
+                }
+
+                Record(row, instance);
+                lock (_lock) _dead.Add(instance);
+                output.WriteLine($"[{instance}] DEAD: could not be brought back after {item.scene}; its remaining work goes to the other instances");
+                return;
+            }
+
             if (alive != null) {
                 // The instance (or its session) is gone: this scene's result says nothing about the scene.
                 if (item.attempt < 2) queue.Enqueue((item.scene, item.gate, item.attempt + 1));
@@ -127,7 +173,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
                 var gs = (string?) g?["gameState"];
                 if (gs == "MAIN_MENU") return "at the main menu";
                 var ssmp = Hx.R(st)?["ssmp"];
-                var stuck = (bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING";
+                var stuck = (bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING" or "ENTERING_LEVEL";
                 if (!stuck) return null;
                 if (attempt == 0) {
                     await Hx.Call(backend, instance, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 10000);
@@ -148,14 +194,15 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         var sw = Stopwatch.StartNew();
         var row = new JsonObject { ["scene"] = scene, ["gate"] = gate, ["instance"] = instance, ["at"] = DateTime.UtcNow.ToString("o") };
         var seq = await backend.LatestEventSeq();
-        var load = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, I("loadTimeoutMs", 60000));
+        var wd = I("sceneWatchdogMs", 60000); // total budget for scene/load + arriving in the scene
+        var load = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, Math.Min(I("loadTimeoutMs", 60000), wd));
         if (!Hx.Ok(load)) {
             row["status"] = "load-failed";
             row["error"] = Hx.Err(load);
             return row;
         }
 
-        var why = await Hx.WaitInScene(backend, instance, scene, 30000);
+        var why = await Hx.WaitInScene(backend, instance, scene, (int) Math.Max(3000, wd - sw.ElapsedMilliseconds));
         if (why != null) {
             row["status"] = "load-failed";
             row["error"] = why;
@@ -163,10 +210,13 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         }
 
         await Task.Delay(I("settleMs", 2500), FlowContext.Ct);
-        var stat = await Hx.Call(backend, instance, "status", null, 10000);
-        if (Hx.Ok(stat) && Hx.R(stat)?["harness"]?["perf"] is JsonObject perf) {
+        // fps over the settled period only (the window ends now, so it starts after the load: the load frames are excluded).
+        var window = Math.Max(0.5, (I("settleMs", 2500) - 400) / 1000.0);
+        var perfR = await Hx.Call(backend, instance, "perf", new JsonObject { ["window"] = window }, 10000);
+        if (Hx.Ok(perfR) && Hx.R(perfR) is JsonObject perf) {
             row["fpsAvg"] = perf["fpsAvg"]?.DeepClone();
             row["fpsMin"] = perf["fpsMin"]?.DeepClone();
+            row["fpsWindowS"] = window;
         }
 
         var ssmp = await Hx.Call(backend, instance, "ssmp/status", null, 10000);
@@ -185,6 +235,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             var name = (string?) e["name"];
             var bn = (string?) e["baseName"] ?? Hx.BaseName(name);
             var regType = _classes.RegistryType(name, bn);
+            var isActive = (bool?) e["active"] != false;
             var ssmpType = (string?) e["ssmpType"];
             entities.Add(new JsonObject {
                 ["name"] = name, ["baseName"] = bn, ["path"] = (string?) e["path"], ["hp"] = e["hp"]?.DeepClone(), ["initHp"] = e["initHp"]?.DeepClone(),
@@ -192,7 +243,8 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
                 ["enemyType"] = (string?) e["enemyType"], ["isBossGuess"] = e["isBossGuess"]?.DeepClone(),
                 ["components"] = e["components"]?.DeepClone(), ["fsms"] = e["fsms"]?.DeepClone(),
                 ["ssmpId"] = e["ssmpId"]?.DeepClone(), ["ssmpType"] = ssmpType, ["registered"] = e["ssmpId"] != null,
-                ["registryType"] = regType, ["type"] = ssmpType ?? regType ?? "?" + bn
+                ["registryType"] = regType, ["type"] = ssmpType ?? regType ?? "?" + bn,
+                ["state"] = EntityState(isActive, name)
             });
         }
 
@@ -220,15 +272,24 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         return row;
     }
 
+    /// <summary>active | pooled (inactive "(Clone)" instance of an object pool) | inactive.</summary>
+    internal static string EntityState(bool active, string? name) => active ? "active" : name != null && name.Contains("(Clone)", StringComparison.Ordinal) ? "pooled" : "inactive";
+
     // Aggregation + output ----------------------------------------------------------------------------------------
 
     internal static JsonObject Aggregate(JsonObject scenes, IEnumerable<string> instances, DateTime started, bool done) {
         var types = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        int ents = 0, reg = 0, items = 0, itemsWorld = 0, itemsPersonal = 0, ok = 0, anySsmp = 0;
+        int ents = 0, reg = 0, items = 0, itemsWorld = 0, itemsPersonal = 0, ok = 0, anySsmp = 0, entsActive = 0, entsInactive = 0, entsPooled = 0;
         var failed = new JsonArray();
+        var unloadable = new JsonArray();
         var perInst = new SortedDictionary<string, (int scenes, double sum, int n, double min)>(StringComparer.Ordinal);
         foreach (var (name, node) in scenes) {
             if (node is not JsonObject r) continue;
+            if ((string?) r["status"] == "unloadable") {
+                unloadable.Add(new JsonObject { ["scene"] = name, ["error"] = (string?) r["error"] });
+                continue;
+            }
+
             if ((string?) r["status"] != "ok") {
                 failed.Add(new JsonObject { ["scene"] = name, ["status"] = (string?) r["status"], ["error"] = (string?) r["error"] });
                 continue;
@@ -245,13 +306,26 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             }
             foreach (var e in (r["entities"] as JsonArray ?? []).OfType<JsonObject>()) {
                 ents++;
+                var state = EntityState((bool?) e["active"] != false, (string?) e["name"]);
+                var isActive = state == "active";
+                if (isActive) entsActive++; else if (state == "pooled") { entsPooled++; entsInactive++; } else entsInactive++;
                 var type = (string?) e["type"] ?? "?";
                 if (!types.TryGetValue(type, out var t)) {
-                    t = new JsonObject { ["type"] = type, ["known"] = !type.StartsWith('?'), ["count"] = 0, ["registeredCount"] = 0, ["unregisteredCount"] = 0, ["scenes"] = new JsonArray(), ["names"] = new JsonArray(), ["bossGuess"] = false, ["registryKnown"] = false };
+                    t = new JsonObject { ["type"] = type, ["known"] = !type.StartsWith('?'), ["count"] = 0, ["registeredCount"] = 0, ["unregisteredCount"] = 0, ["scenes"] = new JsonArray(), ["names"] = new JsonArray(), ["bossGuess"] = false, ["registryKnown"] = false,
+                        ["activeCount"] = 0, ["inactiveCount"] = 0, ["pooledCount"] = 0, ["activeScenes"] = new JsonArray() };
                     types[type] = t;
                 }
 
                 t["count"] = (int) t["count"]! + 1;
+                if (isActive) {
+                    t["activeCount"] = (int) t["activeCount"]! + 1;
+                    var asc = (JsonArray) t["activeScenes"]!;
+                    if (!asc.Any(x => (string?) x == name)) asc.Add(name);
+                } else {
+                    t["inactiveCount"] = (int) t["inactiveCount"]! + 1;
+                    if (state == "pooled") t["pooledCount"] = (int) t["pooledCount"]! + 1;
+                }
+
                 if ((bool?) e["registered"] == true) { reg++; t["registeredCount"] = (int) t["registeredCount"]! + 1; } else t["unregisteredCount"] = (int) t["unregisteredCount"]! + 1;
                 if (e["registryType"] != null) t["registryKnown"] = true;
                 if ((bool?) e["isBossGuess"] == true) t["bossGuess"] = true;
@@ -272,16 +346,19 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             var uc = (int) t["unregisteredCount"]!;
             t["registered"] = anySsmp == 0 ? "unknown (no SSMP connection during census)" : uc == 0 ? "yes" : rc == 0 ? "no" : "partial";
             t["sceneCount"] = ((JsonArray) t["scenes"]!).Count;
+            t["activeSceneCount"] = ((JsonArray) t["activeScenes"]!).Count;
         }
 
-        var ordered = types.Values.OrderByDescending(t => (int) t["sceneCount"]!).ThenByDescending(t => (int) t["count"]!).ThenBy(t => (string?) t["type"], StringComparer.Ordinal).ToList();
+        var ordered = types.Values.OrderByDescending(t => (int) t["activeSceneCount"]!).ThenByDescending(t => (int) t["sceneCount"]!).ThenByDescending(t => (int) t["count"]!).ThenBy(t => (string?) t["type"], StringComparer.Ordinal).ToList();
         var unreg = ordered.Where(t => (int) t["unregisteredCount"]! > 0).ToList();
         return new JsonObject {
             ["kind"] = "census", ["version"] = 1, ["startedAt"] = started.ToString("o"), ["updatedAt"] = DateTime.UtcNow.ToString("o"), ["done"] = done,
             ["instances"] = new JsonArray(instances.Select(i => (JsonNode) JsonValue.Create(i)!).ToArray()),
             ["ssmpScenes"] = anySsmp,
             ["totals"] = new JsonObject {
-                ["scenes"] = scenes.Count, ["ok"] = ok, ["failed"] = failed.Count, ["entities"] = ents, ["registered"] = reg, ["unregistered"] = ents - reg,
+                ["scenes"] = scenes.Count, ["ok"] = ok, ["failed"] = failed.Count, ["unloadable"] = unloadable.Count, ["entities"] = ents,
+                ["entitiesActive"] = entsActive, ["entitiesInactive"] = entsInactive, ["entitiesPooled"] = entsPooled,
+                ["activeTypes"] = types.Values.Count(t => (int) t["activeCount"]! > 0), ["inactiveOnlyTypes"] = types.Values.Count(t => (int) t["activeCount"]! == 0), ["registered"] = reg, ["unregistered"] = ents - reg,
                 ["types"] = types.Count, ["unregisteredTypes"] = unreg.Count, ["items"] = items, ["itemsWorld"] = itemsWorld, ["itemsPersonal"] = itemsPersonal
             },
             ["perInstance"] = new JsonObject(perInst.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?) new JsonObject {
@@ -289,7 +366,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             }))),
             ["types"] = new JsonArray(ordered.Select(t => (JsonNode) t).ToArray()),
             ["unregisteredTypes"] = new JsonArray(unreg.Select(t => (JsonNode) t.DeepClone()).ToArray()),
-            ["failedScenes"] = failed
+            ["failedScenes"] = failed, ["unloadableScenes"] = unloadable
         };
     }
 
@@ -311,13 +388,14 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         sb.AppendLine($"# Census {((bool?) agg["done"] == true ? "" : "(in progress)")}");
         sb.AppendLine();
         sb.AppendLine($"Instances: {string.Join(", ", (agg["instances"] as JsonArray ?? []).Select(x => (string?) x))}. Scenes {t["scenes"]} (ok {t["ok"]}, failed/not run {t["failed"]}). " +
-                      $"Entities {t["entities"]}: registered {t["registered"]}, unregistered {t["unregistered"]}. Types {t["types"]} ({t["unregisteredTypes"]} with unregistered members). " +
+                      $"Entities {t["entities"]} (active {t["entitiesActive"]}, inactive {t["entitiesInactive"]} of which pooled clones {t["entitiesPooled"]}): registered {t["registered"]}, unregistered {t["unregistered"]}. " +
+                      $"Types {t["types"]} ({t["activeTypes"]} active, {t["inactiveOnlyTypes"]} only ever inactive/pooled; {t["unregisteredTypes"]} with unregistered members). Unloadable scenes {t["unloadable"]}. " +
                       $"Persistent items {t["items"]} (world {t["itemsWorld"]}, personal {t["itemsPersonal"]}). SSMP connected in {agg["ssmpScenes"]} scene(s).");
         if (agg["perInstance"] is JsonObject pin && pin.Count > 0) {
             sb.AppendLine();
             sb.AppendLine("## Performance per instance");
             sb.AppendLine();
-            sb.AppendLine("| Instance | Scenes | Avg fps (mean of scene samples) | Min fps (worst scene) |");
+            sb.AppendLine("| Instance | Scenes | Avg fps (settled, mean of scene samples) | Min fps (settled, worst scene) |");
             sb.AppendLine("| --- | --- | --- | --- |");
             foreach (var (k, v) in pin) sb.AppendLine($"| {Hx.Md(k)} | {v?["scenes"]} | {v?["fpsAvg"]?.ToString() ?? "-"} | {v?["fpsMin"]?.ToString() ?? "-"} |");
         }
@@ -333,14 +411,32 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         }
 
         sb.AppendLine();
-        sb.AppendLine("## All entity types");
+        var allTypes = (agg["types"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        sb.AppendLine("## Active entity types");
         sb.AppendLine();
-        sb.AppendLine("| Type | Count | Registered | Scenes | Example names |");
-        sb.AppendLine("| --- | --- | --- | --- | --- |");
-        foreach (var x in (agg["types"] as JsonArray ?? []).OfType<JsonObject>()) {
-            sb.AppendLine($"| {Hx.Md((string?) x["type"])} | {x["count"]} | {x["registered"]} | {x["sceneCount"]}: {Hx.Md(string.Join(", ", ((JsonArray) x["scenes"]!).Take(5).Select(s => (string?) s)))} | {Hx.Md(string.Join(", ", ((JsonArray) x["names"]!).Select(s => (string?) s)))} |");
+        sb.AppendLine("Active = enabled at sample time. The Inactive column counts disabled instances of the same type (pooled `(Clone)`s count separately in brackets).");
+        sb.AppendLine();
+        sb.AppendLine("| Type | Active | Inactive (pooled) | Registered | Active in scenes | Example names |");
+        sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
+        foreach (var x in allTypes.Where(x => (int) x["activeCount"]! > 0)) {
+            sb.AppendLine($"| {Hx.Md((string?) x["type"])} | {x["activeCount"]} | {x["inactiveCount"]} ({x["pooledCount"]}) | {x["registered"]} | {x["activeSceneCount"]}: {Hx.Md(string.Join(", ", ((JsonArray) x["activeScenes"]!).Take(5).Select(s => (string?) s)))} | {Hx.Md(string.Join(", ", ((JsonArray) x["names"]!).Select(s => (string?) s)))} |");
         }
 
+        sb.AppendLine();
+        sb.AppendLine("## Inactive / pooled-only entity types");
+        sb.AppendLine();
+        sb.AppendLine("Never active when sampled (pool templates, disabled variants, spawned-later enemies).");
+        sb.AppendLine();
+        sb.AppendLine("| Type | Inactive (pooled) | Registered | Scenes | Example names |");
+        sb.AppendLine("| --- | --- | --- | --- | --- |");
+        foreach (var x in allTypes.Where(x => (int) x["activeCount"]! == 0)) {
+            sb.AppendLine($"| {Hx.Md((string?) x["type"])} | {x["inactiveCount"]} ({x["pooledCount"]}) | {x["registered"]} | {x["sceneCount"]}: {Hx.Md(string.Join(", ", ((JsonArray) x["scenes"]!).Take(5).Select(s => (string?) s)))} | {Hx.Md(string.Join(", ", ((JsonArray) x["names"]!).Select(s => (string?) s)))} |");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("## Unloadable scenes (load watchdog)");
+        sb.AppendLine();
+        foreach (var f in (agg["unloadableScenes"] as JsonArray ?? []).OfType<JsonObject>()) sb.AppendLine($"- {f["scene"]}: {Hx.Md((string?) f["error"])}");
         sb.AppendLine();
         sb.AppendLine("## Scenes that failed or were not run");
         sb.AppendLine();
@@ -377,6 +473,13 @@ internal static class SceneList {
             var gate = parts.Length > 1 ? parts[1] : "left1";
             if (scene.Contains(':')) { gate = scene[(scene.IndexOf(':') + 1)..]; scene = scene[..scene.IndexOf(':')]; }
             if (seen.Add(scene)) res.Add((scene, gate));
+        }
+
+        if (Hx.BoolVar(vars, "includeUnloadable", false) && file != "live") {
+            foreach (var raw in File.ReadAllLines(CoverageSweep.ResolveSceneFile("unloadable-scenes.txt"))) {
+                var line = raw.Split('#')[0].Trim();
+                if (line.Length > 0 && seen.Add(line.Split((char[]?) null)[0])) res.Add((line.Split((char[]?) null)[0], "left1"));
+            }
         }
 
         var startAt = Hx.Var(vars, "startAt");
