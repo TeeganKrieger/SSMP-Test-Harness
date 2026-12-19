@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
@@ -22,6 +23,10 @@ namespace SSMPTestHarness.Game;
 /// </summary>
 internal sealed class PersistenceCommands {
     private const int MaxEntries = 1000;
+
+    /// <summary>diff snapshots by name: PlayerData simple fields, and SceneData items ("scene|id|type" keys).</summary>
+    private static readonly Dictionary<string, Dictionary<string, JToken?>> PdSnapshots = new();
+    private static readonly Dictionary<string, Dictionary<string, JToken?>> SdSnapshots = new();
     private readonly HarnessPlugin _plugin;
 
     public PersistenceCommands(HarnessPlugin plugin) {
@@ -31,7 +36,9 @@ internal sealed class PersistenceCommands {
     public void Register(CommandDispatcher d) {
         d.RegisterSync("playerdata/get",
             "PlayerData field values. Args: names? [..] (exact), match? (regex, case-insensitive, e.g. \"^defeated|Defeated\"), " +
-            "type? bool|int|float|string. Lists/complex values are summarised. Without names/match: all bool/int/float/string fields.",
+            "type? bool|int|float|string. Lists/complex values are summarised. Without names/match: all bool/int/float/string fields. " +
+            "diff=snapshot stores all simple fields (name: snapshot=default); diff=changes lists fields changed since then " +
+            "({name: {before, after}}, match/type filter apply).",
             PlayerDataGet);
         d.RegisterSync("playerdata/set",
             "Set PlayerData fields in memory (bool/int/float/string via SetBool/SetInt/SetFloat/SetString). Args: values {name: value}, " +
@@ -40,7 +47,7 @@ internal sealed class PersistenceCommands {
             PlayerDataSet);
         d.RegisterSync("scenedata/get",
             "SceneData persistent bools/ints. Args: scene? (default: current scene; \"*\" = all scenes), match? (regex on the item id), " +
-            "type? bool|int.",
+            "type? bool|int. diff=snapshot / diff=changes as for playerdata/get (over all scenes; scene/match filter the changes).",
             SceneDataGet);
         d.RegisterSync("scenedata/set",
             "Set SceneData persistent items in memory. Args: scene? (default current), values {id: bool|int}, allowDefaultSaves=false " +
@@ -85,8 +92,55 @@ internal sealed class PersistenceCommands {
         }
     }
 
+    private static Dictionary<string, JToken?> SnapshotPlayerData(PlayerData pd) {
+        var d = new Dictionary<string, JToken?>();
+        foreach (var f in pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance)) {
+            if (TypeName(f.FieldType) != null) d[f.Name] = Summarise(f.GetValue(pd));
+        }
+
+        return d;
+    }
+
+    /// <summary>diff=snapshot|changes handling shared by playerdata/get and scenedata/get.</summary>
+    private static JObject? Diff(CommandRequest req, Dictionary<string, Dictionary<string, JToken?>> store,
+        Func<Dictionary<string, JToken?>> take, Func<string, bool> filter) {
+        var mode = req.Str("diff");
+        if (mode == null) return null;
+        var name = req.Str("snapshot") ?? "default";
+        if (mode == "snapshot") {
+            store[name] = take();
+            return new JObject { ["snapshot"] = name, ["stored"] = store[name].Count };
+        }
+
+        if (mode != "changes") throw new HarnessException("bad_args", "diff must be snapshot or changes");
+        if (!store.TryGetValue(name, out var before)) {
+            throw new HarnessException("not_found", $"No snapshot '{name}'; call with diff=snapshot first");
+        }
+
+        var now = take();
+        var changes = new JObject();
+        foreach (var k in before.Keys.Union(now.Keys).OrderBy(k => k, StringComparer.Ordinal)) {
+            if (!filter(k)) continue;
+            before.TryGetValue(k, out var b);
+            now.TryGetValue(k, out var a);
+            if (!JToken.DeepEquals(b, a)) changes[k] = new JObject { ["before"] = b, ["after"] = a };
+        }
+
+        return new JObject { ["snapshot"] = name, ["count"] = changes.Count, ["changes"] = changes };
+    }
+
     private JToken PlayerDataGet(CommandRequest req) {
         var pd = RequirePlayerData();
+        {
+            var dm = req.Str("match");
+            var dr = dm != null ? new Regex(dm, RegexOptions.IgnoreCase) : null;
+            var dtype = req.Str("type")?.ToLowerInvariant();
+            var diff = Diff(req, PdSnapshots, () => SnapshotPlayerData(pd), k =>
+                (dr == null || dr.IsMatch(k)) &&
+                (dtype == null || TypeName(pd.GetType().GetField(k)?.FieldType ?? typeof(object)) == dtype));
+            if (diff != null) return diff;
+        }
+
         var names = (req.Args["names"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
         var match = req.Str("match");
         var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
@@ -162,8 +216,28 @@ internal sealed class PersistenceCommands {
         return GameCommands.CurrentScene() ?? throw new HarnessException("bad_args", "No current scene; pass scene");
     }
 
+    private static Dictionary<string, JToken?> SnapshotSceneData(SceneData sd) {
+        var d = new Dictionary<string, JToken?>();
+        sd.PersistentBools?.Mutate(i => { if (i != null) d[$"{i.SceneName}|{i.ID}|bool"] = i.Value; });
+        sd.PersistentInts?.Mutate(i => { if (i != null) d[$"{i.SceneName}|{i.ID}|int"] = i.Value; });
+        return d;
+    }
+
     private JToken SceneDataGet(CommandRequest req) {
         var sd = SceneData.instance ?? throw new HarnessException("not_in_game", "SceneData.instance is null");
+        {
+            var dscene = req.Str("scene");
+            var dm = req.Str("match");
+            var dr = dm != null ? new Regex(dm, RegexOptions.IgnoreCase) : null;
+            var dtype = req.Str("type")?.ToLowerInvariant();
+            var diff = Diff(req, SdSnapshots, () => SnapshotSceneData(sd), k => {
+                var parts = k.Split('|');
+                return (string.IsNullOrEmpty(dscene) || dscene == "*" || parts[0] == dscene) &&
+                       (dr == null || dr.IsMatch(parts[1])) && (dtype == null || parts[2] == dtype);
+            });
+            if (diff != null) return diff;
+        }
+
         var scene = SceneArg(req);
         var all = scene == "*";
         var match = req.Str("match");

@@ -63,6 +63,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new NavigationCommands(this).Register(dispatcher);
             new SsmpCommands(this).Register(dispatcher);
             new PersistenceCommands(this).Register(dispatcher);
+            new FsmCommands(this).Register(dispatcher);
 
             Application.quitting += OnApplicationQuitting;
             Link = new AgentLink(this, Settings, dispatcher, Events, Logger, HelloInfo);

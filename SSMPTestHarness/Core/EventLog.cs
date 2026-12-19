@@ -11,6 +11,7 @@ namespace SSMPTestHarness.Core;
 /// </summary>
 internal sealed class EventLog {
     /// <summary>Marker that SSMP test instrumentation puts in front of a JSON payload in a log line.</summary>
+    public const string ChatMarker = "[ChatLine] ";
     public const string SsmpTestMarker = "[SSMP-TEST] ";
 
     private readonly object _lock = new();
@@ -85,7 +86,18 @@ internal sealed class EventLog {
         };
 
         var idx = message.IndexOf(SsmpTestMarker, StringComparison.Ordinal);
-        if (idx < 0) return evt;
+        if (idx < 0) {
+            // SSMP logs every chat box line at Debug level as "[ChatLine] <text>" (command replies included). Debug
+            // logs are not pushed to the daemon, so these become their own kind, which always is.
+            var chat = message.IndexOf(ChatMarker, StringComparison.Ordinal);
+            if (chat >= 0) {
+                evt["kind"] = "chat";
+                evt["name"] = "chat_line";
+                evt["data"] = new JObject { ["text"] = message.Substring(chat + ChatMarker.Length) };
+            }
+
+            return evt;
+        }
 
         var json = message.Substring(idx + SsmpTestMarker.Length).Trim();
         try {

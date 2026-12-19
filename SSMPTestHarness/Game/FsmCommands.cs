@@ -1,0 +1,203 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using HutongGames.PlayMaker;
+using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Core;
+using UnityEngine;
+
+namespace SSMPTestHarness.Game;
+
+/// <summary>
+/// PlayMaker FSM inspection and control (boss fights, battle scenes, gates are mostly PlayMaker FSMs).
+/// API (PlayMaker.dll from the game libs): PlayMakerFSM.FsmName, ActiveStateName, FsmStates (FsmState.Name,
+/// Transitions: FsmTransition.EventName/ToState), FsmGlobalTransitions, FsmVariables (Bool/Int/Float/String
+/// Variables, NamedVariable.Name/Value), SendEvent(string) (fires only if the active state or a global transition
+/// listens for it) and SetState(string) (forces a state).
+/// </summary>
+internal sealed class FsmCommands {
+    private const int MaxFsms = 200;
+    private readonly HarnessPlugin _plugin;
+
+    public FsmCommands(HarnessPlugin plugin) {
+        _plugin = plugin;
+    }
+
+    public void Register(CommandDispatcher d) {
+        const string target = "Target: ssmpId | path (exact hierarchy path) | name (substring of a GameObject name, active first) " +
+                              "| instanceId: the FSMs on that object and its children; or match (regex on the object path) over all " +
+                              "FSMs in loaded scenes, e.g. \"Battle Scene|Boss Scene\".";
+        d.RegisterSync("fsm/list",
+            "List PlayMakerFSMs: path, active, enabled, fsmName, activeState, the active state's transitions (event -> state), " +
+            "global transition events. " + target + " Args: fsm? (name filter), states=false (all state names), includeInactive=true.",
+            List);
+        d.Register("fsm/send",
+            "Send an event to FSMs (PlayMakerFSM.SendEvent: only acts if the active state or a global transition handles it), " +
+            "or force a state with state=NAME (SetState). " + target + " Args: fsm (name, required unless only one), event | state. " +
+            "Returns the active state before and one frame after.",
+            Send);
+        d.RegisterSync("fsm/vars",
+            "FSM variables (bool/int/float/string) of the targeted FSMs. " + target + " Args: fsm?.",
+            Vars);
+    }
+
+    // Selection -------------------------------------------------------------------------------------------------------
+
+    private static IEnumerable<PlayMakerFSM> AllFsms(bool includeInactive) =>
+        UnityEngine.Object.FindObjectsByType<PlayMakerFSM>(
+                includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+            .Where(f => f != null && f.gameObject.scene.IsValid());
+
+    private GameObject ResolveObject(CommandRequest req) {
+        var instanceId = req.Int("instanceId");
+        var all = UnityEngine.Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+            .Where(t => t != null && t.gameObject.scene.IsValid());
+        if (instanceId.HasValue) {
+            return all.FirstOrDefault(t => t.gameObject.GetInstanceID() == instanceId.Value)?.gameObject ??
+                   throw new HarnessException("not_found", $"No object with instanceId {instanceId}");
+        }
+
+        var ssmpId = req.Int("ssmpId");
+        if (ssmpId.HasValue) {
+            var map = _plugin.Ssmp.EntityMap();
+            return map.Where(kv => kv.Value.id == ssmpId.Value && kv.Key != null)
+                       .Select(kv => kv.Key).OrderByDescending(g => g.activeInHierarchy).FirstOrDefault() ??
+                   throw new HarnessException("not_found", $"No SSMP entity with ssmpId {ssmpId}");
+        }
+
+        var path = req.Str("path");
+        if (path != null) {
+            return all.Where(t => EntityCommands.PathOf(t) == path).OrderByDescending(t => t.gameObject.activeInHierarchy)
+                       .FirstOrDefault()?.gameObject ??
+                   throw new HarnessException("not_found", $"No object with path '{path}'");
+        }
+
+        var name = req.Str("name");
+        if (name != null) {
+            // Prefer objects that carry FSMs, then active ones.
+            return all.Where(t => t.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                       .OrderByDescending(t => t.GetComponentInChildren<PlayMakerFSM>(true) != null)
+                       .ThenByDescending(t => t.gameObject.activeInHierarchy)
+                       .FirstOrDefault()?.gameObject ??
+                   throw new HarnessException("not_found", $"No object matching name '{name}'");
+        }
+
+        throw new HarnessException("bad_args", "Specify ssmpId, path, name, instanceId or match");
+    }
+
+    private List<PlayMakerFSM> Select(CommandRequest req, out string selection) {
+        var fsmName = req.Str("fsm");
+        var includeInactive = req.Bool("includeInactive") ?? true;
+        IEnumerable<PlayMakerFSM> fsms;
+        var match = req.Str("match");
+        if (match != null) {
+            var regex = new Regex(match, RegexOptions.IgnoreCase);
+            fsms = AllFsms(includeInactive).Where(f => regex.IsMatch(EntityCommands.PathOf(f.transform)));
+            selection = $"match /{match}/";
+        } else {
+            var go = ResolveObject(req);
+            fsms = go.GetComponentsInChildren<PlayMakerFSM>(true).Where(f => includeInactive || f.gameObject.activeInHierarchy);
+            selection = EntityCommands.PathOf(go.transform);
+        }
+
+        if (fsmName != null) fsms = fsms.Where(f => string.Equals(f.FsmName, fsmName, StringComparison.OrdinalIgnoreCase));
+        return fsms.Take(MaxFsms).ToList();
+    }
+
+    // Description -----------------------------------------------------------------------------------------------------
+
+    private static JObject Describe(PlayMakerFSM f, bool states) {
+        var active = f.ActiveStateName;
+        var o = new JObject {
+            ["path"] = EntityCommands.PathOf(f.transform),
+            ["scene"] = f.gameObject.scene.name,
+            ["active"] = f.gameObject.activeInHierarchy,
+            ["enabled"] = f.enabled,
+            ["fsmName"] = f.FsmName,
+            ["activeState"] = active
+        };
+        try {
+            var state = f.FsmStates?.FirstOrDefault(s => s.Name == active);
+            if (state != null) {
+                o["transitions"] = new JArray(state.Transitions.Select(t => $"{t.EventName} -> {t.ToState}"));
+            }
+
+            var global = f.FsmGlobalTransitions;
+            if (global is { Length: > 0 }) o["globalEvents"] = new JArray(global.Select(t => $"{t.EventName} -> {t.ToState}"));
+            if (states && f.FsmStates != null) o["states"] = new JArray(f.FsmStates.Select(s => s.Name));
+        } catch (Exception e) {
+            o["error"] = e.GetType().Name + ": " + e.Message;
+        }
+
+        return o;
+    }
+
+    private JToken List(CommandRequest req) {
+        var fsms = Select(req, out var selection);
+        var states = req.Bool("states") ?? false;
+        var described = fsms.Select(f => Describe(f, states)).ToList();
+        // One line per FSM for cheap reading: "path [fsm] (inactive) state: EVENT -> State, ... | global: ...".
+        var lines = described.Select(d =>
+            $"{d["path"]} [{d["fsmName"]}]{((bool?) d["active"] == false ? " (inactive)" : "")}{((bool?) d["enabled"] == false ? " (disabled)" : "")} " +
+            $"{d["activeState"]}: {string.Join(", ", (d["transitions"] as JArray)?.Select(t => (string?) t) ?? Array.Empty<string?>())}" +
+            ((d["globalEvents"] as JArray) is { Count: > 0 } g ? " | global: " + string.Join(", ", g.Select(t => (string?) t)) : ""));
+        return new JObject {
+            ["selection"] = selection,
+            ["count"] = fsms.Count,
+            ["fsms"] = new JArray(described),
+            ["lines"] = new JArray(lines)
+        };
+    }
+
+    private IEnumerator Send(CommandRequest req) {
+        var evt = req.Str("event");
+        var state = req.Str("state");
+        if ((evt == null) == (state == null)) throw new HarnessException("bad_args", "Give either event or state");
+        var fsms = Select(req, out var selection);
+        if (fsms.Count == 0) throw new HarnessException("not_found", $"No FSM for {selection}{(req.Str("fsm") is { } n ? $" named '{n}'" : "")}");
+        if (fsms.Count > 1 && req.Str("fsm") == null) {
+            throw new HarnessException("ambiguous", $"{fsms.Count} FSMs for {selection}; pass fsm=NAME",
+                new JObject { ["fsms"] = new JArray(fsms.Select(f => Describe(f, false))) });
+        }
+
+        var before = fsms.Select(f => f.ActiveStateName).ToList();
+        foreach (var f in fsms) {
+            if (evt != null) f.SendEvent(evt);
+            else f.SetState(state);
+        }
+
+        yield return null;
+        var results = new JArray();
+        for (var i = 0; i < fsms.Count; i++) {
+            var d = Describe(fsms[i], false);
+            d["before"] = before[i];
+            d["changed"] = before[i] != fsms[i].ActiveStateName;
+            results.Add(d);
+        }
+
+        _plugin.Log.LogInfo($"[fsm/send] {selection} {(evt != null ? "event " + evt : "state " + state)}: " +
+                            string.Join(", ", fsms.Select((f, i) => $"{f.FsmName} {before[i]} -> {f.ActiveStateName}")));
+        req.Result = new JObject { ["selection"] = selection, ["sent"] = evt, ["state"] = state, ["fsms"] = results };
+    }
+
+    private JToken Vars(CommandRequest req) {
+        var fsms = Select(req, out var selection);
+        var list = new JArray();
+        foreach (var f in fsms) {
+            var v = f.FsmVariables;
+            var o = new JObject { ["path"] = EntityCommands.PathOf(f.transform), ["fsmName"] = f.FsmName, ["activeState"] = f.ActiveStateName };
+            if (v != null) {
+                o["bools"] = new JObject(v.BoolVariables.Where(x => x != null).GroupBy(x => x.Name).Select(g => new JProperty(g.Key, g.First().Value)));
+                o["ints"] = new JObject(v.IntVariables.Where(x => x != null).GroupBy(x => x.Name).Select(g => new JProperty(g.Key, g.First().Value)));
+                o["floats"] = new JObject(v.FloatVariables.Where(x => x != null).GroupBy(x => x.Name).Select(g => new JProperty(g.Key, Math.Round(g.First().Value, 3))));
+                o["strings"] = new JObject(v.StringVariables.Where(x => x != null).GroupBy(x => x.Name).Select(g => new JProperty(g.Key, g.First().Value)));
+            }
+
+            list.Add(o);
+        }
+
+        return new JObject { ["selection"] = selection, ["count"] = list.Count, ["fsms"] = list };
+    }
+}

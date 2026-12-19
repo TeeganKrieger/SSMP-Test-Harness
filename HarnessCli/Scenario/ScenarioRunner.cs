@@ -296,7 +296,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                         ? Program.MapText(po)
                         : printed is JsonObject flat && flat.Count > 0 && flat.All(kv => kv.Value is null or JsonValue)
                             ? string.Join("\n", flat.Select(kv => $"{kv.Key} = {JsonPath.Stringify(kv.Value) ?? "null"}"))
-                            : printed is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : printed.ToJsonString(Json.Pretty);
+                            : printed is JsonArray sa && sa.Count > 0 && sa.All(e => e is JsonValue ev && ev.GetValueKind() == System.Text.Json.JsonValueKind.String)
+                                ? string.Join("\n", sa.Select(e => (string?) e))
+                                : printed is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : printed.ToJsonString(Json.Pretty);
                     foreach (var line in text.TrimEnd().Split('\n')) output.WriteLine("         | " + line);
                 }
             }
