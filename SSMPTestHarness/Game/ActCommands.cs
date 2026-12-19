@@ -15,7 +15,7 @@ internal sealed class ActCommands {
     public void Register(CommandDispatcher d) {
         d.Register("hero/act",
             "Act on a world object at x,y. Args: action=hit|interact|pickup, x, y, count=3 (hits), side=auto|left|right (where " +
-            "to stand; auto = the side the hero is on now), distance=1.4 (hit: stand this far from x), aim=side|up|down " +
+            "to stand; auto = the side the hero is on now), distance=1.4 (hit: stand this far from x), aim=auto|side|up|down (auto: up if the target is > 1.5 above the hero, else side) " +
             "(hit direction), settleMs=400. hit: stand beside, face, Attack count times (0.45 s apart). interact: stand at x, " +
             "press Up. pickup: stand 1.5 units before x and walk over it (then Up). Returns the stand position and steps.",
             Act);
@@ -29,7 +29,7 @@ internal sealed class ActCommands {
         var count = Mathf.Clamp(req.Int("count") ?? 3, 1, 30);
         var side = (req.Str("side") ?? "auto").ToLowerInvariant();
         var distance = req.Float("distance") ?? 1.4f;
-        var aim = (req.Str("aim") ?? "side").ToLowerInvariant();
+        var aim = (req.Str("aim") ?? "auto").ToLowerInvariant();
         var settle = (req.Int("settleMs") ?? 400) / 1000f;
         if (action is not ("hit" or "interact" or "pickup")) throw new HarnessException("bad_args", "action must be hit, interact or pickup");
 
@@ -51,6 +51,9 @@ internal sealed class ActCommands {
         var steps = new JArray();
         InputInjector.Clear();
         GameCommands.SetHeroPosition(hero, standX, floor + feetOffset + 0.05f, true);
+        // aim=auto: up when the target is more than 1.5 units above the hero (transform), e.g. a lever overhead;
+        // else side (a down slash needs the hero in the air).
+        if (aim == "auto") aim = y > floor + feetOffset + 1.5f ? "up" : "side";
         steps.Add($"stand at {Geometry.R(standX)},{Geometry.R(floor)} (target {Geometry.R(x)},{Geometry.R(y)}), facing {(dir > 0 ? "right" : "left")}");
         yield return new WaitForSecondsRealtime(settle);
 

@@ -24,7 +24,7 @@
               "count": "${count}", "side": "${side}", "aim": "${aim}", "timeoutMs": "${timeoutMs}",
               "key2": "${key2}", "action2": "${action2}", "x2": "${x2}", "y2": "${y2}", "actorRole": "${actorRole}", "serverSetCommand": "${serverSetCommand}", "worldData": "${worldData}", "observeOnly": "${observeOnly}", "observeMs": "${observeMs}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "left1", "kind": "scenedata", "key": "", "keyScene": "${scene}",
-            "notDone": "false", "done": "true", "action": "hit", "x": "0", "y": "0", "count": "3", "side": "auto", "aim": "side",
+            "notDone": "false", "done": "true", "action": "hit", "x": "0", "y": "0", "count": "3", "side": "auto", "aim": "auto",
             "timeoutMs": "10000", "actorRole": "nonhost", "serverSetCommand": "", "worldData": "true", "key2": "${key}", "action2": "${action}", "x2": "${x}", "y2": "${y}", "observeOnly": "false", "observeMs": "30000" },
   "steps": [
     { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "both: PlayerData snapshot 'world-sync' (undo mark)",

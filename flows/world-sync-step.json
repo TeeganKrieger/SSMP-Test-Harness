@@ -20,7 +20,7 @@
               "serverSetCommand": "${serverSetCommand}", "worldData": "${worldData}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "actorRole": "nonhost", "scene": "", "gate": "left1", "kind": "scenedata", "key": "",
             "keyScene": "", "notDone": "false", "done": "true", "action": "hit", "x": "0", "y": "0", "count": "3", "side": "auto",
-            "aim": "side", "timeoutMs": "10000", "serverSetCommand": "", "worldData": "true" },
+            "aim": "auto", "timeoutMs": "10000", "serverSetCommand": "", "worldData": "true" },
   "steps": [
     { "id": "${param._}wd", "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "ssmp/status", "name": "usernames", "saveAs": "${param._}who" },
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "${param.host}: ${param.serverSetCommand}", "if": "${param.serverSetCommand}",
@@ -69,6 +69,8 @@
 
     { "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "scenedata/list-candidates", "name": "owner of ${param.key} before",
       "if": { "left": "${param.kind}", "value": "scenedata" }, "args": { "scene": "${param.keyScene}", "match": "${param.key}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${${param._}roles.actor}", "command": "hero/set", "name": "actor ${${param._}roles.actor}: onto the floor near ${param.x},${param.y}",
+      "args": { "x": "${=${param.x}}", "y": "${=${param.y}}", "snapToFloor": true }, "print": "result.applied" },
     { "id": "${param._}act", "do": "call", "on": "${${param._}roles.actor}", "command": "hero/act", "name": "actor ${${param._}roles.actor}: ${param.action} at ${param.x},${param.y}",
       "args": { "action": "${param.action}", "x": "${=${param.x}}", "y": "${=${param.y}}", "count": "${=${param.count}}", "side": "${param.side}", "aim": "${param.aim}" },
       "timeoutMs": 30000, "print": "result.steps" },

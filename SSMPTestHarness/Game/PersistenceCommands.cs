@@ -358,10 +358,46 @@ internal sealed class PersistenceCommands {
         if (type is null or "bool") sd.PersistentBools?.Mutate(i => Add(i, "bool"));
         if (type is null or "int") sd.PersistentInts?.Mutate(i => Add(i, "int"));
         var result = new JObject { ["scene"] = scene, ["count"] = items.Count, ["items"] = items };
-        // id=EXACT: also "value" directly (null when the item does not exist yet), for flows.
-        if (exactId != null) result["value"] = items.Count > 0 ? items[0]["value"]!.DeepClone() : JValue.CreateNull();
+        // id=EXACT: also "value" directly, for flows. The live value of the item's object in the loaded scene
+        // (PersistentItem.GetCurrentValue: SceneData is only written when the item saves, e.g. on scene exit) wins;
+        // else the SceneData value (null when the item does not exist yet). "storedValue"/"liveValue" both reported.
+        if (exactId != null) {
+            var stored = items.Count > 0 ? items[0]["value"]!.DeepClone() : JValue.CreateNull();
+            var live = LiveValue(all ? null : scene, exactId, type);
+            result["storedValue"] = stored;
+            result["liveValue"] = live ?? JValue.CreateNull();
+            result["value"] = live ?? stored;
+            result["valueSource"] = live != null ? "live" : "sceneData";
+        }
         if (items.Count >= MaxEntries) result["truncated"] = true;
         return result;
+    }
+
+    /// <summary>Current value of the loaded PersistentBoolItem/PersistentIntItem with this id (null if none is loaded).</summary>
+    private static JToken? LiveValue(string? scene, string id, string? type) {
+        if (type is null or "bool") {
+            foreach (var b in UnityEngine.Object.FindObjectsByType<PersistentBoolItem>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+                try {
+                    if (b == null || b.GetId() != id || (scene != null && b.GetSceneName() != scene)) continue;
+                    return b.GetCurrentValue();
+                } catch {
+                    // destroyed/broken item: try the next one
+                }
+            }
+        }
+
+        if (type is null or "int") {
+            foreach (var n in UnityEngine.Object.FindObjectsByType<PersistentIntItem>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+                try {
+                    if (n == null || n.GetId() != id || (scene != null && n.GetSceneName() != scene)) continue;
+                    return n.GetCurrentValue();
+                } catch {
+                    // ignore
+                }
+            }
+        }
+
+        return null;
     }
 
     private JToken SceneDataSet(CommandRequest req) {

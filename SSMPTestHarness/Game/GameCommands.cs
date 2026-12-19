@@ -28,7 +28,8 @@ internal sealed class GameCommands {
             HeroPosition);
         d.RegisterSync("hero/set",
             "Test setup. Args: health?, silk?, invincible?, infiniteAirJump?, refillHealth?, refillSilk?, x?, y?, " +
-            "snapToFloor=false (feet onto the first floor at or below x,y+0.5; see scene/map full:true 'standable').",
+            "snapToFloor=false (feet onto the standable floor nearest to y: up to 6 above, 60 below; floor=below: the first floor at " +
+            "or below y+0.5; see scene/map full:true 'standable').",
             HeroSet);
         d.RegisterSync("hero/damage",
             "Damage the hero through HeroController.TakeDamage (SSMP's difficulty hook point). Args: amount=1, hazard=ENEMY, side=other, " +
@@ -340,14 +341,16 @@ internal sealed class GameCommands {
         if (x.HasValue && y.HasValue) {
             var ty = y.Value;
             if (req.Bool("snapToFloor") == true) {
-                // Put the feet on the first solid (or one-way) surface at or below (x, y+0.5): the hero transform is
-                // offset from the collider's bottom, so keep that offset.
-                var floor = SceneMapCommands.FloorBelow(x.Value, y.Value + 0.5f, 60f) ??
-                            throw new HarnessException("not_found", $"No floor below ({x.Value}, {y.Value}) within 60 units");
+                // Put the feet on the standable floor nearest to y (up to 6 above, 60 below; floor=below: the first
+                // surface at or below y+0.5 as before): the hero transform is offset from the collider's bottom.
+                var floor = (req.Str("floor") ?? "nearest") == "below"
+                    ? SceneMapCommands.FloorBelow(x.Value, y.Value + 0.5f, 60f)
+                    : SceneMapCommands.NearestFloor(x.Value, y.Value);
+                if (floor == null) throw new HarnessException("not_found", $"No floor near ({x.Value}, {y.Value})");
                 var col = hc.GetComponent<Collider2D>();
                 var feetOffset = col != null ? hc.transform.position.y - col.bounds.min.y : 1.3f;
-                ty = floor + feetOffset + 0.05f;
-                applied["floorY"] = Shared.Geometry.R(floor);
+                ty = floor.Value + feetOffset + 0.05f;
+                applied["floorY"] = Shared.Geometry.R(floor.Value);
             }
 
             SetHeroPosition(hc, x.Value, ty, true);

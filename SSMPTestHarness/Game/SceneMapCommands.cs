@@ -363,6 +363,31 @@ internal sealed class SceneMapCommands {
 
     // Grid ---------------------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// Standable floor (solid/one-way top with 2.5 units headroom) in the column at x NEAREST to y, searching from
+    /// y+up down to y-down (a floor slightly above y wins over a pit far below). Null if none.
+    /// </summary>
+    internal static float? NearestFloor(float x, float y, float up = 6f, float down = 60f) {
+        var filter = SolidFilter();
+        var buf = new Collider2D[4];
+        float? best = null;
+        var above = SolidAt(new Vector2(x, y + up + 0.25f), filter, buf);
+        for (var yy = y + up; yy >= y - down; yy -= 0.25f) {
+            var solid = SolidAt(new Vector2(x, yy), filter, buf);
+            if (solid && !above) {
+                var top = FloorBelow(x, yy + 0.3f, 0.6f) ?? yy;
+                if (Physics2D.OverlapBox(new Vector2(x, top + 1.45f), new Vector2(0.2f, 2.5f), 0f, filter, buf) == 0 &&
+                    (best == null || Mathf.Abs(top - y) < Mathf.Abs(best.Value - y))) best = top;
+                if (best != null && top < y && y - top > Mathf.Abs(best.Value - y)) break;
+            }
+
+            above = solid;
+        }
+
+        // One-way platforms are not found by OverlapPoint: fall back to the ray.
+        return best ?? FloorBelow(x, y + 0.5f, down);
+    }
+
     private static bool SolidAt(Vector2 p, ContactFilter2D filter, Collider2D[] buf) => Physics2D.OverlapPoint(p, filter, buf) > 0;
 
     /// <summary>Top of the first solid or one-way surface at or below (x, fromY), within maxDrop; null if none.</summary>
