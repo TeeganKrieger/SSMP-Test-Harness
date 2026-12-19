@@ -50,6 +50,7 @@
     { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
                                          "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "${param.importAnswer}" } },
     { "include": "sync-check.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "",
-        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } }
+        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}",
+        "damage": 5 } }
   ]
 }

@@ -2,6 +2,7 @@
 # Format: one scene per line, optionally followed by an entry gate: "Scene [gate]". Without a gate "left1" is used;
 # when the gate does not exist the game itself falls back to the first transition point of the room (GameManager
 # FindTransitionPoint fallbackToAnyAvailable, logs "Couldn't find transition point"). '#' starts a comment.
+# No Memory_* rooms: leaving a memory scene can leave a client stuck in EXITING_LEVEL (session 5).
 # Chosen from SSMP's save-data.json scene keys (persistent items that look like enemies / battle scenes per area).
 Bone_04            left1   # Moss Grotto / Mosslands
 Bone_East_05               # The Marrow
@@ -30,4 +31,3 @@ Weave_03                   # Weavenest
 Greymoor_13                # Greymoor (Act 3 variants)
 Clover_04b                 # Verdania (Act 3)
 Abyss_05                   # The Abyss (Act 3)
-Memory_Coral_Tower         # memory room (Act 3)

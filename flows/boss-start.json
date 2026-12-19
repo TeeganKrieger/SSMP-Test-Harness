@@ -5,8 +5,10 @@
 // hits are logged as damage_prevented), loads {scene} via {gate} (skipped if already there and the world was not
 // changed), prints one line per PlayMaker FSM of the battle scene objects (/{battleScene}/) and of the boss
 // ({bossName}): path [fsm] activeState: EVENT -> NextState, ... | global events.
-// Then the hero walks to {enterX} (if given) and waits {waitMs}; the FSMs whose active state changed since entering
-// are printed ("fight started" = at least one changed).
+// Then (if {enterX} is set) the hero is teleported onto the floor at x={enterX} (below y={enterY}, default the
+// current height + 2) and walks {enterWalk} units (default -3, i.e. left); up to {waitMs} it waits for a battle-scene
+// or boss FSM to leave its state at entry, prints the changes, "fight started: 1|0", and bossHp: the boss entities
+// (hp) on {on} and, if given, {otherInstance}.
 //   harness flow boss-start --var scene=Tut_03 --var gate=left1 --var bossName="Mossbone Mother" --var enterX=40 \
 //     [--var battleScene="Battle Scene"] [--var world=blackthread] [--var god=true]
 // Afterwards: `harness flow boss-restore` (and `harness call NAME hero/godmode '{"on":false}'`).
@@ -15,9 +17,10 @@
   "name": "boss-start",
   "description": "Snapshot, optional world/god, load {scene}, print battle FSMs, walk to {enterX}, print FSM changes (fight started?).",
   "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
-              "world": "${world}", "god": "${god}", "enterX": "${enterX}", "waitMs": "${waitMs}" },
+              "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
+              "waitMs": "${waitMs}", "otherInstance": "${otherInstance}" },
   "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "false",
-            "enterX": "", "waitMs": "3000" },
+            "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: current scene", "saveAs": "${param._}st" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData snapshot 'boss-start' (also the undo mark)",
@@ -42,14 +45,37 @@
       "args": { "name": "${param.bossName}", "snapshot": "boss-enter-boss" }, "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "entities", "name": "${param.on}: entities named ${param.bossName}", "if": "${param.bossName}",
       "args": { "name": "${param.bossName}", "includeInactive": true }, "optional": true },
-    { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: hero enters (walk to x=${param.enterX})", "if": "${param.enterX}",
-      "args": { "x": "${=${param.enterX}}", "failIfNotReached": false }, "timeoutMs": 30000, "optional": true },
-    { "do": "sleep", "ms": "${=${param.waitMs}}" },
+    // Enter: teleport onto the floor at enterX (hero/goto from the gate can be blocked, e.g. the Tut_03 wall at
+    // x~83), then walk {enterWalk} units further in (dx sign: towards the arena = enterWalk's sign).
+    { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: hero position before entering", "if": "${param.enterX}",
+      "saveAs": "${param._}pre" },
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero to x=${param.enterX} (floor below y=${param.enterY})",
+      "if": [ { "left": "${param.enterX}", "op": "truthy" }, { "left": "${param.enterY}", "op": "truthy" } ],
+      "args": { "x": "${=${param.enterX}}", "y": "${=${param.enterY}}", "snapToFloor": true }, "print": "result.applied" },
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero to x=${param.enterX} (floor below the current height + 2)",
+      "if": [ { "left": "${param.enterX}", "op": "truthy" }, { "left": "${param.enterY}", "op": "falsy" } ],
+      "args": { "x": "${=${param.enterX}}", "y": "${=${${param._}pre.result.hero.position.y} + 2}", "snapToFloor": true }, "print": "result.applied" },
+    { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: walk ${param.enterWalk} units in", "if": "${param.enterX}",
+      "args": { "dx": "${=${param.enterWalk}}", "failIfNotReached": false }, "timeoutMs": 15000, "optional": true },
+    // Fight started? Poll until a battle-scene or boss FSM left its state at entry (up to waitMs).
+    { "do": "waitFor", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: battle-scene FSMs react (up to ${param.waitMs} ms)",
+      "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "until": [ { "path": "result.changedCount", "op": "gt", "value": 0 } ],
+      "timeoutMs": "${=${param.waitMs}}", "intervalMs": 500, "optional": true, "skip": "${param.bossName}" },
+    { "do": "waitFor", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: ${param.bossName} FSMs react (up to ${param.waitMs} ms)", "if": "${param.bossName}",
+      "args": { "name": "${param.bossName}", "compareTo": "boss-enter-boss" }, "until": [ { "path": "result.changedCount", "op": "gt", "value": 0 } ],
+      "timeoutMs": "${=${param.waitMs}}", "intervalMs": 500, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: battle FSM changes since entering",
-      "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "print": "result.changed", "optional": true, "saveAs": "${param._}bc" },
-    { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: ${param.bossName} FSM now", "if": "${param.bossName}",
-      "args": { "name": "${param.bossName}", "compareTo": "boss-enter-boss" }, "print": "result.lines", "optional": true, "saveAs": "${param._}bb" },
-    { "do": "log", "message": "fight started: ${${param._}bc.result.changedCount} battle-scene FSM(s) changed state since entering (0 = not started)" },
-    { "do": "log", "if": "${param.bossName}", "message": "boss FSM changes: ${${param._}bb.result.changed}" }
+      "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "print": "result.changed", "saveAs": "${param._}bc" },
+    { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: ${param.bossName} FSMs now", "if": "${param.bossName}",
+      "args": { "name": "${param.bossName}", "compareTo": "boss-enter-boss" }, "print": "result.lines", "saveAs": "${param._}bb" },
+    { "do": "log", "skip": "${param.bossName}",
+      "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount})" },
+    { "do": "log", "if": "${param.bossName}",
+      "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount} + ${${param._}bb.result.changedCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount}, boss FSMs changed: ${${param._}bb.result.changedCount} ${${param._}bb.result.changed})" },
+    { "do": "call", "on": "${param.on}", "command": "entities", "name": "bossHp on ${param.on}", "if": "${param.bossName}",
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities[??name~=]", "saveAs": "${param._}bh" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "entities", "name": "bossHp on ${param.otherInstance}",
+      "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities[??name~=]", "optional": true }
   ]
 }

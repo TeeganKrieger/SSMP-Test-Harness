@@ -75,6 +75,15 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
             }
         }
 
+        // Leave everyone in a safe, ordinary room (memory/boss rooms can trap a client on the way out).
+        var safe = Var("safeScene", "Bay_01");
+        if (safe.Length > 0) {
+            foreach (var i in _instances) {
+                var r = await Call(i, "scene/load", new JsonObject { ["scene"] = safe, ["gate"] = Var("safeGate", "left1") }, IntVar("loadTimeoutMs", 60000));
+                if ((bool?) r["ok"] != true) output.WriteLine($"{i}: could not load safe scene {safe}: {ErrorText(r)}");
+            }
+        }
+
         if (god) {
             foreach (var i in _instances) await Call(i, "hero/godmode", new JsonObject { ["on"] = false }, 10000);
         }
@@ -104,6 +113,11 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
             var parts = line.Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries);
             var gate = parts.Length > 1 ? parts[1] : parts[0].Contains(':') ? "" : "left1";
             var scene = parts[0];
+            if (scene.StartsWith("Memory_", StringComparison.OrdinalIgnoreCase) && Var("allowMemory", "false") != "true") {
+                output.WriteLine($"skipping {scene} (memory scenes can trap a client in EXITING_LEVEL; --var allowMemory=true to include)");
+                continue;
+            }
+
             if (scene.Contains(':')) { // inline "Scene:gate"
                 gate = scene[(scene.IndexOf(':') + 1)..];
                 scene = scene[..scene.IndexOf(':')];

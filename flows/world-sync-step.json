@@ -1,19 +1,26 @@
-// Sub-flow of world-sync-check (one direction): put {key} into its "not done" state on both instances
-// (scenedata/set or playerdata/set, recorded in the undo log), reload {scene} on {host} then {other}, let {actor}
-// do {action} at ({x},{y}) via hero/act, and wait until {key} reads {done} on BOTH instances (in-memory SceneData /
-// PlayerData) within {timeoutMs}; SSMP must log save_update_sent on {actor}, save_update_relayed outcome=broadcast on
-// the server (in {host}'s game) and save_update_received on {observer}.
+// Sub-flow of world-sync-check (one direction). {host} is the instance that hosts the SSMP server, {other} the
+// client. Puts {key} into its "not done" state ({serverSetCommand} first if given, e.g. SSMP's admin /worlddata set,
+// since the server's stored world data overrides local values on scene entry; then a local scenedata/set or
+// playerdata/set on both, recorded in the undo log), reloads {scene} on {host} then {other}, reads who is SCENE host
+// and picks the actor by {actorRole}: nonhost = the instance that is not scene host, host = the scene host. The actor
+// does {action} at ({x},{y}) (hero/act). Then, separately: the value changed on the ACTOR (else "action failed
+// locally"), the value changed on the OBSERVER (else "sync failed": changed on the actor only), and SSMP logged
+// save_update_sent (actor), save_update_relayed outcome=broadcast (server, in {host}'s game) and
+// save_update_received (observer).
 {
   "name": "world-sync-step",
-  "description": "One world-sync direction: reset key, reload, actor acts, key flips on both.",
+  "description": "One world-sync direction: reset key, reload, actor (by scene-host role) acts, key flips locally then on the observer.",
   "multiInstance": true,
-  "params": { "host": "${hostInstance}", "other": "${clientInstance}", "actor": "${clientInstance}", "observer": "${hostInstance}", "scene": "${scene}", "gate": "${gate}",
+  "params": { "host": "${hostInstance}", "other": "${clientInstance}", "actorRole": "${actorRole}", "scene": "${scene}", "gate": "${gate}",
               "kind": "${kind}", "key": "${key}", "keyScene": "${keyScene}", "notDone": "${notDone}", "done": "${done}",
-              "action": "${action}", "x": "${x}", "y": "${y}", "count": "${count}", "side": "${side}", "aim": "${aim}", "timeoutMs": "${timeoutMs}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "left1", "kind": "scenedata", "key": "",
+              "action": "${action}", "x": "${x}", "y": "${y}", "count": "${count}", "side": "${side}", "aim": "${aim}", "timeoutMs": "${timeoutMs}",
+              "serverSetCommand": "${serverSetCommand}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "actorRole": "nonhost", "scene": "", "gate": "left1", "kind": "scenedata", "key": "",
             "keyScene": "", "notDone": "false", "done": "true", "action": "hit", "x": "0", "y": "0", "count": "3", "side": "auto",
-            "aim": "side", "timeoutMs": "10000" },
+            "aim": "side", "timeoutMs": "10000", "serverSetCommand": "" },
   "steps": [
+    { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "${param.host}: ${param.serverSetCommand}", "if": "${param.serverSetCommand}",
+      "args": { "text": "${param.serverSetCommand}" }, "print": "result", "optional": true },
     { "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "scenedata/set", "name": "both: ${param.keyScene}|${param.key} = ${param.notDone}",
       "if": { "left": "${param.kind}", "value": "scenedata" },
       "args": { "scene": "${param.keyScene}", "values": { "${param.key}": "${param.notDone}" } } },
@@ -28,29 +35,47 @@
       "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.other}.result.game.scene", "value": "${param.scene}" },
                  { "path": "${param.host}.result.game.gameState", "value": "PLAYING" }, { "path": "${param.other}.result.game.gameState", "value": "PLAYING" } ],
       "timeoutMs": 30000 },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.other}" ], "command": "ssmp/status", "name": "scene host determined", "saveAs": "${param._}sh",
+      "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.other}.result.isSceneHost" } ],
+      "timeoutMs": 15000, "intervalMs": 500 },
+
+    // Actor by role, decided at runtime from isSceneHost.
+    { "do": "set", "saveAs": "${param._}roles", "value": { "actor": "${param.other}", "observer": "${param.host}" },
+      "if": [ { "left": "${param.actorRole}", "value": "nonhost" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "value": true } ] },
+    { "do": "set", "saveAs": "${param._}roles", "value": { "actor": "${param.host}", "observer": "${param.other}" },
+      "if": [ { "left": "${param.actorRole}", "value": "nonhost" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "op": "ne", "value": true } ] },
+    { "do": "set", "saveAs": "${param._}roles", "value": { "actor": "${param.host}", "observer": "${param.other}" },
+      "if": [ { "left": "${param.actorRole}", "value": "host" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "value": true } ] },
+    { "do": "set", "saveAs": "${param._}roles", "value": { "actor": "${param.other}", "observer": "${param.host}" },
+      "if": [ { "left": "${param.actorRole}", "value": "host" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "op": "ne", "value": true } ] },
+    { "do": "log", "message": "scene host at action time: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.other}=${${param._}sh.${param.other}.result.isSceneHost}; actor (${param.actorRole}) = ${${param._}roles.actor}, observer = ${${param._}roles.observer}" },
+
     { "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "scenedata/list-candidates", "name": "owner of ${param.key} before",
       "if": { "left": "${param.kind}", "value": "scenedata" }, "args": { "scene": "${param.keyScene}", "match": "${param.key}" }, "print": "result.lines", "optional": true },
-    { "do": "call", "on": [ "${param.host}", "${param.other}" ], "command": "ssmp/status", "name": "who is scene host (persistent items are only sent by the scene host)",
-      "saveAs": "${param._}sh", "print": "result.isSceneHost", "optional": true },
-    { "id": "${param._}act", "do": "call", "on": "${param.actor}", "command": "hero/act", "name": "${param.actor}: ${param.action} at ${param.x},${param.y}",
+    { "id": "${param._}act", "do": "call", "on": "${${param._}roles.actor}", "command": "hero/act", "name": "actor ${${param._}roles.actor}: ${param.action} at ${param.x},${param.y}",
       "args": { "action": "${param.action}", "x": "${=${param.x}}", "y": "${=${param.y}}", "count": "${=${param.count}}", "side": "${param.side}", "aim": "${param.aim}" },
       "timeoutMs": 30000, "print": "result.steps" },
-    { "do": "waitFor", "on": [ "${param.host}", "${param.other}" ], "command": "scenedata/get", "name": "${param.keyScene}|${param.key} = ${param.done} on both",
+
+    { "do": "waitFor", "on": "${${param._}roles.actor}", "command": "scenedata/get", "name": "changed on the actor (else: the action failed locally)",
       "if": { "left": "${param.kind}", "value": "scenedata" }, "args": { "scene": "${param.keyScene}", "id": "${param.key}" },
-      "until": [ { "path": "${param.host}.result.value", "value": "${param.done}" }, { "path": "${param.other}.result.value", "value": "${param.done}" } ],
-      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
-    { "do": "waitFor", "on": [ "${param.host}", "${param.other}" ], "command": "playerdata/get", "name": "PlayerData.${param.key} = ${param.done} on both",
+      "until": [ { "path": "result.value", "value": "${param.done}" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
+    { "do": "waitFor", "on": "${${param._}roles.observer}", "command": "scenedata/get", "name": "synced to the observer (else: sync failed, changed on the actor only)",
+      "if": { "left": "${param.kind}", "value": "scenedata" }, "args": { "scene": "${param.keyScene}", "id": "${param.key}" },
+      "until": [ { "path": "result.value", "value": "${param.done}" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
+    { "do": "waitFor", "on": "${${param._}roles.actor}", "command": "playerdata/get", "name": "PlayerData changed on the actor (else: the action failed locally)",
       "if": { "left": "${param.kind}", "value": "playerdata" }, "args": { "names": [ "${param.key}" ] },
-      "until": [ { "path": "${param.host}.result.values.${param.key}", "value": "${param.done}" }, { "path": "${param.other}.result.values.${param.key}", "value": "${param.done}" } ],
-      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
-    // SSMP's own trace of the change (docs/test-events.md "World state sync observability"): sent by the actor,
-    // relayed with outcome broadcast by the server (inside the hosting game, i.e. {host}), received by the other.
-    { "do": "waitEvent", "on": "${param.actor}", "since": "${param._}act", "name": "${param.actor}: save_update_sent ${param.key}",
+      "until": [ { "path": "result.values.${param.key}", "value": "${param.done}" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
+    { "do": "waitFor", "on": "${${param._}roles.observer}", "command": "playerdata/get", "name": "PlayerData synced to the observer (else: sync failed)",
+      "if": { "left": "${param.kind}", "value": "playerdata" }, "args": { "names": [ "${param.key}" ] },
+      "until": [ { "path": "result.values.${param.key}", "value": "${param.done}" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
+
+    // SSMP's own trace (docs/test-events.md "World state sync observability").
+    { "do": "waitEvent", "on": "${${param._}roles.actor}", "since": "${param._}act", "name": "actor: save_update_sent ${param.key}",
       "match": { "kind": "ssmp-test", "name": "save_update_sent", "data.key": "${param.key}" }, "timeoutMs": 5000 },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}act", "name": "server: save_update_relayed ${param.key} outcome broadcast",
       "match": { "kind": "ssmp-test", "name": "save_update_relayed", "data.key": "${param.key}" },
       "where": [ { "path": "data.outcome", "value": "broadcast" } ], "timeoutMs": 5000 },
-    { "do": "waitEvent", "on": "${param.observer}", "since": "${param._}act", "name": "${param.observer}: save_update_received ${param.key}",
+    { "do": "waitEvent", "on": "${${param._}roles.observer}", "since": "${param._}act", "name": "observer: save_update_received ${param.key}",
       "match": { "kind": "ssmp-test", "name": "save_update_received", "data.key": "${param.key}" }, "timeoutMs": 5000 }
   ]
 }
