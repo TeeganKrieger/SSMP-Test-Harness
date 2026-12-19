@@ -1,7 +1,8 @@
 // Reusable flow: enemy health scaling with two players. Switches scaling on (/set enemyhpscaling true,
 // enemyhppercent {enemyPercent}, hpscaledown true), same-scene, then /enemyhp on both: health_scale_state with
 // players=2 and enemyFactor={expectedEnemyFactor} (= 1 + enemyPercent/100; no arithmetic in vars, pass both), hp equal
-// on both. Then the client leaves (scene/load {leaveScene}/{leaveGate}, or walks out through {gate} when leaveScene
+// on both; the instance SSMP made scene host (ssmp/status isSceneHost; after a scene reload that can be the
+// client) must report isHost true. Then the client leaves (scene/load {leaveScene}/{leaveGate}, or walks out through {gate} when leaveScene
 // is empty): the host scales back (health_scaled players=1, factor 1, newHp = baseHp) and /enemyhp shows factor 1.
 //   harness flow health-scaling-check --var scene=<scene with enemies> --var gate=<gate>
 //   [--var enemyPercent=50 --var expectedEnemyFactor=1.5] [--var leaveScene=<scene> --var leaveGate=<gate>]
@@ -22,14 +23,22 @@
     { "include": "same-scene.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}",
         "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
     { "do": "sleep", "ms": 3000, "name": "let scaling settle" },
+    // SSMP decides who is scene host (not necessarily the server host): read it, expect isHost accordingly.
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host determined",
+      "saveAs": "${param._}sh",
+      "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.client}.result.isSceneHost" } ],
+      "timeoutMs": 15000, "intervalMs": 500 },
+    { "do": "log", "message": "scene host: ${param.host} ${${param._}sh.${param.host}.result.isSceneHost}, ${param.client} ${${param._}sh.${param.client}.result.isSceneHost}" },
 
     { "id": "${param._}state2", "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/command",
       "name": "/enemyhp on both", "args": { "text": "/enemyhp" } },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state2", "name": "host: players=2, enemyFactor ${param.factor}",
-      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true, "data.isHost": true },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state2", "name": "${param.host}: players=2, enemyFactor ${param.factor}",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true,
+                 "data.isHost": "${${param._}sh.${param.host}.result.isSceneHost}" },
       "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${param.factor}", "tolerance": 0.001 } ], "timeoutMs": 10000 },
-    { "do": "waitEvent", "on": "${param.client}", "since": "${param._}state2", "name": "client: players=2, enemyFactor ${param.factor}",
-      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true, "data.isHost": false },
+    { "do": "waitEvent", "on": "${param.client}", "since": "${param._}state2", "name": "${param.client}: players=2, enemyFactor ${param.factor}",
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 2, "data.enabled": true,
+                 "data.isHost": "${${param._}sh.${param.client}.result.isSceneHost}" },
       "where": [ { "path": "data.enemyFactor", "op": "approx", "value": "${param.factor}", "tolerance": 0.001 } ], "timeoutMs": 10000 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "args": { "includeDead": false },
       "name": "scaled hp equal on both",
@@ -50,7 +59,7 @@
     { "id": "${param._}state1", "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "/enemyhp on host",
       "args": { "text": "/enemyhp" } },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}state1", "name": "host: players=1, enemyFactor 1",
-      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 1, "data.isHost": true },
+      "match": { "kind": "ssmp-test", "name": "health_scale_state", "data.players": 1 },
       "where": [ { "path": "data.enemyFactor", "op": "approx", "value": 1, "tolerance": 0.001 } ], "timeoutMs": 10000 }
   ]
 }

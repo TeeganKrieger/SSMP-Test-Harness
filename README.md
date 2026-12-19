@@ -222,9 +222,10 @@ list of valid names instead of being ignored.
 | `check-pair` | `hostInstance=pc-a`, `clientInstance=pc-a-2`, `hostUsername=Host`, `clientUsername=Client` | Both connected, host still hosting, each lists the other in `ssmp/players`, and the host is still connected 2 s later (catches a join that silently kicked the host's own client). |
 | `two-player-up` | `hostInstance=pc-a`, `clientInstance=pc-a-2`, `hostSlot=1`, `clientSlot=2`, `hostUsername=Host`, `clientUsername=Client`, `port=26960`, `importAnswer=skip`, `controllableTimeoutMs=180000` | `host` on hostInstance (fullSync), `join` on clientInstance to 127.0.0.1, then `check-pair`. Runs across two instances: `harness flow two-player-up --var hostUsername=Saltymate8 --var clientUsername=Fiance` (no `--instance`). |
 | `get-controllable` | `controllableTimeoutMs=180000` | Until gameState `PLAYING`, not `Opening_Sequence`, hero present and accepting input (or on a bench), via `waitFor` + `meanwhile`: during a cutscene (gameState `CUTSCENE` or scene `Opening_Sequence`) 3 Submit presses of 200 ms then one 2.5 s hold; in `Tut_01` without input and health ≤ 2 (the "Bind" prompt of a new game) holds Cast (bind) 1.5 s; then `stand-up`. `host` and `join` end with it (with full sync a new player starts a new game). |
-| `same-scene` | `hostInstance`, `clientInstance`, `scene=""`, `gate=""`, `hostUsername`, `clientUsername` | Host runs `load-scene` (if `scene` is set), `/set allowteleport true`, client `/tp {hostUsername}`; waits until both are in the scene and the host lists the client as in its scene. |
-| `sync-check` | same as `same-scene`, `damage=1` | `same-scene`, then both `entities` lists hold the same ssmpIds with equal hp (`sameItems`); the client hits the host's first scene-host entity → within 2 s hp lower and equal on both; the host hits it → equal on both within 2 s. |
-| `health-scaling-check` | same as `same-scene`, `enemyPercent=50`, `expectedEnemyFactor=1.5`, `leaveScene=""`, `leaveGate=""` | `/set enemyhpscaling true`, `enemyhppercent`, `hpscaledown true`; `same-scene`; `/enemyhp` on both → `health_scale_state` players 2, `enemyFactor` ≈ expected (pass both vars; no arithmetic); hp equal on both. Client leaves (`scene/load leaveScene/leaveGate`, or walks out through `gate`) → host `health_scaled` players 1 factor 1 with `newHp == baseHp`, `/enemyhp` → factor 1. |
+| `same-scene` | `hostInstance`, `clientInstance`, `scene=""`, `gate=""`, `hostUsername`, `clientUsername` | Host runs `load-scene` (if `scene` is set and the host is not there yet: a reload can make the client scene host), `/set allowteleport true` and client `/tp {hostUsername}` (both skipped if they already share a scene); waits until both are in the scene and the host lists the client as in its scene. |
+| `sync-check` | same as `same-scene`, `damage=1` | `same-scene`, then both `entities` lists hold the same ssmpIds with equal hp (`sameItems`); the client hits the first SSMP-synced entity in the host's list (whoever is scene host) → within 2 s hp lower and equal on both; the host hits it → equal on both within 2 s. |
+| `health-scaling-check` | same as `same-scene`, `enemyPercent=50`, `expectedEnemyFactor=1.5`, `leaveScene=""`, `leaveGate=""` | `/set enemyhpscaling true`, `enemyhppercent`, `hpscaledown true`; `same-scene`; `/enemyhp` on both → `health_scale_state` players 2, `enemyFactor` ≈ expected (pass both vars; no arithmetic), `isHost` as `ssmp/status isSceneHost` says (SSMP may make the client scene host); hp equal on both. Client leaves (`scene/load leaveScene/leaveGate`, or walks out through `gate`) → host `health_scaled` players 1 factor 1 with `newHp == baseHp`, `/enemyhp` → factor 1. |
+| `boss-start` | `scene=Tut_03`, `gate=left1`, `bossName=""`, `battleScene=Battle Scene\|Boss Scene` | Loads the scene (unless already there), takes `playerdata`/`scenedata` diff snapshots named `boss-start`, prints one line per FSM of the battle-scene objects and of `bossName` (`path [fsm] state: EVENT -> State, ... \| global: ...`) and lists the boss entity. Then try `fsm/send`, and `playerdata/get {"diff":"changes","snapshot":"boss-start"}` after the fight. |
 | `boss-candidates` | `bossPattern=defeat\|boss\|killed` | Read-only: prints PlayerData bool (and int) fields matching the pattern as `name = value` lines (`false` = not defeated), to pick a live boss. Arenas may also depend on `scenedata/get`. |
 | `goto-gate` | `gate=right1` | `stand-up`, `hero/goto {gate}`, asserts the scene changed and the hero is back in gameplay. |
 
@@ -292,9 +293,28 @@ each FixedUpdate sets velocity.y = `JUMP_SPEED` for `JUMP_STEPS`+1 steps, then t
 So Jump is held until the computed apex (`(JUMP_STEPS+1)·dt + JUMP_SPEED/g`, plus 50 ms), and the max height is
 `JUMP_SPEED·(JUMP_STEPS+1)·dt + JUMP_SPEED²/(2g)` (`Shared/JumpPhysics.cs`). The values are read at runtime (they
 are prefab data, not in the DLL) and returned as `physics` (`maxJumpHeight`, `jumpHoldSeconds`, `jumpSpeed`,
-`jumpSteps`, `gravity`, `hasWalljump`, `hasDoubleJump`). On a wall in the air (wall sliding/clinging/touching) with
-a wall ahead or the target above, it wall-jumps (if `PlayerData.hasWalljump`) while still holding toward the wall,
-so it kicks off and comes back higher.
+`jumpSteps`, `gravity`, `hasWalljump`, `hasDoubleJump`). 
+Walls/ledges: a solid wall within 3 units ahead (measured in 0.25-unit steps above the feet) that a jump can clear
+(max jump + double-jump gain) is handed to the climb planner (`Shared/ClimbPlanner.cs`). Running into the wall
+first makes the hero touch/cling to it, and Jump then is a wall jump *away* from it, which is what failed in game.
+So the planner:
+
+1. **run-up jump**: stands off at the distance covered while rising to the ledge (`RUN_SPEED` × time to height,
+   from the jump physics), backing off if closer; runs toward the wall, jumps with Jump held to the apex and the
+   direction held; **double jump** near the apex if still below the ledge (`hasDoubleJump`);
+2. **wall jump**: if it ends up on the wall anyway: releases the direction, presses Jump (wall jump off), holds
+   toward the wall again after the wall-jump lock and double jumps (a wall jump restores it); on the wall again it
+   chains wall jumps.
+
+Landing below the ledge is a failed attempt; after 3 it gives up (`stuck ...; climb: 3 climb attempts failed
+(last: ...)`). The result's `climbs` lists each wall: `result` (`cleared`/`gave up`), `strategy` that cleared it
+(`run-up jump`, `run-up jump + double jump`, `wall jump + double jump`, `chained wall jumps`), `attempts`,
+`wallJumps`, `reach`, `log`. `harness selftest` runs the planner against a small simulation with the session-3
+numbers (3 and 4.5-unit ledges from a run, standing against the wall, the cling case, no abilities, too high).
+
+`stuckAction` (default `drop`): when the walk fails, all injected input is released and the call waits (max ~3 s)
+until the hero stands on the ground, pushing away from a wall it still hangs on; `settled` in the result/details
+says how it ended. `stuckAction: "none"` returns at once.
 
 It stops once x is within `tolerance` (default 0.5), mid-air included, unless `y` is given (then also within
 max(tolerance, 1.5) of y and on the ground). Progress means the remaining distance shrank by 0.3; without progress it
@@ -310,7 +330,7 @@ The progress rules live in `Shared/GotoProgress.cs`; `harness selftest` replays 
 `{gate}` walks 3 units past a left/right gate, onto the centre of a bottom gate, presses Up at a door, or jumps
 under a top gate. It then waits until the new scene is entered.
 
-It does not: plan routes, use double jumps, dashes or the harpoon, avoid hazards or enemies, or know
+It does not: plan routes, use dashes or the harpoon, avoid hazards or enemies, or know
 about moving platforms. Check the map first and use intermediate `x` targets.
 
 ### Local API (`/api`, loopback only)
@@ -353,9 +373,12 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `ui/click` | `text`, `label?`, `exact=false`, `index?` | `label` restricts to elements whose row label / row text contains it (e.g. `{"label":"Damage dealt","text":">"}` for a stepper). Case-insensitive substring match (a single whole-text match wins), or `exact`. Sends pointer enter/down/up/click/exit through `ExecuteEvents` (SSMP's `ButtonComponent` fires on pointer-up while hovered; Unity Buttons on click); falls back to `Button.onClick` / submit. `not_found` and `ambiguous` errors list the candidates in `error.details.candidates`. |
 | `time` | `scale?` (0.05–10) | Gets/sets `TimeManager.DebugTimeScale`. Speeds up waits; may affect SSMP timing, use with care. |
 | `events` | `limit=500`, `since?`, `kind?`, `contains?` | The plugin's local ring buffer (everything, regardless of push policy). Without `since`: the newest `limit` matching events (tail); with `since`: the `limit` events after it (page on with `lastSeq`). Always ascending; `truncated` says whether more matched. |
-| `playerdata/get` | `names?` (exact), `match?` (regex, case-insensitive), `type?` (`bool`\|`int`\|`float`\|`string`) | PlayerData public fields (the game's own storage; `GetBool`/`GetInt` read the same fields): `values {name: value}`, lists/complex values summarised (`TypeName (count 3)` for collections). Without names/match: all simple fields. E.g. `{"match": "^defeated\|Defeated", "type": "bool"}`. |
+| `playerdata/get` | `names?` (exact), `match?` (regex, case-insensitive), `type?` (`bool`\|`int`\|`float`\|`string`) | PlayerData public fields (the game's own storage; `GetBool`/`GetInt` read the same fields): `values {name: value}`, lists/complex values summarised (`TypeName (count 3)` for collections). Without names/match: all simple fields. E.g. `{"match": "^defeated\|Defeated", "type": "bool"}`. Diff mode: `{"diff": "snapshot"}` stores all simple fields (`snapshot` name, default `default`); later `{"diff": "changes"}` returns `changes {name: {before, after}}` (match/type filter apply), e.g. to see which flags a boss fight sets. |
 | `playerdata/set` | `values {name: value}`, `allowDefaultSaves=false` | In memory only via `SetBool`/`SetInt`/`SetFloat`/`SetString` (all checked first, all or nothing); the game saves it normally. **Refused unless SSMP's separate multiplayer save folder is active** (`separateSaves` and `saveFolder=multiplayer`); `allowDefaultSaves=true` overrides that and is **dangerous** (the change lands in the user's normal save slot on the next save). Returns before/after. |
-| `scenedata/get` | `scene?` (default current, `*` all), `match?` (regex on the id), `type?` (`bool`\|`int`) | `SceneData.instance.PersistentBools`/`PersistentInts` items (`PersistentBoolItem` etc. state per scene, e.g. boss arena gates): `scene`, `id`, `type`, `value`, `semiPersistent`, `mutator`. |
+| `scenedata/get` | `scene?` (default current, `*` all), `match?` (regex on the id), `type?` (`bool`\|`int`), `diff?` | Diff mode as for `playerdata/get` (snapshot over all scenes; scene/match/type filter the changes, keys `scene\|id\|type`). `SceneData.instance.PersistentBools`/`PersistentInts` items (`PersistentBoolItem` etc. state per scene, e.g. boss arena gates): `scene`, `id`, `type`, `value`, `semiPersistent`, `mutator`. |
+| `fsm/list` | target `ssmpId` \| `path` \| `name` \| `instanceId` (the object's and its children's FSMs) or `match` (regex on object paths, all FSMs in loaded scenes, e.g. `"Battle Scene\|Boss Scene"`); `fsm?`, `states=false`, `includeInactive=true` | PlayMakerFSMs: `path`, `active`, `enabled`, `fsmName`, `activeState`, `transitions` of the active state (`EVENT -> State`), `globalEvents`, `states` (all names); plus `lines` (one line per FSM, print-friendly). |
+| `fsm/send` | target as above, `fsm` (needed if several), `event` \| `state` | `PlayMakerFSM.SendEvent(event)` (acts only if the active state or a global transition handles it) or `SetState(state)`; returns the state before and one frame after (`changed`). |
+| `fsm/vars` | target as above, `fsm?` | FSM variables: `bools`, `ints`, `floats`, `strings`. |
 | `scenedata/set` | `scene?`, `values {id: bool\|int}`, `allowDefaultSaves=false` | Same safety rule. Updates the item or creates it (`SetValue`). Scene objects read these on load: reload the scene to see the effect. |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
 | `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
@@ -380,6 +403,7 @@ them with a global `seq` and `source` (instance name, `ssmp-server`, or `harness
 | --- | --- | --- |
 | `ssmp-test` | Any BepInEx log line containing `[SSMP-TEST] ` followed by JSON (the marker may be preceded by a prefix such as SSMP's `[ClassName] `) | `data` (the parsed JSON), `name` (= `data.event`, or `data.name`/`data.type`), `message`, `level`, `logSource` |
 | `ssmp-test-invalid` | Marker present but JSON unparsable | `message`, `parseError` |
+| `chat` | SSMP's Debug log line `[ChatLine] <text>` (every chat box line, command replies included). Debug logs are not pushed to the daemon, chat lines always are | `name` = `chat_line`, `data.text` |
 | `log` | Other log lines | `message`, `level`, `logSource`, `harness` (true for the plugin's own lines) |
 | `state` | Plugin state detection (every 0.25 s) or the SSMPServer wrapper | `name` = `game.state`, `scene.changed`, `hero.died`, `ssmp.connected`, `ssmp.disconnected`, `ssmp.sceneHost`, `harness.connected`, `ssmp-server.started`, `ssmp-server.exited`; `data` |
 | `harness` | Daemon | `instance.connected` (`replacedProcesses` when it replaced stale sessions), `instance.disconnected` (`reason`, e.g. `goodbye (quit)`) |
@@ -422,7 +446,7 @@ Common fields: `do` (type), `id` (referenceable by `since`), `name` (label), `if
 `skip` (skip if truthy), `continueOnFailure`, `optional` (a failed check is reported as skipped and its `saveAs`
 cleared, e.g. "wait 3 s for a dialog that may not appear"), `saveAs` (store the step's result in the context),
 `timeoutMs`, `print` (a path into the step's result, e.g. `"result"`, printed under the step line; a grid map
-result is rendered as text). A step entry `{"include": "common/bringup.json"}` is replaced by the steps of that file (array, or
+result is rendered as text, a flat object as `name = value` lines, an array of strings as lines). A step entry `{"include": "common/bringup.json"}` is replaced by the steps of that file (array, or
 object with `steps`), resolved relative to the including file.
 
 | `do` | Fields | Passes when / saves |

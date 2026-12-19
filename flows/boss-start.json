@@ -1,0 +1,28 @@
+// Reusable flow: find how a boss fight starts. Loads {scene} via {gate} (skipped if already there), takes
+// playerdata/scenedata diff snapshots (named "boss-start": after the fight, or after poking FSMs,
+// `harness call NAME playerdata/get '{"diff":"changes","snapshot":"boss-start"}'` and the same for scenedata/get show
+// which flags changed), then prints one line per PlayMaker FSM of the battle scene objects (/{battleScene}/) and of
+// the boss ({bossName}): path [fsm] activeState: EVENT -> NextState, ... | global events.
+// Then try `harness call NAME fsm/send '{"match":"Battle Scene","fsm":"<fsm>","event":"<EVENT>"}'`.
+//   harness flow boss-start --var scene=Tut_03 --var gate=left1 --var bossName="Mossbone Mother" [--var battleScene="Battle Scene"]
+{
+  "name": "boss-start",
+  "description": "Load {scene}, snapshot playerdata/scenedata, print battle-scene and boss FSM states/transitions.",
+  "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}" },
+  "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene" },
+  "steps": [
+    { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: current scene", "saveAs": "${param._}st" },
+    { "include": "load-scene.json", "if": { "path": "${param._}st.result.game.scene", "op": "ne", "value": "${param.scene}" },
+      "with": { "on": "${param.on}", "scene": "${param.scene}", "gate": "${param.gate}" } },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData snapshot 'boss-start'",
+      "args": { "diff": "snapshot", "snapshot": "boss-start" } },
+    { "do": "call", "on": "${param.on}", "command": "scenedata/get", "name": "${param.on}: SceneData snapshot 'boss-start'",
+      "args": { "diff": "snapshot", "snapshot": "boss-start" } },
+    { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: FSMs of /${param.battleScene}/",
+      "args": { "match": "${param.battleScene}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: FSMs of ${param.bossName}", "if": "${param.bossName}",
+      "args": { "name": "${param.bossName}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "entities", "name": "${param.on}: entities named ${param.bossName}", "if": "${param.bossName}",
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "optional": true }
+  ]
+}

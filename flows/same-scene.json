@@ -1,6 +1,7 @@
-// Reusable flow: both players in the same scene, host first (so the host is scene host). The host loads {scene}
-// through {gate} (load-scene; skipped when scene is empty: the host stays where it is), switches allowteleport on and
-// the client teleports to it with /tp {hostUsername}. Ends when both are in the scene and the host lists the client
+// Reusable flow: both players in the same scene. The host loads {scene} through {gate} (load-scene; skipped when
+// scene is empty or the host is already there: a reload can make the CLIENT scene host), switches allowteleport on
+// and the client teleports to it with /tp {hostUsername} (skipped if both are already in one scene).
+// Which instance is SSMP scene host is decided by SSMP; flows that care read ssmp/status isSceneHost. Ends when both are in the scene and the host lists the client
 // as in its scene.
 //   harness flow same-scene --var scene=Bone_04 --var gate=left1 [--var hostInstance=pc-a] [--var clientInstance=pc-a-2]
 {
@@ -12,11 +13,20 @@
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "Host",
             "clientUsername": "Client" },
   "steps": [
-    { "include": "load-scene.json", "if": "${param.scene}", "with": { "on": "${param.host}", "scene": "${param.scene}", "gate": "${param.gate}" } },
+    { "do": "call", "on": "${param.host}", "command": "status", "name": "${param.host}: current scene", "saveAs": "${param._}hst" },
+    // Reloading the scene on the host would hand scene-host to the client (SSMP): only load if not there yet.
+    { "include": "load-scene.json",
+      "if": [ { "left": "${param.scene}", "op": "truthy" },
+              { "path": "${param._}hst.result.game.scene", "op": "ne", "value": "${param.scene}" } ],
+      "with": { "on": "${param.host}", "scene": "${param.scene}", "gate": "${param.gate}" } },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "scenes of both", "saveAs": "${param._}both" },
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "${param.host}: /set allowteleport true",
+      "skip": { "path": "${param._}both.${param.client}.result.game.scene", "valuePath": "${param._}both.${param.host}.result.game.scene" },
       "args": { "text": "/set allowteleport true" } },
-    { "do": "sleep", "ms": 1500, "name": "let the setting reach the client" },
+    { "do": "sleep", "ms": 1500, "name": "let the setting reach the client",
+      "skip": { "path": "${param._}both.${param.client}.result.game.scene", "valuePath": "${param._}both.${param.host}.result.game.scene" } },
     { "do": "call", "on": "${param.client}", "command": "ssmp/command", "name": "${param.client}: /tp ${param.hostUsername}",
+      "skip": { "path": "${param._}both.${param.client}.result.game.scene", "valuePath": "${param._}both.${param.host}.result.game.scene" },
       "args": { "text": "/tp ${param.hostUsername}" } },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both in the same scene",
       "until": [
