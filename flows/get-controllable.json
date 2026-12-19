@@ -1,8 +1,10 @@
 // Reusable flow: get from wherever the game put us (new-game opening, cutscene, Tut_01 bind prompt, bench) to a
 // controllable hero. With SSMP full sync a NEW player starts a new game: the Opening_Sequence cutscene (gameState
 // CUTSCENE), then Tut_01 where Hornet lies at 1 HP with a "Bind" prompt (acceptingInput false).
-// What worked by hand (and what this does while the hero is not controllable yet):
-//   - cutscene (gameState CUTSCENE or scene Opening_Sequence): a few 200 ms Submit presses, then one 2.5 s hold;
+// While the hero is not controllable yet:
+//   - cutscene (gameState CUTSCENE or scene Opening_Sequence): cutscene/skip, the game's own skip path
+//     (GameManager.SkipCutscene whenever InputHandler.SkipMode allows it; up to 3 runs), then as a fallback what
+//     worked by hand: a few 200 ms Submit presses and one 2.5 s hold;
 //   - Tut_01, no input, health <= 2: hold Cast (bind) for 1.5 s;
 // repeated until gameState PLAYING with a hero that accepts input (or sits on a bench), then stand-up.
 //   harness flow get-controllable [--instance NAME] [--var controllableTimeoutMs=180000]
@@ -22,7 +24,11 @@
           "message": "hero accepts input (or sits on a bench)" }
       ],
       "meanwhile": [
-        { "name": "skip cutscene (3 Submit presses, then a 2.5 s hold)",
+        { "name": "skip cutscene (game's own skip: cutscene/skip)", "maxRuns": 3,
+          "when": { "any": [ { "path": "result.game.gameState", "value": "CUTSCENE" },
+                             { "path": "result.game.scene", "value": "Opening_Sequence" } ] },
+          "command": "cutscene/skip", "timeoutMs": 90000, "args": { "untilDone": true } },
+        { "name": "fallback: skip cutscene (3 Submit presses, then a 2.5 s hold)",
           "when": { "any": [ { "path": "result.game.gameState", "value": "CUTSCENE" },
                              { "path": "result.game.scene", "value": "Opening_Sequence" } ] },
           "command": "input", "timeoutMs": 15000,
