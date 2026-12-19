@@ -32,19 +32,23 @@ public static class Program {
           harness status [instance] [--daemon URL]
               One line per instance: game state, scene, hero position/health, SSMP state, save folder.
           harness instances [--daemon URL]
-          harness events [--source NAME] [--since SEQ] [--kind KIND] [--limit N] [--follow] [--daemon URL]
+          harness events [--source NAME] [--since SEQ] [--kind KIND] [--limit N] [--follow] [--all-processes] [--json]
+              In daemon receive order, "#seq source/processId kind name {...}". For a connected instance only its
+              current process (--all-processes: also earlier processes that used the name); --json: raw lines.
           harness ssmp-server start|stop|status|input [LINE] [--path DLL] [--port 26960] [--daemon URL]
           harness validate <scenario-or-flow.json>... [--expand]
               Check files statically; --expand prints them with includes/flows expanded.
-          harness map [instance] [--json] [--cell 1] [--width 80] [--height 40] [--radius 30] [--daemon URL]
-              ASCII grid of the scene around the hero (default) or the compact JSON map (--json).
+          harness map [instance] [--json] [--rle] [--cell 1] [--width 40] [--height 20] [--radius 30] [--daemon URL]
+              ASCII grid of the scene around the hero (default) or the compact JSON map (--json); --rle writes
+              runs as X{n}. The estimated text-token cost goes to stderr.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
               Print (creating if needed) the shared secret to put in the plugin config.
 
         Environment: HARNESS_TOKEN (overrides the token file), HARNESS_DAEMON (default http://127.0.0.1:27960),
-                     HARNESS_LISTEN, SSMP_SERVER_PATH.
+                     HARNESS_LISTEN, SSMP_SERVER_PATH, HARNESS_FLOWS, HARNESS_REPORT_DIR (default
+                     ~/.local/state/ssmp-harness/reports; failure screenshots go to its screenshots/).
         """;
 
     public static async Task<int> Main(string[] argv) {
@@ -158,6 +162,19 @@ public static class Program {
         }
 
         return scenario;
+    }
+
+    /// <summary>Default report directory (also holds screenshots/): HARNESS_REPORT_DIR, else
+    /// ~/.local/state/ssmp-harness/reports (XDG_STATE_HOME respected). Never relative to the CWD.</summary>
+    internal static string ReportDir() {
+        var env = Environment.GetEnvironmentVariable("HARNESS_REPORT_DIR");
+        if (!string.IsNullOrEmpty(env)) return Path.GetFullPath(env);
+        var state = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+        if (string.IsNullOrEmpty(state)) {
+            state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
+        }
+
+        return Path.Combine(state, "ssmp-harness", "reports");
     }
 
     /// <summary>Directory with the reusable flows: HARNESS_FLOWS, else ./flows, else flows/ next to the binary.</summary>
@@ -343,17 +360,23 @@ public static class Program {
             var reportPath = a.Option("report");
             if (reportPath == null || scenarios.Count > 1) {
                 var stem = Path.GetFileNameWithoutExtension(file);
-                var dir = reportPath != null ? Path.GetDirectoryName(Path.GetFullPath(reportPath))! : "reports";
+                var dir = reportPath != null ? Path.GetDirectoryName(Path.GetFullPath(reportPath))! : ReportDir();
                 reportPath = Path.Combine(dir, $"{stem}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
             }
 
             options.ReportPath = reportPath;
-            var runner = new ScenarioRunner(backend, scenario, file, options, Console.Out);
+            var counter = new CountingWriter(Console.Out);
+            var runner = new ScenarioRunner(backend, scenario, file, options, counter);
             var report = await runner.Run();
+            var reportLine = $"Report:   {reportPath}";
+            var shotLine = ScenarioRunner.ScreenshotLine(report["screenshots"] as JsonObject);
+            var printed = counter.Chars + reportLine.Length + shotLine.Length + 4;
+            report["textOutput"] = TextOutputInfo(printed);
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
             await File.WriteAllTextAsync(reportPath, report.ToJsonString(Json.Pretty));
-            Console.WriteLine(ScenarioRunner.ScreenshotLine(report["screenshots"] as JsonObject));
-            Console.WriteLine($"Report:   {reportPath}\n");
+            Console.WriteLine(shotLine);
+            Console.WriteLine(TextTokenLine(printed));
+            Console.WriteLine(reportLine + "\n");
             reports.Add(new JsonObject { ["scenario"] = report["scenario"]?.DeepClone(), ["result"] = report["result"]?.DeepClone(), ["report"] = reportPath });
             var result = (string?) report["result"];
             if (result == "error") exit = Math.Max(exit, 2);
@@ -460,7 +483,9 @@ public static class Program {
             }
         }
 
-        if (instances["game"] == null) {
+        var flowObj = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson) as JsonObject;
+        var multi = (bool?) flowObj?["multiInstance"] == true;
+        if (instances["game"] == null && !multi) {
             var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
             if (connected.Count != 1) {
                 throw new CliError(connected.Count == 0
@@ -487,15 +512,21 @@ public static class Program {
             return 2;
         }
 
-        var reportPath = a.Option("report") ?? Path.Combine("reports", $"flow-{flowName}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
+        var reportPath = a.Option("report") ?? Path.Combine(ReportDir(), $"flow-{flowName}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
         options.ReportPath = reportPath;
-        var report = await new ScenarioRunner(backend, scenario, path, options, Console.Out).Run();
+        var counter = new CountingWriter(Console.Out);
+        var report = await new ScenarioRunner(backend, scenario, path, options, counter).Run();
+        var result = (string?) report["result"] ?? "error";
+        var summary = $"{result.ToUpperInvariant()} flow {flowName} on {(multi ? "(instances from vars)" : instances["game"])} " +
+                      $"({(long?) report["durationMs"] / 1000.0:0.0}s)  report: {reportPath}";
+        var shotLine = ScenarioRunner.ScreenshotLine(report["screenshots"] as JsonObject);
+        var printed = counter.Chars + summary.Length + shotLine.Length + 3;
+        report["textOutput"] = TextOutputInfo(printed);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
         await File.WriteAllTextAsync(reportPath, report.ToJsonString(Json.Pretty));
-        var result = (string?) report["result"] ?? "error";
-        Console.WriteLine($"{result.ToUpperInvariant()} flow {flowName} on {instances["game"]} " +
-                          $"({(long?) report["durationMs"] / 1000.0:0.0}s)  report: {reportPath}");
-        Console.WriteLine(ScenarioRunner.ScreenshotLine(report["screenshots"] as JsonObject));
+        Console.WriteLine(summary);
+        Console.WriteLine(shotLine);
+        Console.WriteLine(TextTokenLine(printed));
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
     }
 
@@ -513,6 +544,7 @@ public static class Program {
 
         var json = a.Flag("json");
         var args = new JsonObject { ["format"] = json ? "json" : "grid" };
+        if (a.Flag("rle")) args["rle"] = true;
         foreach (var key in new[] { "cell", "width", "height", "radius" }) {
             if (a.Option(key) is { } v && double.TryParse(v, System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture, out var d)) args[key] = d;
@@ -525,14 +557,19 @@ public static class Program {
         }
 
         var r = (JsonObject) resp["result"]!;
-        if (json) {
-            Console.WriteLine(r.ToJsonString(Json.Compact));
-            return 0;
-        }
-
-        Console.Write(MapText(r));
+        var text = json ? r.ToJsonString(Json.Compact) + "\n" : MapText(r);
+        Console.Write(text);
+        Console.Error.WriteLine(TextTokenLine(text.Length));
         return 0;
     }
+
+    internal static JsonObject TextOutputInfo(long chars) => new() {
+        ["chars"] = chars, ["estTextTokens"] = (long) Math.Ceiling(chars / 3.5), ["formula"] = "chars/3.5 (estimate)"
+    };
+
+    /// <summary>Rough text-token estimate of printed output: characters / 3.5 (heuristic, not a tokenizer).</summary>
+    internal static string TextTokenLine(long chars) =>
+        $"Output: {chars} chars, est. text tokens ≈ {(long) Math.Ceiling(chars / 3.5)} (chars/3.5 estimate)";
 
     /// <summary>Human/LLM-friendly rendering of a grid map result.</summary>
     internal static string MapText(JsonObject r) {
@@ -565,6 +602,7 @@ public static class Program {
         }
 
         var exit = 0;
+        long chars = 0;
         foreach (var name in names) {
             var resp = await backend.Call(name, "status", null, 15000);
             if ((bool?) resp["ok"] != true) {
@@ -573,9 +611,12 @@ public static class Program {
                 continue;
             }
 
-            Console.WriteLine($"{name}: {StatusLine((JsonObject) resp["result"]!)}");
+            var line = $"{name}: {StatusLine((JsonObject) resp["result"]!)}";
+            chars += line.Length + 1;
+            Console.WriteLine(line);
         }
 
+        Console.Error.WriteLine(TextTokenLine(chars));
         return exit;
     }
 
@@ -626,8 +667,25 @@ public static class Program {
         var limit = int.TryParse(a.Option("limit"), out var l) ? l : 200;
         var follow = a.Flag("follow");
         do {
-            var resp = await backend.Events(a.Option("source"), since, limit, a.Option("kind"));
-            foreach (var e in (JsonArray) resp["events"]!) Console.WriteLine(e!.ToJsonString(Json.Compact));
+            var resp = await backend.Events(a.Option("source"), since, limit, a.Option("kind"), a.Flag("all-processes"));
+            foreach (var e in ((JsonArray) resp["events"]!).OfType<JsonObject>()) {
+                if (a.Flag("json")) {
+                    Console.WriteLine(e.ToJsonString(Json.Compact));
+                    continue;
+                }
+
+                // "#seq source/pid8 kind name  {rest}" in daemon receive order.
+                var pid = (string?) e["processId"];
+                var head = $"#{e["seq"]} {e["source"]}{(pid != null ? "/" + pid[..Math.Min(8, pid.Length)] : "")} {e["kind"]}" +
+                           ((string?) e["name"] is { } n ? " " + n : "");
+                var rest = (JsonObject) e.DeepClone();
+                foreach (var k in new[] { "seq", "source", "processId", "kind", "name", "receivedAt", "sourceTime" }) rest.Remove(k);
+                Console.WriteLine($"{head}  {rest.ToJsonString(Json.Compact)}");
+            }
+
+            if (!follow && (string?) resp["processId"] is { } current && a.Option("source") != null) {
+                Console.Error.WriteLine($"(events of the current process {current} only; --all-processes for history)");
+            }
             since = (long?) resp["lastSeq"] ?? since;
             if (follow) await Task.Delay(500);
         } while (follow);
@@ -655,6 +713,29 @@ public static class Program {
 }
 
 public sealed class UsageException(string message) : Exception(message);
+
+/// <summary>Passes output through and counts the characters written (for the text-token estimate).</summary>
+public sealed class CountingWriter(TextWriter inner) : TextWriter {
+    public long Chars { get; private set; }
+    public override System.Text.Encoding Encoding => inner.Encoding;
+
+    public override void Write(char value) {
+        Chars++;
+        inner.Write(value);
+    }
+
+    public override void Write(string? value) {
+        Chars += value?.Length ?? 0;
+        inner.Write(value);
+    }
+
+    public override void WriteLine(string? value) {
+        Chars += (value?.Length ?? 0) + 1;
+        inner.WriteLine(value);
+    }
+
+    public override void Flush() => inner.Flush();
+}
 
 /// <summary>A user-facing error that is not about command-line syntax (printed without the usage text).</summary>
 public sealed class CliError(string message) : Exception(message);
@@ -692,7 +773,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 

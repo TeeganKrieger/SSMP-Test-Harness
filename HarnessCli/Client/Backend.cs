@@ -10,7 +10,7 @@ public interface IHarnessBackend : IAsyncDisposable {
     string Description { get; }
     Task<JsonArray> Instances();
     Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs);
-    Task<JsonObject> Events(string? source, long since, int limit, string? kind = null);
+    Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false);
     Task<long> LatestEventSeq();
     Task<JsonObject> SsmpServer(string action, JsonObject? args);
 }
@@ -58,8 +58,9 @@ public sealed class HttpBackend(string baseUrl) : IHarnessBackend {
         Send(HttpMethod.Post, $"api/instances/{Uri.EscapeDataString(instance)}/call",
             new JsonObject { ["command"] = command, ["args"] = args?.DeepClone(), ["timeoutMs"] = timeoutMs });
 
-    public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null) {
+    public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) {
         var q = $"api/events?since={since}&limit={limit}";
+        if (allProcesses) q += "&allProcesses=true";
         if (source != null) q += $"&source={Uri.EscapeDataString(source)}";
         if (kind != null) q += $"&kind={Uri.EscapeDataString(kind)}";
         return Send(HttpMethod.Get, q);
@@ -96,14 +97,8 @@ public sealed class InProcessBackend : IHarnessBackend {
     public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) =>
         _hub.Call(instance, command, args, timeoutMs);
 
-    public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null) {
-        var events = _hub.Events.Query(since, limit, source, kind);
-        return Task.FromResult(new JsonObject {
-            ["events"] = new JsonArray(events.Select(e => (JsonNode) e).ToArray()),
-            ["lastSeq"] = events.Count > 0 ? (long) events[^1]["seq"]! : since,
-            ["latestSeq"] = _hub.Events.LastSeq
-        });
-    }
+    public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) =>
+        Task.FromResult(_hub.QueryEvents(since, limit, source, kind, allProcesses, null));
 
     public Task<long> LatestEventSeq() => Task.FromResult(_hub.Events.LastSeq);
 

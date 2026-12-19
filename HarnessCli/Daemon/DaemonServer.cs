@@ -164,12 +164,8 @@ public sealed class DaemonServer : IAsyncDisposable {
             case "events": {
                 var since = long.TryParse(req.QueryString["since"], out var s) ? s : 0;
                 var limit = int.TryParse(req.QueryString["limit"], out var l) ? Math.Clamp(l, 0, 20000) : 1000;
-                var events = _hub.Events.Query(since, limit, req.QueryString["source"], req.QueryString["kind"]);
-                return new JsonObject {
-                    ["events"] = new JsonArray(events.Select(e => (JsonNode) e).ToArray()),
-                    ["lastSeq"] = events.Count > 0 ? (long) events[^1]["seq"]! : since,
-                    ["latestSeq"] = _hub.Events.LastSeq
-                };
+                return _hub.QueryEvents(since, limit, req.QueryString["source"], req.QueryString["kind"],
+                    req.QueryString["allProcesses"] is "true" or "1", req.QueryString["processId"]);
             }
             case "ssmp-server": {
                 var action = parts.Length > 2 ? parts[2] : "status";

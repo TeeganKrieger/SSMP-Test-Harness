@@ -19,7 +19,9 @@ public sealed class PendingCommand {
 /// <summary>One connected game process (identified by the plugin's processId).</summary>
 public sealed class AgentSession {
     public required string SessionId { get; init; }
-    public required string Instance { get; init; }
+    public required string Instance { get; set; }
+    /// <summary>SSMP's instance slot, once its ssmp_instance event arrived (names become deterministic).</summary>
+    public int? Slot { get; set; }
     public required string ProcessId { get; init; }
     public required JsonObject Hello { get; init; }
     public DateTime ConnectedAt { get; } = DateTime.UtcNow;
@@ -36,6 +38,7 @@ public sealed class AgentSession {
         ["connectedAt"] = ConnectedAt.ToString("o"),
         ["lastSeen"] = LastSeen.ToString("o"),
         ["polling"] = ActivePolls > 0,
+        ["ssmpSlot"] = Slot,
         ["inFlight"] = InFlight.Count,
         ["hello"] = Hello.DeepClone()
     };
@@ -58,6 +61,7 @@ public sealed class Hub : IAsyncDisposable {
     private readonly ConcurrentDictionary<string, long> _lastEventSeqByProcess = new();
     private readonly object _helloLock = new();
     private readonly ConcurrentDictionary<string, DateTime> _evicted = new();
+    private readonly ConcurrentDictionary<string, int> _slotByProcess = new();
     private readonly CancellationTokenSource _cts = new();
 
     public EventStore Events { get; } = new();
@@ -104,7 +108,10 @@ public sealed class Hub : IAsyncDisposable {
                     StringComparison.OrdinalIgnoreCase);
                 // evictedRecently: this process was itself pushed out by a same-machine replacement while it was alive,
                 // so two live processes share the name; do not evict back (that would ping-pong).
-                if (stale || (sameMachine && !evictedRecently)) {
+                // A live session whose name comes from its SSMP instance slot is a concurrent instance on the same PC
+                // (two game instances, one profile), not a ghost: never evict it on same-machine grounds.
+                var slotBacked = old.Slot.HasValue;
+                if (stale || (sameMachine && !evictedRecently && !slotBacked)) {
                     if (!stale) _evicted[old.ProcessId] = DateTime.UtcNow;
                     CloseSession(old, stale
                         ? "replaced by a new process with the same name (old session stale)"
@@ -127,6 +134,7 @@ public sealed class Hub : IAsyncDisposable {
                 Hello = body
             };
             _sessions[session.SessionId] = session;
+            if (_slotByProcess.TryGetValue(processId, out var knownSlot)) ApplySlot(session, knownSlot);
             Events.AddHarness("instance.connected", new JsonObject {
                 ["instance"] = name, ["requested"] = requested, ["replacedProcesses"] = new JsonArray(
                     replaced.Select(r => (JsonNode?) JsonValue.Create(r)).ToArray()), ["hello"] = body.DeepClone()
@@ -173,7 +181,8 @@ public sealed class Hub : IAsyncDisposable {
                 // poll window elapsed
             }
 
-            return new JsonObject { ["commands"] = commands };
+            // The name can change after hello (SSMP instance slot); tell the plugin.
+            return new JsonObject { ["commands"] = commands, ["instance"] = session.Instance };
         } finally {
             Interlocked.Decrement(ref session.ActivePolls);
             session.LastSeen = DateTime.UtcNow;
@@ -198,8 +207,12 @@ public sealed class Hub : IAsyncDisposable {
             foreach (var e in events.OfType<JsonObject>()) {
                 var seq = (long?) e["seq"] ?? 0;
                 if (seq != 0 && seq <= last) continue; // duplicate after a resend
-                Events.Add(session.Instance, (JsonObject) e.DeepClone());
+                var stored = Events.Add(session.Instance, (JsonObject) e.DeepClone(), session.ProcessId);
                 last = Math.Max(last, seq);
+                if ((string?) stored["kind"] == "ssmp-test" && (string?) stored["name"] == "ssmp_instance" &&
+                    stored["data"]?["slot"] is JsonValue slotValue && slotValue.TryGetValue<int>(out var slot)) {
+                    lock (_helloLock) ApplySlot(session, slot);
+                }
             }
 
             var upTo = (long?) body["upToSeq"] ?? last;
@@ -207,6 +220,93 @@ public sealed class Hub : IAsyncDisposable {
         }
 
         return new JsonObject { ["lastEventSeq"] = _lastEventSeqByProcess.GetValueOrDefault(session.ProcessId, 0) };
+    }
+
+    /// <summary>
+    /// Event query. For a source that is a connected game instance, only events of its current process are returned
+    /// unless <paramref name="allProcesses"/> (older processes that used the same name are history).
+    /// </summary>
+    public JsonObject QueryEvents(long since, int limit, string? source, string? kind, bool allProcesses, string? processId) {
+        string? resolvedProcess = processId;
+        if (resolvedProcess == null && !allProcesses && source != null && source != "*") resolvedProcess = CurrentProcessOf(source);
+        var events = Events.Query(since, limit, resolvedProcess == null ? source : null, kind, resolvedProcess);
+        return new JsonObject {
+            ["events"] = new JsonArray(events.Select(e => (JsonNode) e).ToArray()),
+            ["lastSeq"] = events.Count > 0 ? (long) events[^1]["seq"]! : since,
+            ["latestSeq"] = Events.LastSeq,
+            ["processId"] = resolvedProcess
+        };
+    }
+
+    /// <summary>Process id of the live session with this instance name (for "current process" event queries).</summary>
+    public string? CurrentProcessOf(string instance) => FindInstance(instance)?.ProcessId;
+
+    /// <summary>
+    /// SSMP reported its instance slot: name the session "base" for slot 0 and "base-(slot+1)" otherwise, so names
+    /// are stable across restarts. A live holder of that name without the same claim is moved to a free name first.
+    /// </summary>
+    private void ApplySlot(AgentSession session, int slot) {
+        _slotByProcess[session.ProcessId] = slot;
+        session.Slot = slot;
+        var requested = ((string?) session.Hello["instance"])?.Trim();
+        if (string.IsNullOrEmpty(requested) || slot < 0) return;
+        var desired = slot == 0 ? requested! : $"{requested}-{slot + 1}";
+        if (string.Equals(session.Instance, desired, StringComparison.OrdinalIgnoreCase)) return;
+
+        var holder = _sessions.Values.FirstOrDefault(x => x != session && !x.Closed &&
+                                                         string.Equals(x.Instance, desired, StringComparison.OrdinalIgnoreCase));
+        if (holder != null) {
+            if (IsStale(holder)) {
+                CloseSession(holder, "replaced by the process owning SSMP instance slot " + slot);
+            } else if (holder.Slot == slot) {
+                Events.AddHarness("instance.slotConflict", new JsonObject {
+                    ["instance"] = session.Instance, ["wanted"] = desired, ["slot"] = slot, ["holder"] = holder.ProcessId
+                });
+                return;
+            } else {
+                Rename(holder, FreeName(requested!, desired), "making room for SSMP instance slot " + slot);
+            }
+        }
+
+        Rename(session, desired, "SSMP instance slot " + slot);
+        RebalanceSlots();
+    }
+
+    /// <summary>Give every slot-backed session its slot name if that name is free now (after renames/closes).</summary>
+    private void RebalanceSlots() {
+        for (var pass = 0; pass < 4; pass++) {
+            var changed = false;
+            foreach (var x in _sessions.Values.Where(v => !v.Closed && v.Slot.HasValue).ToList()) {
+                var requested = ((string?) x.Hello["instance"])?.Trim();
+                if (string.IsNullOrEmpty(requested)) continue;
+                var desired = x.Slot == 0 ? requested! : $"{requested}-{x.Slot + 1}";
+                if (string.Equals(x.Instance, desired, StringComparison.OrdinalIgnoreCase)) continue;
+                if (_sessions.Values.Any(v => v != x && !v.Closed &&
+                                              string.Equals(v.Instance, desired, StringComparison.OrdinalIgnoreCase))) continue;
+                Rename(x, desired, "SSMP instance slot " + x.Slot);
+                changed = true;
+            }
+
+            if (!changed) return;
+        }
+    }
+
+    private string FreeName(string requested, string avoid) {
+        for (var n = 2; ; n++) {
+            var name = $"{requested}-{n}";
+            if (string.Equals(name, avoid, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!_sessions.Values.Any(x => !x.Closed && string.Equals(x.Instance, name, StringComparison.OrdinalIgnoreCase))) {
+                return name;
+            }
+        }
+    }
+
+    private void Rename(AgentSession s, string name, string reason) {
+        var old = s.Instance;
+        s.Instance = name;
+        Events.AddHarness("instance.renamed", new JsonObject {
+            ["from"] = old, ["to"] = name, ["processId"] = s.ProcessId, ["slot"] = s.Slot, ["reason"] = reason
+        });
     }
 
     // Client (API) side -----------------------------------------------------------------------------------------------
@@ -291,6 +391,7 @@ public sealed class Hub : IAsyncDisposable {
         }
 
         Events.AddHarness("instance.disconnected", new JsonObject { ["instance"] = s.Instance, ["reason"] = reason });
+        lock (_helloLock) RebalanceSlots();
     }
 
     private async Task SweepLoop(CancellationToken ct) {

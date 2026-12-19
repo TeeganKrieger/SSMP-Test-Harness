@@ -363,7 +363,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             return saved;
         }
 
-        var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ReportPath ?? "reports/x.json"))!, "screenshots");
+        var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ReportPath ?? Path.Combine(Program.ReportDir(), "x.json")))!, "screenshots");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         foreach (var role in roles.Distinct()) {
             try {
@@ -684,7 +684,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
 
     private async Task<StepOutcome> ScreenshotStep(JsonObject step) {
         var targets = Targets(step);
-        var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ReportPath ?? "reports/x.json"))!, "screenshots");
+        var dir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ReportPath ?? Path.Combine(Program.ReportDir(), "x.json")))!, "screenshots");
         Directory.CreateDirectory(dir);
         var saved = new JsonObject();
         foreach (var t in targets) {

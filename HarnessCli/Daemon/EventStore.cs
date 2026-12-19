@@ -21,7 +21,7 @@ public sealed class EventStore {
         }
     }
 
-    public JsonObject Add(string source, JsonObject evt) {
+    public JsonObject Add(string source, JsonObject evt, string? processId = null) {
         lock (_lock) {
             // Keep the producer's own sequence/time under different names.
             if (evt["seq"] is { } s) {
@@ -42,6 +42,7 @@ public sealed class EventStore {
 
             evt["seq"] = _nextSeq;
             evt["source"] = source;
+            if (processId != null) evt["processId"] = processId;
             evt["receivedAt"] = DateTime.UtcNow.ToString("o");
             _buffer[_nextSeq % _buffer.Length] = evt;
             _nextSeq++;
@@ -53,16 +54,19 @@ public sealed class EventStore {
     public JsonObject AddHarness(string name, JsonObject? data = null) =>
         Add("harness", new JsonObject { ["kind"] = "harness", ["name"] = name, ["data"] = data ?? new JsonObject() });
 
-    /// <summary>Events with seq &gt; since, optionally restricted to a source (case-insensitive) and kind.</summary>
-    public List<JsonObject> Query(long since, int limit, string? source = null, string? kind = null) {
+    /// <summary>Events with seq &gt; since (receive order), optionally restricted to a source (case-insensitive),
+    /// a kind, and a game process (processId; then the source name is not checked, so renames do not matter).</summary>
+    public List<JsonObject> Query(long since, int limit, string? source = null, string? kind = null, string? processId = null) {
         var result = new List<JsonObject>();
         lock (_lock) {
             var oldest = Math.Max(1, _nextSeq - _buffer.Length);
             for (var seq = Math.Max(since + 1, oldest); seq < _nextSeq && result.Count < limit; seq++) {
                 var e = _buffer[seq % _buffer.Length];
                 if (e == null) continue;
-                if (source != null && source != "*" &&
-                    !string.Equals((string?) e["source"], source, StringComparison.OrdinalIgnoreCase)) continue;
+                if (processId != null) {
+                    if ((string?) e["processId"] != processId) continue;
+                } else if (source != null && source != "*" &&
+                           !string.Equals((string?) e["source"], source, StringComparison.OrdinalIgnoreCase)) continue;
                 if (kind != null && (string?) e["kind"] != kind) continue;
                 // Return copies so callers cannot mutate the store.
                 result.Add((JsonObject) e.DeepClone());
