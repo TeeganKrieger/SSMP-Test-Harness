@@ -3,18 +3,37 @@
 // to-main-menu -> open-multiplayer -> ssmp/connect path=ui (SSMP's Connect handler: save folder gating; without full
 // sync SSMP then shows its slot selection and {slot} is picked) -> connected -> get-controllable (with full sync a
 // new player starts a new game: opening cutscene, Tut_01 bind prompt) -> verify PLAYING, connected.
+// Own saves: before connecting, the chat command /joinslot {slot} (works offline, per-instance setting; no launch
+// argument needed) is run and join_slot_set asserted; with {adoptStory}=on|off /adoptstory too (adopt_story_set).
+// After connecting: join_slot_selected (slot, source argument|setting) and world_overlay_applied (the host's world
+// laid over the own save). {joinNewGame}=true: the slot is empty, a new game starts (get-controllable); false: an
+// existing save is continued (stand-up only). Slots 2-4 of the multiplayer save folder hold copies of real saves.
 {
   "name": "join",
   "description": "From anywhere: main menu, multiplayer menu, connect to {address}:{port}; ends in gameplay, hero controllable.",
   "params": {
     "on": "game", "address": "${address}", "port": "${port}", "username": "${username}", "slot": "${slot}",
-    "importAnswer": "${importAnswer}"
+    "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
   },
-  "vars": { "address": "127.0.0.1", "port": 26960, "username": "Client", "slot": 2, "importAnswer": "skip" },
+  "vars": { "address": "127.0.0.1", "port": 26960, "username": "Client", "slot": 2, "importAnswer": "skip",
+            "joinNewGame": false, "adoptStory": "" },
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
-    { "do": "call", "on": "${param.on}", "command": "ssmp/connect",
+    { "id": "${param._}js", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ${param.slot}",
+      "args": { "text": "/joinslot ${param.slot}" } },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}js", "name": "${param.on}: join_slot_set slot ${param.slot}",
+      "match": { "kind": "ssmp-test", "name": "join_slot_set", "data.slot": "${param.slot}" },
+      "where": [ { "path": "data.source", "op": "in", "value": [ "argument", "setting" ] } ], "print": "data", "timeoutMs": 5000 },
+    { "id": "${param._}as", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /adoptstory ${param.adoptStory}",
+      "if": "${param.adoptStory}", "args": { "text": "/adoptstory ${param.adoptStory}" } },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}as", "name": "${param.on}: adopt_story_set on",
+      "if": { "left": "${param.adoptStory}", "value": "on" },
+      "match": { "kind": "ssmp-test", "name": "adopt_story_set", "data.adoptStory": true }, "timeoutMs": 5000 },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}as", "name": "${param.on}: adopt_story_set off",
+      "if": { "left": "${param.adoptStory}", "value": "off" },
+      "match": { "kind": "ssmp-test", "name": "adopt_story_set", "data.adoptStory": false }, "timeoutMs": 5000 },
+    { "id": "${param._}conn", "do": "call", "on": "${param.on}", "command": "ssmp/connect",
       "name": "${param.on}: connect to ${param.address}:${param.port}",
       "args": {
         "path": "ui", "address": "${param.address}", "port": "${param.port}", "username": "${param.username}",
@@ -22,8 +41,21 @@
       }, "timeoutMs": 90000 },
     { "do": "waitFor", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: connected",
       "until": [ { "path": "result.connected", "value": true } ], "timeoutMs": 120000, "intervalMs": 1000 },
-    // A new player with full sync starts a new game (opening cutscene, Tut_01 bind prompt): get through it.
-    { "include": "get-controllable.json", "with": { "on": "${param.on}" } },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: join_slot_selected slot ${param.slot}",
+      "match": { "kind": "ssmp-test", "name": "join_slot_selected", "data.slot": "${param.slot}" },
+      "where": [ { "path": "data.source", "op": "in", "value": [ "argument", "setting" ] } ], "print": "data", "timeoutMs": 60000 },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: world_overlay_applied (host world over own save)",
+      "match": { "kind": "ssmp-test", "name": "world_overlay_applied", "data.phase": "slot_loaded" }, "print": "data", "timeoutMs": 90000 },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: story_bundle_overlay adoptStory on",
+      "if": { "left": "${param.adoptStory}", "value": "on" },
+      "match": { "kind": "ssmp-test", "name": "story_bundle_overlay", "data.adoptStory": true }, "timeoutMs": 30000 },
+    { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: story_bundle_overlay adoptStory off",
+      "if": { "left": "${param.adoptStory}", "value": "off" },
+      "match": { "kind": "ssmp-test", "name": "story_bundle_overlay", "data.adoptStory": false }, "timeoutMs": 30000 },
+    // An empty slot starts a new game (opening cutscene, Tut_01 bind prompt): get through it.
+    { "include": "get-controllable.json", "if": { "left": "${param.joinNewGame}", "value": "true" }, "with": { "on": "${param.on}" } },
+    // An existing save is continued: the hero usually spawns on a bench.
+    { "include": "stand-up.json", "if": { "left": "${param.joinNewGame}", "op": "ne", "value": "true" }, "with": { "on": "${param.on}" } },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: connected, in gameplay",
       "until": [
         { "path": "result.game.gameState", "value": "PLAYING" },

@@ -9,18 +9,21 @@
   "multiInstance": true,
   "params": {
     "host": "${hostInstance}", "client": "${clientInstance}", "hostSlot": "${hostSlot}", "clientSlot": "${clientSlot}",
-    "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "port": "${port}", "importAnswer": "${importAnswer}"
+    "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "port": "${port}", "importAnswer": "${importAnswer}",
+    "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
   },
   "vars": {
     "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostSlot": 1, "clientSlot": 2,
-    "hostUsername": "Host", "clientUsername": "Client", "port": 26960, "importAnswer": "skip"
+    "hostUsername": "Host", "clientUsername": "Client", "port": 26960, "importAnswer": "skip",
+    "joinNewGame": false, "adoptStory": ""
   },
   "steps": [
     { "include": "host.json", "with": { "on": "${param.host}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}",
                                          "port": "${param.port}", "fullSync": true, "importAnswer": "${param.importAnswer}" } },
     { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
                                          "username": "${param.clientUsername}", "slot": "${param.clientSlot}",
-                                         "importAnswer": "${param.importAnswer}" } },
+                                         "importAnswer": "${param.importAnswer}",
+                                         "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
     { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}",
                                                "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } }
   ]

@@ -1,0 +1,80 @@
+// Own saves check (SSMP fork, docs/design/own-saves-world-sync.md): the host hosts on {hostSlot}, the client joins
+// with its OWN save slot {clientSlot} (set with /joinslot, no launch argument), and:
+//   - join_slot_set / join_slot_selected / world_overlay_applied are logged (join flow), world_baseline_captured too;
+//   - a WORLD key ({worldKey}, default a defeated* flag) of the client's own save that differs from the host's takes
+//     the host's value while connected (checked with playerdata/get on both);
+//   - a PERSONAL field ({personalKey}, default geo) keeps the client's own value and is not overwritten by the host's.
+// The client's own values are read before joining with {preload}=true: the client opens the multiplayer menu (so the
+// multiplayer save folder is active, never the single-player one), loads its slot there (save/load) and reads both
+// keys. With {preload}=false there is no baseline: only the world key comparison and, when the host's personal value
+// differs from the client's, the personal field not equal to the host's (pick another {personalKey} if they happen to
+// be equal) are checked.
+//   harness flow own-save-join-check [--var clientSlot=2] [--var worldKey=defeatedMossMother] [--var personalKey=geo]
+//   [--var adoptStory=on|off] [--var preload=false] [--var hostInstance=pc-a] [--var clientInstance=pc-a-2]
+// Slots 2-4 of the multiplayer save folder are copies of real saves (imported); the default folder is never used.
+{
+  "name": "own-save-join-check",
+  "description": "Client joins with its own slot: world key takes the host's value, personal field keeps its own.",
+  "multiInstance": true,
+  "params": {
+    "host": "${hostInstance}", "client": "${clientInstance}", "hostSlot": "${hostSlot}", "clientSlot": "${clientSlot}",
+    "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "port": "${port}", "importAnswer": "${importAnswer}",
+    "adoptStory": "${adoptStory}", "worldKey": "${worldKey}", "personalKey": "${personalKey}", "preload": "${preload}",
+    "joinNewGame": "${joinNewGame}"
+  },
+  "vars": {
+    "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostSlot": 1, "clientSlot": 2, "hostUsername": "Host",
+    "clientUsername": "Client", "port": 26960, "importAnswer": "skip", "adoptStory": "", "worldKey": "defeatedMossMother",
+    "personalKey": "geo", "preload": true, "joinNewGame": false
+  },
+  "steps": [
+    { "include": "host.json", "with": { "on": "${param.host}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}",
+                                         "port": "${param.port}", "fullSync": true, "importAnswer": "${param.importAnswer}" } },
+    { "do": "call", "on": "${param.host}", "command": "playerdata/get", "name": "host: ${param.worldKey}, ${param.personalKey}",
+      "saveAs": "${param._}host", "args": { "names": [ "${param.worldKey}", "${param.personalKey}" ] }, "print": "result.values" },
+
+    // The client's own values, read offline from its own slot in the multiplayer save folder.
+    { "include": "to-main-menu.json", "if": { "left": "${param.preload}", "value": "true" }, "with": { "on": "${param.client}" } },
+    { "include": "open-multiplayer.json", "if": { "left": "${param.preload}", "value": "true" },
+      "with": { "on": "${param.client}", "importAnswer": "${param.importAnswer}" } },
+    { "do": "call", "on": "${param.client}", "command": "save/load", "name": "client: load own slot ${param.clientSlot} (multiplayer folder) to read its values",
+      "if": { "left": "${param.preload}", "value": "true" },
+      "args": { "slot": "${param.clientSlot}", "skipIfInGame": true, "wait": true }, "timeoutMs": 120000 },
+    { "do": "call", "on": "${param.client}", "command": "playerdata/get", "name": "client (own save, before joining): ${param.worldKey}, ${param.personalKey}",
+      "if": { "left": "${param.preload}", "value": "true" },
+      "saveAs": "${param._}own", "args": { "names": [ "${param.worldKey}", "${param.personalKey}" ] }, "print": "result.values" },
+    { "do": "assert", "name": "precondition: the client's own ${param.worldKey} differs from the host's (else pick another worldKey)",
+      "if": { "left": "${param.preload}", "value": "true" },
+      "that": [ { "left": "${${param._}own.result.values.${param.worldKey}}", "op": "ne", "right": "${${param._}host.result.values.${param.worldKey}}" } ] },
+
+    { "id": "${param._}mark", "do": "call", "on": "${param.client}", "command": "ssmp/status", "name": "mark before the join" },
+    { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.clientUsername}", "slot": "${param.clientSlot}",
+                                         "importAnswer": "${param.importAnswer}", "joinNewGame": "${param.joinNewGame}",
+                                         "adoptStory": "${param.adoptStory}" } },
+    { "do": "waitEvent", "on": "${param.client}", "since": "${param._}mark", "name": "client: world_baseline_captured (own slot ${param.clientSlot})",
+      "match": { "kind": "ssmp-test", "name": "world_baseline_captured", "data.slot": "${param.clientSlot}" }, "print": "data", "timeoutMs": 10000 },
+    { "do": "waitEvent", "on": "${param.client}", "since": "${param._}mark", "name": "client: world_overlay_diff for ${param.worldKey} (own vs host; rate limited)",
+      "optional": true,
+      "match": { "kind": "ssmp-test", "name": "world_overlay_diff", "data.key": "${param.worldKey}" }, "print": "data", "timeoutMs": 5000 },
+
+    { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}",
+                                               "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
+
+    // Same world value on both; the host's game still has its own value.
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "args": { "names": [ "${param.worldKey}", "${param.personalKey}" ] },
+      "name": "world key ${param.worldKey} is the host's value on both", "saveAs": "${param._}after",
+      "until": [ { "path": "${param.client}.result.values.${param.worldKey}", "valuePath": "${param.host}.result.values.${param.worldKey}" } ],
+      "timeoutMs": 15000, "intervalMs": 500 },
+    { "do": "assert", "name": "host's ${param.worldKey} unchanged by the join",
+      "that": [ { "left": "${${param._}after.${param.host}.result.values.${param.worldKey}}", "right": "${${param._}host.result.values.${param.worldKey}}" } ] },
+    { "do": "assert", "name": "client's ${param.personalKey} keeps its own value (not overwritten by the host)",
+      "if": { "left": "${param.preload}", "value": "true" },
+      "that": [ { "left": "${${param._}after.${param.client}.result.values.${param.personalKey}}", "right": "${${param._}own.result.values.${param.personalKey}}" } ] },
+    { "do": "assert", "name": "client's ${param.personalKey} is not the host's (no baseline: pick another personalKey if they are equal)",
+      "if": { "left": "${param.preload}", "op": "ne", "value": "true" },
+      "that": [ { "left": "${${param._}after.${param.client}.result.values.${param.personalKey}}", "op": "ne", "right": "${${param._}after.${param.host}.result.values.${param.personalKey}}" } ] },
+    { "do": "assert", "name": "host's ${param.personalKey} unchanged by the join",
+      "that": [ { "left": "${${param._}after.${param.host}.result.values.${param.personalKey}}", "right": "${${param._}host.result.values.${param.personalKey}}" } ] }
+  ]
+}
