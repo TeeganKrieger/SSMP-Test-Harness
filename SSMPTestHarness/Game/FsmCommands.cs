@@ -31,7 +31,8 @@ internal sealed class FsmCommands {
                               "FSMs in loaded scenes, e.g. \"Battle Scene|Boss Scene\".";
         d.RegisterSync("fsm/list",
             "List PlayMakerFSMs: path, active, enabled, fsmName, activeState, the active state's transitions (event -> state), " +
-            "global transition events. " + target + " Args: fsm? (name filter), states=false (all state names), includeInactive=true.",
+            "global transition events. " + target + " Args: fsm? (name filter), states=false (all state names), includeInactive=true, " +
+            "snapshot=NAME (remember the active states), compareTo=NAME (changed: FSMs whose active state differs from that snapshot).",
             List);
         d.Register("fsm/send",
             "Send an event to FSMs (PlayMakerFSM.SendEvent: only acts if the active state or a global transition handles it), " +
@@ -143,13 +144,39 @@ internal sealed class FsmCommands {
             $"{d["path"]} [{d["fsmName"]}]{((bool?) d["active"] == false ? " (inactive)" : "")}{((bool?) d["enabled"] == false ? " (disabled)" : "")} " +
             $"{d["activeState"]}: {string.Join(", ", (d["transitions"] as JArray)?.Select(t => (string?) t) ?? Array.Empty<string?>())}" +
             ((d["globalEvents"] as JArray) is { Count: > 0 } g ? " | global: " + string.Join(", ", g.Select(t => (string?) t)) : ""));
-        return new JObject {
+        var result = new JObject {
             ["selection"] = selection,
             ["count"] = fsms.Count,
             ["fsms"] = new JArray(described),
             ["lines"] = new JArray(lines)
         };
+
+        // compareTo=NAME: which FSMs changed state since snapshot=NAME was taken (fight started? door opened?).
+        string Key(JObject d) => $"{d["path"]} [{d["fsmName"]}]";
+        if (req.Str("compareTo") is { } cmp) {
+            if (!_snapshots.TryGetValue(cmp, out var snap)) throw new HarnessException("not_found", $"No fsm snapshot '{cmp}' (fsm/list snapshot={cmp} first)");
+            var changed = new JArray();
+            foreach (var d in described) {
+                var key = Key(d);
+                var now = (string?) d["activeState"];
+                if (!snap.TryGetValue(key, out var was)) changed.Add($"{key}: (new) -> {now}");
+                else if (was != now) changed.Add($"{key}: {was} -> {now}");
+            }
+
+            result["compareTo"] = cmp;
+            result["changed"] = changed;
+            result["changedCount"] = changed.Count;
+        }
+
+        if (req.Str("snapshot") is { } name) {
+            _snapshots[name] = described.GroupBy(Key).ToDictionary(g => g.Key, g => (string?) g.First()["activeState"]);
+            result["snapshot"] = name;
+        }
+
+        return result;
     }
+
+    private readonly Dictionary<string, Dictionary<string, string?>> _snapshots = new();
 
     private IEnumerator Send(CommandRequest req) {
         var evt = req.Str("event");

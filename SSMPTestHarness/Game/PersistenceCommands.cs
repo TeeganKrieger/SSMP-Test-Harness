@@ -27,6 +27,25 @@ internal sealed class PersistenceCommands {
     /// <summary>diff snapshots by name: PlayerData simple fields, and SceneData items ("scene|id|type" keys).</summary>
     private static readonly Dictionary<string, Dictionary<string, JToken?>> PdSnapshots = new();
     private static readonly Dictionary<string, Dictionary<string, JToken?>> SdSnapshots = new();
+
+    /// <summary>Undo log of this game session: every playerdata/set and scenedata/set records the old value.</summary>
+    private sealed class UndoEntry {
+        public int Index;
+        public string Kind = ""; // "pd" | "bool" | "int"
+        public string Scene = "";
+        public string Name = "";
+        public JToken? Old; // null with Created: the SceneData item did not exist
+        public bool Created;
+        public JToken? New;
+    }
+
+    private static readonly List<UndoEntry> UndoLog = new();
+    private static int _undoCounter;
+    /// <summary>Undo log position per mark (diff=snapshot names and undo/mark).</summary>
+    private static readonly Dictionary<string, int> Marks = new();
+
+    private static void LogUndo(string kind, string scene, string name, JToken? old, bool created, JToken? @new) =>
+        UndoLog.Add(new UndoEntry { Index = ++_undoCounter, Kind = kind, Scene = scene, Name = name, Old = old, Created = created, New = @new });
     private readonly HarnessPlugin _plugin;
 
     public PersistenceCommands(HarnessPlugin plugin) {
@@ -53,7 +72,77 @@ internal sealed class PersistenceCommands {
             "Set SceneData persistent items in memory. Args: scene? (default current), values {id: bool|int}, allowDefaultSaves=false " +
             "(same safety rule as playerdata/set). Objects read these when the scene loads: reload the scene to see the effect.",
             SceneDataSet);
+        d.RegisterSync("playerdata/undo",
+            "Revert playerdata/set and scenedata/set changes of this game session (newest first; SceneData items the " +
+            "sets created are removed). Args: snapshot=NAME (changes after that diff snapshot / undo/mark) | all=true, " +
+            "dryRun=false, allowDefaultSaves=false (same guard as the sets). Also lists the undo log.",
+            Undo);
+        d.RegisterSync("undo/mark", "Mark the current undo log position. Args: name.", req => {
+            var name = req.RequireStr("name");
+            Marks[name] = _undoCounter;
+            return new JObject { ["mark"] = name, ["position"] = _undoCounter, ["entries"] = UndoLog.Count };
+        });
     }
+
+    private JToken Undo(CommandRequest req) {
+        var all = req.Bool("all") ?? false;
+        var snapshot = req.Str("snapshot");
+        if (!all && snapshot == null) {
+            return new JObject {
+                ["log"] = new JArray(UndoLog.Select(Describe)), ["marks"] = JObject.FromObject(Marks),
+                ["note"] = "pass snapshot=NAME or all=true to revert"
+            };
+        }
+
+        var from = 0;
+        if (!all && !Marks.TryGetValue(snapshot!, out from)) {
+            throw new HarnessException("not_found", $"No snapshot/mark '{snapshot}' (marks: {string.Join(", ", Marks.Keys)})");
+        }
+
+        var entries = UndoLog.Where(e => e.Index > from).OrderByDescending(e => e.Index).ToList();
+        var dry = req.Bool("dryRun") ?? false;
+        if (!dry && entries.Count > 0) RequireWritable(req);
+        var pd = PlayerData.instance;
+        var sd = SceneData.instance;
+        var lines = new JArray();
+        foreach (var e in entries) {
+            lines.Add(Describe(e) + (dry ? " (dry run)" : ""));
+            if (dry) continue;
+            switch (e.Kind) {
+                case "pd" when pd != null:
+                    var f = pd.GetType().GetField(e.Name);
+                    switch (f != null ? TypeName(f.FieldType) : null) {
+                        case "bool": pd.SetBool(e.Name, e.Old!.Value<bool>()); break;
+                        case "int": pd.SetInt(e.Name, e.Old!.Value<int>()); break;
+                        case "float": pd.SetFloat(e.Name, e.Old!.Value<float>()); break;
+                        case "string": pd.SetString(e.Name, e.Old?.Type == JTokenType.Null ? null : e.Old?.Value<string>()); break;
+                    }
+
+                    break;
+                case "bool" when sd != null:
+                    if (e.Created) sd.PersistentBools.Remove(e.Scene, e.Name);
+                    else if (sd.PersistentBools.TryGetValue(e.Scene, e.Name, out var b)) b.Value = e.Old!.Value<bool>();
+                    break;
+                case "int" when sd != null:
+                    if (e.Created) sd.PersistentInts.Remove(e.Scene, e.Name);
+                    else if (sd.PersistentInts.TryGetValue(e.Scene, e.Name, out var i)) i.Value = e.Old!.Value<int>();
+                    break;
+            }
+        }
+
+        if (!dry) {
+            UndoLog.RemoveAll(e => e.Index > from);
+            _plugin.Log.LogInfo($"[playerdata/undo] reverted {entries.Count} change(s){(all ? "" : " since " + snapshot)}");
+        }
+
+        return new JObject { ["reverted"] = dry ? 0 : entries.Count, ["lines"] = lines };
+    }
+
+    private static string Describe(UndoEntry e) =>
+        e.Kind == "pd"
+            ? $"#{e.Index} PlayerData.{e.Name}: {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> {e.Old?.ToString(Newtonsoft.Json.Formatting.None)}"
+            : $"#{e.Index} SceneData {e.Scene}/{e.Name} ({e.Kind}): {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> " +
+              (e.Created ? "(removed)" : e.Old?.ToString(Newtonsoft.Json.Formatting.None));
 
     // Safety ----------------------------------------------------------------------------------------------------------
 
@@ -109,6 +198,7 @@ internal sealed class PersistenceCommands {
         var name = req.Str("snapshot") ?? "default";
         if (mode == "snapshot") {
             store[name] = take();
+            Marks[name] = _undoCounter; // playerdata/undo {snapshot: name} reverts sets made after this
             return new JObject { ["snapshot"] = name, ["stored"] = store[name].Count };
         }
 
@@ -198,6 +288,7 @@ internal sealed class PersistenceCommands {
                 throw new HarnessException("bad_args", $"PlayerData.{name} is {tn}; cannot use {value.ToString(Newtonsoft.Json.Formatting.None)}");
             }
 
+            LogUndo("pd", "", name, Summarise(before), false, value.DeepClone());
             changed[name] = new JObject {
                 ["before"] = Summarise(before),
                 ["after"] = Summarise(pd.GetType().GetField(name)!.GetValue(pd))
@@ -296,6 +387,7 @@ internal sealed class PersistenceCommands {
                 }
             }
 
+            LogUndo(p.Value.Type == JTokenType.Boolean ? "bool" : "int", scene, p.Name, before, before == null, p.Value.DeepClone());
             changed[p.Name] = new JObject { ["before"] = before, ["after"] = p.Value.DeepClone(), ["created"] = before == null };
         }
 
