@@ -4,15 +4,21 @@
 // {otherInstance} if given. Server side (SSMP admin /worlddata; boss-start serverReset printed the previous values):
 // {serverScene}+{serverId}={serverValue} and {defeatedFlag}={defeatedValue} for {on}'s and {otherInstance}'s
 // players, each only if set. Reload the scene (or go to the menu) to make scene objects re-read the restored values.
+// The restores are in memory only: if the game quits without saving they are lost. save=true: afterwards
+// {otherInstance} and {on} return to the main menu (saving) and come back: {on} hosts again on {hostSlot} as
+// {hostUsername}, {otherInstance} joins on {clientSlot} as {clientUsername}.
 //   harness flow boss-restore [--var snapshot=boss-start] [--var on=pc-a] [--var otherInstance=pc-a-2]
 //     [--var serverScene=Tut_03 --var serverValue=true] [--var defeatedFlag=defeatedMossMother --var defeatedValue=true]
 {
   "name": "boss-restore",
   "description": "Print PlayerData/SceneData changes since {snapshot}, revert harness-made changes (playerdata/undo), god mode off; optional server-side restore.",
   "params": { "on": "game", "snapshot": "${snapshot}", "otherInstance": "${otherInstance}", "serverScene": "${serverScene}", "serverId": "${serverId}",
-              "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}" },
+              "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}",
+              "save": "${save}", "hostSlot": "${hostSlot}", "hostUsername": "${hostUsername}", "clientSlot": "${clientSlot}", "clientUsername": "${clientUsername}",
+              "port": "${port}" },
   "vars": { "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "true",
-            "defeatedFlag": "", "defeatedValue": "true" },
+            "defeatedFlag": "", "defeatedValue": "true",
+            "save": "false", "hostSlot": 1, "hostUsername": "Host", "clientSlot": 2, "clientUsername": "Client", "port": 26960 },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData changes since '${param.snapshot}'",
       "args": { "diff": "changes", "snapshot": "${param.snapshot}" }, "print": "result.changes", "optional": true },
@@ -34,6 +40,12 @@
       "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}other.result.username}" } },
     { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "args": { "on": false }, "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode off", "if": "${param.otherInstance}",
-      "args": { "on": false }, "optional": true }
+      "args": { "on": false }, "optional": true },
+    { "include": "to-main-menu.json", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "with": { "on": "${param.otherInstance}" } },
+    { "include": "host.json", "if": { "left": "${param.save}", "value": "true" },
+      "with": { "on": "${param.on}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}", "port": "${param.port}", "fullSync": true, "importAnswer": "skip" } },
+    { "include": "join.json", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "with": { "on": "${param.otherInstance}", "address": "127.0.0.1", "port": "${param.port}", "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "skip" } }
   ]
 }

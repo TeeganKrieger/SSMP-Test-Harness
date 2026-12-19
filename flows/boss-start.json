@@ -5,8 +5,10 @@
 // hits are logged as damage_prevented), loads {scene} via {gate} (skipped if already there and the world was not
 // changed), prints one line per PlayMaker FSM of the battle scene objects (/{battleScene}/) and of the boss
 // ({bossName}): path [fsm] activeState: EVENT -> NextState, ... | global events.
-// Then (if {enterX} is set) the hero is teleported onto the floor at x={enterX} (below y={enterY}, default the
-// current height + 2) and walks {enterWalk} units (default -3, i.e. left); up to {waitMs} it waits for a battle-scene
+// With {otherInstance}: {on} is made SCENE HOST (fights start only when the scene host walks in): if it is not, the
+// other instance goes to {stagingScene} (Bay_01), {on} re-enters, then the other follows; the scene host is logged.
+// Then (if {enterX} is set) the hero is teleported onto the standable floor at x={enterX} nearest to y={enterY}
+// (give it, e.g. Tut_03 enterY=20 -> arena floor 17.6; default the current height + 2) and walks {enterWalk} units (default -3, i.e. left); up to {waitMs} it waits for a battle-scene
 // or boss FSM to leave its state at entry, prints the changes, "fight started: 1|0", and bossHp: the boss entities
 // (hp) on {on} and, if given, {otherInstance}.
 //   harness flow boss-start --var scene=Tut_03 --var gate=left1 --var bossName="Mossbone Mother" --var enterX=40 \
@@ -24,10 +26,10 @@
   "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
-              "defeatedFlag": "${defeatedFlag}" },
+              "defeatedFlag": "${defeatedFlag}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}" },
   "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "false",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
-            "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "" },
+            "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "stagingScene": "Bay_01", "stagingGate": "left1" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: current scene", "saveAs": "${param._}st" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData snapshot 'boss-start' (also the undo mark)",
@@ -76,6 +78,25 @@
       "if": { "any": [ { "path": "${param._}st.result.game.scene", "op": "ne", "value": "${param.scene}" },
                        { "left": "${param.world}", "op": "ne", "value": "" } ] },
       "with": { "on": "${param.on}", "scene": "${param.scene}", "gate": "${param.gate}" } },
+    // The fight only starts when the SCENE HOST walks in: make {on} scene host (others after it).
+    { "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: scene host?", "saveAs": "${param._}sh", "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "scene/load", "name": "${param.otherInstance}: out to ${param.stagingScene} so ${param.on} becomes scene host",
+      "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "path": "${param._}sh.result.isSceneHost", "op": "ne", "value": true } ],
+      "args": { "scene": "${param.stagingScene}", "gate": "${param.stagingGate}" }, "timeoutMs": 60000 },
+    { "do": "call", "on": "${param.on}", "command": "scene/load", "name": "${param.on}: re-enter ${param.scene} as scene host",
+      "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "path": "${param._}sh.result.isSceneHost", "op": "ne", "value": true } ],
+      "args": { "scene": "${param.scene}", "gate": "${param.gate}" }, "timeoutMs": 60000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: is scene host of ${param.scene}",
+      "if": "${param.otherInstance}", "until": [ { "path": "result.isSceneHost", "value": true } ], "timeoutMs": 20000, "intervalMs": 500 },
+    { "do": "call", "on": "${param.otherInstance}", "command": "status", "name": "${param.otherInstance}: where?", "if": "${param.otherInstance}", "saveAs": "${param._}ost" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "scene/load", "name": "${param.otherInstance}: into ${param.scene} after the scene host",
+      "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "path": "${param._}ost.result.game.scene", "op": "ne", "value": "${param.scene}" } ],
+      "args": { "scene": "${param.scene}", "gate": "${param.gate}" }, "timeoutMs": 60000 },
+    { "do": "call", "on": "${param.otherInstance}", "command": "ssmp/status", "name": "${param.otherInstance}: scene host?", "if": "${param.otherInstance}",
+      "saveAs": "${param._}osh", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: scene host?", "saveAs": "${param._}sh2", "optional": true },
+    { "do": "log", "skip": "${param.otherInstance}", "message": "scene host: ${param.on}=${${param._}sh2.result.isSceneHost}" },
+    { "do": "log", "if": "${param.otherInstance}", "message": "scene host: ${param.on}=${${param._}sh2.result.isSceneHost}, ${param.otherInstance}=${${param._}osh.result.isSceneHost}" },
     { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: FSMs of /${param.battleScene}/ (snapshot 'boss-enter')",
       "args": { "match": "${param.battleScene}", "snapshot": "boss-enter" }, "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: FSMs of ${param.bossName} (snapshot 'boss-enter-boss')", "if": "${param.bossName}",
@@ -86,10 +107,10 @@
     // x~83), then walk {enterWalk} units further in (dx sign: towards the arena = enterWalk's sign).
     { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: hero position before entering", "if": "${param.enterX}",
       "saveAs": "${param._}pre" },
-    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero to x=${param.enterX} (floor below y=${param.enterY})",
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero to x=${param.enterX} (floor nearest to y=${param.enterY})",
       "if": [ { "left": "${param.enterX}", "op": "truthy" }, { "left": "${param.enterY}", "op": "truthy" } ],
       "args": { "x": "${=${param.enterX}}", "y": "${=${param.enterY}}", "snapToFloor": true }, "print": "result.applied" },
-    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero to x=${param.enterX} (floor below the current height + 2)",
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero to x=${param.enterX} (floor nearest to the current height + 2; better give enterY)",
       "if": [ { "left": "${param.enterX}", "op": "truthy" }, { "left": "${param.enterY}", "op": "falsy" } ],
       "args": { "x": "${=${param.enterX}}", "y": "${=${${param._}pre.result.hero.position.y} + 2}", "snapToFloor": true }, "print": "result.applied" },
     { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: walk ${param.enterWalk} units in", "if": "${param.enterX}",
