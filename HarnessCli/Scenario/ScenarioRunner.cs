@@ -597,6 +597,18 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             }
 
             last = subject as JsonObject ?? last;
+            // Fail fast when a polled status shows the hero dead (instead of running into the timeout), unless the
+            // step allows it ("allowDead": true, e.g. waiting for a respawn).
+            if (failures.Count > 0 && (string?) step["command"] == "status" && (bool?) step["allowDead"] != true) {
+                var dead = targets.Count == 1 && step["on"] is not JsonArray
+                    ? ((bool?) responses[0]["result"]?["hero"]?["dead"] == true ? targets[0] : null)
+                    : targets.Where((t, i) => (bool?) responses[i]["result"]?["hero"]?["dead"] == true).FirstOrDefault();
+                if (dead != null) {
+                    return StepOutcome.Fail($"hero died on {dead} (use hero/respawn-wait; allowDead: true to keep waiting)",
+                        failures, last);
+                }
+            }
+
             if (failures.Count == 0) {
                 if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
                 return StepOutcome.Pass(last, message: $"after {attempts} attempt(s)" +
@@ -621,7 +633,12 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
 
     /// <summary>Runs the first matching "meanwhile" action of a waitFor; returns false if none matched.</summary>
     private async Task<bool> Meanwhile(JsonArray entries, JsonNode subject, string defaultTarget, JsonArray actions) {
+        var index = -1;
         foreach (var entry in entries.OfType<JsonObject>()) {
+            index++;
+            // "maxRuns": after that many runs in this step the entry is skipped (a fallback entry below takes over).
+            if ((int?) entry["maxRuns"] is { } maxRuns &&
+                actions.OfType<JsonObject>().Count(x => (int?) x["entry"] == index) >= maxRuns) continue;
             var when = entry["when"] switch {
                 JsonObject o => new JsonArray(o.DeepClone()),
                 JsonArray a => (JsonArray) a.DeepClone(),
@@ -637,7 +654,10 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             };
             var resp = await Call(target, call);
             var label = (string?) entry["name"] ?? $"{target} {entry["command"]}";
-            actions.Add(new JsonObject { ["action"] = label, ["ok"] = (bool?) resp["ok"] == true, ["error"] = resp["error"]?.DeepClone() });
+            actions.Add(new JsonObject {
+                ["entry"] = index, ["action"] = label, ["ok"] = (bool?) resp["ok"] == true, ["error"] = resp["error"]?.DeepClone(),
+                ["result"] = Truncate(resp["result"]?.DeepClone())
+            });
             if (options.Verbose) output.WriteLine($"         meanwhile: {label}{((bool?) resp["ok"] == true ? "" : " (failed)")}");
             return true;
         }

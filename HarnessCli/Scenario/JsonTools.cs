@@ -150,7 +150,7 @@ public static class JsonPath {
             return b.GetValue<bool>() ? "true" : "false";
         }
 
-        return node.ToJsonString();
+        return node.ToJsonString(Json.Compact);
     }
 
     public static bool TryNumber(JsonNode? node, out double d) {
@@ -245,6 +245,16 @@ public static partial class Interpolator {
     }
 
     private static JsonNode? Resolve(string expr, JsonObject context) {
+        // ${=expression}: arithmetic over numbers (after inner references are substituted), e.g.
+        // ${=round(${d.data.oldHp} / ${d.data.oldFactor})} or ${=1 + ${enemyPercent} / 100}.
+        if (expr.StartsWith('=')) {
+            var value = Calc.Evaluate(expr[1..]);
+            if (Math.Abs(value - Math.Round(value)) >= 1e-9 || Math.Abs(value) >= 9e15) return JsonValue.Create(value);
+            var whole = (long) Math.Round(value);
+            // int when it fits, so step fields read as (int?) (timeoutMs, ms, count) accept it
+            return whole is >= int.MinValue and <= int.MaxValue ? JsonValue.Create((int) whole) : JsonValue.Create(whole);
+        }
+
         if (expr.StartsWith("env.")) {
             var value = Environment.GetEnvironmentVariable(expr[4..]);
             if (value == null) throw new ScenarioException($"Environment variable '{expr[4..]}' is not set");
@@ -260,6 +270,106 @@ public static partial class Interpolator {
 }
 
 public sealed class ScenarioException(string message) : Exception(message);
+
+/// <summary>Tiny arithmetic evaluator for ${=...}: + - * / %, parentheses, unary minus, round(x[, digits]), floor,
+/// ceil, abs, min(a, b), max(a, b). Numbers use '.' as decimal separator.</summary>
+public static class Calc {
+    public static double Evaluate(string text) {
+        var pos = 0;
+        var v = Expr(text, ref pos);
+        Skip(text, ref pos);
+        if (pos != text.Length) throw new ScenarioException($"${{={text}}}: unexpected '{text[pos..]}'");
+        return v;
+    }
+
+    private static void Skip(string t, ref int p) {
+        while (p < t.Length && char.IsWhiteSpace(t[p])) p++;
+    }
+
+    private static double Expr(string t, ref int p) {
+        var v = Term(t, ref p);
+        while (true) {
+            Skip(t, ref p);
+            if (p < t.Length && t[p] is '+' or '-') {
+                var op = t[p++];
+                var r = Term(t, ref p);
+                v = op == '+' ? v + r : v - r;
+            } else {
+                return v;
+            }
+        }
+    }
+
+    private static double Term(string t, ref int p) {
+        var v = Factor(t, ref p);
+        while (true) {
+            Skip(t, ref p);
+            if (p < t.Length && t[p] is '*' or '/' or '%') {
+                var op = t[p++];
+                var r = Factor(t, ref p);
+                v = op == '*' ? v * r : op == '/' ? v / r : v % r;
+            } else {
+                return v;
+            }
+        }
+    }
+
+    private static double Factor(string t, ref int p) {
+        Skip(t, ref p);
+        if (p >= t.Length) throw new ScenarioException($"${{={t}}}: unexpected end");
+        if (t[p] == '-') {
+            p++;
+            return -Factor(t, ref p);
+        }
+
+        if (t[p] == '(') {
+            p++;
+            var v = Expr(t, ref p);
+            Skip(t, ref p);
+            if (p >= t.Length || t[p] != ')') throw new ScenarioException($"${{={t}}}: missing ')'");
+            p++;
+            return v;
+        }
+
+        if (char.IsLetter(t[p])) {
+            var start = p;
+            while (p < t.Length && char.IsLetter(t[p])) p++;
+            var name = t[start..p].ToLowerInvariant();
+            Skip(t, ref p);
+            if (p >= t.Length || t[p] != '(') throw new ScenarioException($"${{={t}}}: '{name}' needs '('");
+            p++;
+            var args = new List<double> { Expr(t, ref p) };
+            Skip(t, ref p);
+            while (p < t.Length && t[p] == ',') {
+                p++;
+                args.Add(Expr(t, ref p));
+                Skip(t, ref p);
+            }
+
+            if (p >= t.Length || t[p] != ')') throw new ScenarioException($"${{={t}}}: missing ')'");
+            p++;
+            return name switch {
+                "round" => args.Count > 1 ? Math.Round(args[0], (int) args[1], MidpointRounding.AwayFromZero)
+                    : Math.Round(args[0], MidpointRounding.AwayFromZero),
+                "floor" => Math.Floor(args[0]),
+                "ceil" => Math.Ceiling(args[0]),
+                "abs" => Math.Abs(args[0]),
+                "min" => args.Min(),
+                "max" => args.Max(),
+                _ => throw new ScenarioException($"${{={t}}}: unknown function '{name}'")
+            };
+        }
+
+        var s = p;
+        while (p < t.Length && (char.IsDigit(t[p]) || t[p] is '.' or 'e' or 'E' ||
+                                (t[p] is '+' or '-' && p > s && t[p - 1] is 'e' or 'E'))) p++;
+        if (s == p || !double.TryParse(t[s..p], NumberStyles.Float, CultureInfo.InvariantCulture, out var num)) {
+            throw new ScenarioException($"${{={t}}}: expected a number at '{t[s..]}'");
+        }
+
+        return num;
+    }
+}
 
 /// <summary>Assertion evaluation. See README "Assertions" for the operator list.</summary>
 public static class Assertions {
