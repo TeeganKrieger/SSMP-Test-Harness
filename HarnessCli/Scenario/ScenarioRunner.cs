@@ -319,7 +319,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             }
             if (outcome.Status is "failed" or "error" && (bool?) raw["continueOnFailure"] != true) {
                 ok = false;
-                if (abortOnFailure) return false;
+                // keepGoing: the failure counts (the run fails) but the following steps still run (e.g. cleanup).
+                if (abortOnFailure && (bool?) raw["keepGoing"] != true) return false;
             }
         }
 

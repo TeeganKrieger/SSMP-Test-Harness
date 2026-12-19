@@ -267,6 +267,7 @@ public static class Program {
                         }
 
                         if (o["continueOnFailure"] is { } cof && co["continueOnFailure"] is null) co["continueOnFailure"] = cof.DeepClone();
+                        if (o["keepGoing"] is { } kg && co["keepGoing"] is null) co["keepGoing"] = kg.DeepClone();
                     }
 
                     result.Add(copy);
@@ -545,6 +546,12 @@ public static class Program {
             Console.WriteLine("  " + line.TrimStart()[2..].TrimEnd());
         }
 
+        if (flow?["builtin"] != null) {
+            Console.WriteLine("  vars (--var name=value):");
+            foreach (var (k, v) in flow["vars"] as JsonObject ?? new JsonObject()) Console.WriteLine($"    {k,-18} default {v?.ToJsonString(Json.Compact) ?? "null"}");
+            return 0;
+        }
+
         var expanded = ExpandScenario(new JsonObject {
             ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(path) })
         }, Path.GetFullPath(path));
@@ -580,6 +587,7 @@ public static class Program {
 
         var flowObj = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson) as JsonObject;
         var multi = (bool?) flowObj?["multiInstance"] == true;
+        if ((string?) flowObj?["builtin"] is { } builtin) return await RunBuiltinFlow(builtin, flowObj!, flowName, backend, instances, a, multi);
         if (instances["game"] == null && !multi) {
             var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
             if (connected.Count != 1) {
@@ -625,6 +633,41 @@ public static class Program {
         Console.WriteLine(shotLine);
         Console.WriteLine(TextTokenLine(printed));
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
+    }
+
+    /// <summary>
+    /// Flows implemented in code (loops, aggregation, server-side files): the JSON stub declares
+    /// <c>"builtin": NAME</c>, description and vars (defaults); --var names are checked against them.
+    /// </summary>
+    private static async Task<int> RunBuiltinFlow(string builtin, JsonObject flow, string flowName, Client.IHarnessBackend backend,
+        JsonObject instances, Args a, bool multi) {
+        var declared = flow["vars"] as JsonObject ?? new JsonObject();
+        var vars = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (k, v) in declared) vars[k] = v is JsonValue jv && jv.TryGetValue<string>(out var str) ? str : v?.ToJsonString() ?? "";
+        foreach (var kv in a.Options("var")) {
+            var (k, v) = SplitKv(kv, "--var");
+            if (!declared.ContainsKey(k)) {
+                throw new UsageException($"flow {flowName} has no var '{k}' (vars: {string.Join(", ", declared.Select(x => x.Key))})");
+            }
+
+            vars[k] = v;
+        }
+
+        var instance = (string?) instances["game"];
+        if (instance == null && !multi) {
+            var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
+            if (connected.Count == 0) throw new CliError("No game instance connected");
+            instance = connected.Contains("pc-a") ? "pc-a" : connected[0];
+        }
+
+        var counter = new CountingWriter(Console.Out);
+        var exit = builtin switch {
+            "entity-coverage-sweep" => await new Flows.CoverageSweep(backend, vars, counter).Run(),
+            "save-integrity" => await new Flows.SaveIntegrity(backend, vars, instance!, counter).Run(),
+            _ => throw new CliError($"flow {flowName}: unknown builtin '{builtin}'")
+        };
+        Console.WriteLine(TextTokenLine(counter.Chars));
+        return exit;
     }
 
     private static async Task<int> MapCommand(Args a) {

@@ -1,0 +1,13 @@
+// Built-in flow (HarnessCli/Flows/SaveIntegrity.cs): guards the user's single-player saves.
+// mode=baseline: `saves/hash` of the PC's default save folder (without SSMP's ssmp/ subfolder) and of the multiplayer
+// folder, stored server-side in <report dir>/save-baselines/<machine>-<name>.json.
+// mode=verify: hashes again; any changed / added / removed file in the DEFAULT folder FAILS (exit 1), multiplayer
+// folder changes are listed as info. Bracket every session: run `--var mode=baseline` first and `--var mode=verify`
+// last (both instances on one PC share the folders, so one instance is enough).
+//   harness flow save-integrity --var mode=baseline [--instance pc-a]
+{
+  "name": "save-integrity",
+  "builtin": "save-integrity",
+  "description": "Hash save folders: baseline (store) or verify (default folder changes FAIL, multiplayer folder info).",
+  "vars": { "mode": "verify", "name": "default" }
+}

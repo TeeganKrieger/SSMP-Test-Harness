@@ -23,6 +23,7 @@ public static class SelfTest {
         CalcExpr();
         EventTail();
         Ruler();
+        SaveCompare();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
@@ -265,5 +266,18 @@ public static class SelfTest {
         Check(lines[0].Contains("|0") && lines[0].Contains("|10") && lines[0].Contains("|20"), $"x ruler '{lines[0].Trim()}'");
         Check(lines[0].IndexOf("|10", StringComparison.Ordinal) - 6 == 10, "x label at its column");
         Check(lines[3].TrimStart().StartsWith("10 -"), $"y label on the row containing y=10: '{lines[3]}'");
+    }
+
+    private static void SaveCompare() {
+        System.Text.Json.Nodes.JsonNode F(params (string n, string sha)[] files) => new System.Text.Json.Nodes.JsonObject {
+            ["files"] = new System.Text.Json.Nodes.JsonArray(files.Select(f => (System.Text.Json.Nodes.JsonNode) new System.Text.Json.Nodes.JsonObject {
+                ["name"] = f.n, ["sha256"] = f.sha, ["size"] = 1, ["mtime"] = "t"
+            }).ToArray())
+        };
+        var same = HarnessCli.Flows.SaveIntegrity.Compare(F(("user1.dat", "a")), F(("USER1.dat", "a")));
+        Check(same.Count == 0, "same files (name case ignored) -> no changes");
+        var diff = HarnessCli.Flows.SaveIntegrity.Compare(F(("user1.dat", "a"), ("user2.dat", "b")), F(("user1.dat", "x"), ("user3.dat", "c")));
+        Check(diff.Count == 3 && diff.Any(l => l.StartsWith("changed user1.dat")) && diff.Any(l => l.StartsWith("added user3.dat")) &&
+              diff.Any(l => l.StartsWith("removed user2.dat")), $"changed/added/removed: {string.Join("; ", diff)}");
     }
 }
