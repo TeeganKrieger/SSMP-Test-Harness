@@ -204,7 +204,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `screenshot` | `format=jpg\|png`, `quality=75`, `maxWidth=1280` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
 | `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`. |
 | `ssmp/players` | | Remote players: `id`, `username`, `isInLocalScene`, `team`, `skinId`, `crest`, `position` (when in the local scene). |
-| `ssmp/command` | `text` | Submits a chat line exactly like SSMP's chat box (client commands run locally, everything else goes to the server, where server commands such as `/tp`, `/difficulty`, `/set` run). |
+| `ssmp/command` | `text` | Submits a chat line exactly like SSMP's chat box (client commands such as `/difficulty` and `/enemyhp` run locally, everything else goes to the server, where server commands such as `/tp` and `/set` run). |
 | `ssmp/connect` | `address`, `port=26960`, `username`, `transport=Udp`, `slot?`, `wait=true`, `skipIfConnected=true` | Raises SSMP's "connect" UI event. If SSMP then asks for a save (no full sync), loads `slot`. |
 | `ssmp/host` | `port=26960`, `username`, `slot?`, `fullSync?`, `transport=Udp`, `wait=true`, `skipIfConnected=true` | At the main menu: loads `slot`, then starts SSMP's server and connects to it (SSMP's own host flow). In-game: just hosts. |
 | `ssmp/disconnect` | | |
@@ -231,9 +231,8 @@ Events also carry `sourceSeq` and `sourceTime` (the plugin's own numbering and c
 After a reconnect the plugin resends what the daemon has not seen yet (deduplicated by the daemon).
 
 The SSMP fork documents its events in `docs/test-events.md` (e.g. `difficulty_set`, `difficulty_applied`,
-`damage_taken`, `damage_dealt`, `teleport_request`, `teleport_refused`, `teleport_started`, `teleport`,
-`boss_status`) and the in-progress health scaling adds `health_scaled`, `health_scale_state` and
-`health_fsm_scaled`. Scenarios match on any of them generically, e.g.
+`difficulty_synced`, `damage_taken`, `damage_dealt`, `teleport_request`, `teleport_refused`, `teleport_started`,
+`teleport`, `boss_status`, `health_scaled`, `health_scale_state`, `health_fsm_scaled`). Scenarios match on any of them generically, e.g.
 `"match": {"kind": "ssmp-test", "name": "damage_taken", "data.applied": 1}`.
 
 ## Scenario format
@@ -316,16 +315,17 @@ event received from all sources during the run.
 | File | What it checks | Notes |
 | --- | --- | --- |
 | `smoke.json` | Harness basics on one instance: log capture round trip, input moves/jumps the hero, entities, screenshot | No SSMP needed. |
-| `difficulty.json` | `/difficulty <client> assist` → `difficulty_set` (server) + `difficulty_applied` (client); 2-mask hit → `damage_taken` raw 2 / applied 1; spikes absorbed by hazard protection; `normal` profile logs no `damage_taken` | |
-| `teleport.json` | `/set allowteleport true`, client `/tp <host>` → `teleport_request`, `teleport` ok; same scene and positions within `tolerance`; with teleport off → `teleport_refused` | Set `clientScene`/`clientGate` for a cross-scene teleport. |
+| `difficulty.json` | Client runs `/difficulty assist` on itself → `difficulty_set` (`source: command`) + `difficulty_applied` (client), `difficulty_synced` (server: host log or SSMPServer); 2-mask hit → `damage_taken` raw 2 / applied 1; spikes absorbed by hazard protection; host's `/difficulty <client> normal` changes nothing (read-only view); `/difficulty reset` → no `damage_taken` | Profiles are client-owned and persisted in the client's `modsettings.json`; setup and teardown reset them. |
+| `teleport.json` | Host (admin) runs `/set allowteleport true`, non-admin client `/tp <host>` → `teleport_request`, `teleport` ok; same scene and positions within `tolerance`; with teleport off → `teleport_refused` | Set `clientScene`/`clientGate` for a cross-scene teleport. |
 | `enemy-health-scaling.json` | Two players in a scene → host logs `health_scaled` (players 2, factor 1.5 for normal enemies); `/enemyhp` → `health_scale_state` on both; synced HP equal on both instances; client leaves → scaled back to factor 1 | Needs synced enemies in the scene (`testScene`/`testGate`). |
 | `entity-sync.json` | Host damages a synced enemy → client shows the same HP; killing it removes/deactivates it on the client | Needs synced enemies; `enemyName` to pick one. |
 
 All SSMP scenarios include `common/bringup.json` (host loads `hostSlot` and hosts SSMP in-game with full sync;
 client connects to `connectAddress`; or `--var standalone=true --var connectAddress=<linux box>` to use the
 standalone SSMPServer) and the entity scenarios include `common/same-scene.json`. Default usernames are `Host` and
-`Client`; the host is authorized on its own in-game server, so admin commands (`/set`, `/difficulty <player>`)
-are issued from the host. With a standalone server the bring-up authorizes the host from the server console.
+`Client`; the host is authorized on its own in-game server, so admin commands (`/set`) are issued from the host.
+With a standalone server the bring-up authorizes the host from the server console. Difficulty is client-owned:
+`/difficulty ...` is run on the instance whose profile is under test.
 
 ## Agent protocol (`/agent`, for reference)
 

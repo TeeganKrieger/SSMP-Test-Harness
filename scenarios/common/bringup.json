@@ -21,7 +21,7 @@
   { "do": "call", "if": "${standalone}", "on": "host", "command": "ssmp/connect",
     "args": { "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${hostName}" }, "timeoutMs": 60000 },
   // With a standalone server nobody is authorized; authorize the host player from the console so it can run
-  // admin commands (/set, /difficulty <other>, /tp <a> <b>).
+  // admin commands (/set, /tp <a> <b>). Difficulty is client-owned and needs no authorization.
   { "do": "ssmpServer", "if": "${standalone}", "action": "input", "line": "auth ${hostName}" },
 
   // --- in-game host (default) ---

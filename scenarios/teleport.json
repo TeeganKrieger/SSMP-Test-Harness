@@ -1,4 +1,5 @@
 // Teleport (SSMP fork, docs/test-events.md): client runs /tp <host>; positions converge, across scenes if needed.
+// The client is not an admin, so the host enables the server setting AllowTeleport (/set allowteleport true).
 // Set clientScene/clientGate (and optionally hostScene/hostGate) to force a cross-scene teleport; by default the
 // players stay wherever they are (same scene → mode same_scene).
 //   harness run scenarios/teleport.json --instance host=pc-a --instance client=pc-a-2 --var clientScene=<scene> --var clientGate=<gate>
@@ -44,7 +45,8 @@
     { "do": "assert", "name": "event target matches host's scene",
       "that": [ { "left": "${done.data.to.scene}", "op": "eq", "right": "${after.host.result.game.scene}" } ] },
 
-    // Permission check: with allowteleport off the (non-authorized) client is refused by the server.
+    // Permission check: only admins or everyone with AllowTeleport (no per-profile flag any more). With it off, the
+    // non-authorized client is refused by the server.
     { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/set allowteleport false" } },
     { "do": "sleep", "ms": 1500 },
     { "do": "call", "on": "client", "command": "ssmp/command", "name": "client: /tp <host> without permission",

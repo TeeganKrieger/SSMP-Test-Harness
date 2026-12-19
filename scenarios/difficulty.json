@@ -1,8 +1,10 @@
-// Per-player difficulty (SSMP fork, docs/test-events.md): /difficulty profiles change the damage the client takes.
+// Per-player difficulty (SSMP fork, docs/test-events.md, client-owned design): each player sets their OWN profile
+// with the client command /difficulty; the client logs difficulty_set/difficulty_applied, the server logs
+// difficulty_synced. The profile is persisted in the client's modsettings.json, so teardown resets it.
 //   harness run scenarios/difficulty.json --instance host=pc-a --instance client=pc-a-2
 {
   "name": "ssmp-difficulty",
-  "description": "Assist profile halves and caps damage, hazard protection absorbs spikes, normal profile logs nothing.",
+  "description": "Client picks assist: damage halved and capped, spikes absorbed; others cannot change it; normal logs nothing.",
   "instances": { "host": "pc-a", "client": "pc-a-2" },
   "vars": {
     "hostName": "Host", "clientName": "Client", "hostSlot": 1, "clientSlot": 2, "ssmpPort": 26960,
@@ -10,19 +12,28 @@
   },
   "timeoutMs": 600000,
   "setup": [
-    { "include": "common/bringup.json" }
+    { "include": "common/bringup.json" },
+    { "do": "call", "on": "client", "command": "ssmp/command", "name": "client: start from /difficulty reset",
+      "args": { "text": "/difficulty reset" } },
+    { "do": "sleep", "ms": 1500 }
   ],
   "steps": [
-    { "id": "setAssist", "do": "call", "on": "host", "command": "ssmp/command", "name": "host: /difficulty <client> assist",
-      "args": { "text": "/difficulty ${clientName} assist" } },
-    // Server event: logged by whoever runs the server (host instance, or ssmp-server when standalone).
-    { "do": "waitEvent", "on": "*", "name": "server logs difficulty_set",
-      "match": { "kind": "ssmp-test", "name": "difficulty_set", "data.player": "${clientName}", "data.profile.preset": "assist" },
+    { "id": "setAssist", "do": "call", "on": "client", "command": "ssmp/command", "name": "client: /difficulty assist",
+      "args": { "text": "/difficulty assist" } },
+    { "do": "waitEvent", "on": "client", "since": "setAssist", "name": "client saves the profile (difficulty_set, source command)",
+      "match": { "kind": "ssmp-test", "name": "difficulty_set", "data.source": "command", "data.player": "${clientName}", "data.profile.preset": "assist" },
       "timeoutMs": 10000 },
     { "do": "waitEvent", "on": "client", "since": "setAssist", "name": "client applies the assist profile",
       "match": { "kind": "ssmp-test", "name": "difficulty_applied", "data.profile.preset": "assist" },
       "where": [ { "path": "data.profile.damageTaken", "op": "approx", "value": 0.5 }, { "path": "data.profile.maxHit", "value": 1 } ],
-      "timeoutMs": 15000 },
+      "timeoutMs": 10000 },
+    // Server event: in the host's log (in-game host) or the standalone server's output.
+    { "do": "waitEvent", "skip": "${standalone}", "on": "host", "since": "setAssist", "name": "server receives it (difficulty_synced, host log)",
+      "match": { "kind": "ssmp-test", "name": "difficulty_synced", "data.player": "${clientName}", "data.profile.preset": "assist" },
+      "timeoutMs": 10000 },
+    { "do": "waitEvent", "if": "${standalone}", "on": "ssmp-server", "since": "setAssist", "name": "server receives it (difficulty_synced, SSMPServer)",
+      "match": { "kind": "ssmp-test", "name": "difficulty_synced", "data.player": "${clientName}", "data.profile.preset": "assist" },
+      "timeoutMs": 10000 },
 
     { "do": "call", "on": "client", "command": "hero/set", "name": "client: full health, not invincible",
       "args": { "refillHealth": true, "invincible": false } },
@@ -48,17 +59,29 @@
       "match": { "kind": "ssmp-test", "name": "damage_taken", "data.hazard": "SPIKES", "data.protected": true, "data.applied": 0 },
       "timeoutMs": 10000 },
 
+    // Profiles are self-owned: the host (even as admin) cannot change the client's profile. "/difficulty <player> ..."
+    // is only a read-only view now, so the client must not apply anything.
+    { "id": "hostTries", "do": "call", "on": "host", "command": "ssmp/command", "name": "host: /difficulty <client> normal (read-only now)",
+      "args": { "text": "/difficulty ${clientName} normal" } },
+    { "do": "expectNoEvent", "on": "client", "since": "hostTries", "name": "client profile unchanged",
+      "match": { "kind": "ssmp-test", "name": "difficulty_applied" }, "withinMs": 3000 },
+
     // Back to normal: nothing is logged for normal-equivalent profiles.
-    { "id": "setNormal", "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/difficulty ${clientName} normal" } },
-    { "do": "waitEvent", "on": "client", "since": "setNormal", "name": "client applies normal profile",
-      "match": { "kind": "ssmp-test", "name": "difficulty_applied", "data.profile.preset": "normal" }, "timeoutMs": 15000 },
+    { "id": "reset", "do": "call", "on": "client", "command": "ssmp/command", "name": "client: /difficulty reset",
+      "args": { "text": "/difficulty reset" } },
+    { "do": "waitEvent", "on": "client", "since": "reset", "name": "client applies normal profile",
+      "match": { "kind": "ssmp-test", "name": "difficulty_applied", "data.profile.preset": "normal" }, "timeoutMs": 10000 },
+    { "do": "waitEvent", "on": "*", "since": "reset", "name": "server receives normal (difficulty_synced)",
+      "match": { "kind": "ssmp-test", "name": "difficulty_synced", "data.player": "${clientName}", "data.profile.preset": "normal" },
+      "timeoutMs": 10000 },
     { "do": "sleep", "ms": 5000 },
     { "do": "call", "on": "client", "command": "hero/damage", "name": "client takes a normal hit", "args": { "amount": 1 } },
     { "do": "expectNoEvent", "on": "client", "name": "no damage_taken event with the normal profile",
       "match": { "kind": "ssmp-test", "name": "damage_taken" }, "withinMs": 3000 }
   ],
   "teardown": [
-    { "do": "call", "on": "host", "command": "ssmp/command", "args": { "text": "/difficulty ${clientName} normal" }, "allowError": true },
+    // The profile is persisted client-side; never leave the client on assist.
+    { "do": "call", "on": "client", "command": "ssmp/command", "args": { "text": "/difficulty reset" }, "allowError": true },
     { "do": "call", "on": "client", "command": "hero/set", "args": { "refillHealth": true }, "allowError": true }
   ]
 }
