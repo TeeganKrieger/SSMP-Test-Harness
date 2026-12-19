@@ -72,6 +72,9 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new PersistenceCommands(this).Register(dispatcher);
             new FsmCommands(this).Register(dispatcher);
             new CutsceneCommands().Register(dispatcher);
+            new SessionCommands(this).Register(dispatcher);
+            new ActCommands().Register(dispatcher);
+            Perf.Attach(Events);
             dispatcher.RegisterSync("hero/godmode",
                 "God mode via the game's own CheatManager.Invincibility = FullInvincible (not saved). Args: on (bool; omit to " +
                 "read). Hits it swallows are logged as harness events 'damage_prevented'. Default off.",
@@ -121,6 +124,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         if (!_active) return;
         try {
             InputInjector.Update();
+            Perf.Sample();
             if (Time.realtimeSinceStartup >= _nextStateCheck) {
                 _nextStateCheck = Time.realtimeSinceStartup + 0.25f;
                 ApplyBackgroundSettings();

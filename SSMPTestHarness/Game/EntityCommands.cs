@@ -18,7 +18,8 @@ internal sealed class EntityCommands {
 
     public void Register(CommandDispatcher d) {
         d.RegisterSync("entities",
-            "List HealthManager entities in loaded scenes. Args: includeInactive=false, includeDead=true, name? (substring filter).",
+            "List HealthManager entities in loaded scenes. Args: includeInactive=false, includeDead=true, name? (substring filter), " +
+            "details=false (components, fsms, parent, baseName per entity).",
             List);
         d.RegisterSync("entities/damage",
             "Hit an entity. Target: instanceId | ssmpId | path | name (substring, first match). " +
@@ -86,6 +87,41 @@ internal sealed class EntityCommands {
         return obj;
     }
 
+    private static readonly HashSet<string> BoringComponents = new(StringComparer.Ordinal) {
+        "Transform", "RectTransform", "SpriteRenderer", "MeshRenderer", "MeshFilter", "Rigidbody2D", "BoxCollider2D",
+        "CircleCollider2D", "PolygonCollider2D", "CapsuleCollider2D", "EdgeCollider2D", "Animator", "AudioSource",
+        "tk2dSprite", "tk2dSpriteAnimator", "HealthManager", "PlayMakerFSM", "PlayMakerUnity2DProxy"
+    };
+
+    /// <summary>details=true: the object's own component types (minus common Unity/rendering ones), its FSM names and
+    /// the nearest named ancestor, to guess what kind of enemy an unsynced HealthManager is.</summary>
+    private static void AddDetails(HealthManager hm, JObject d) {
+        var go = hm.gameObject;
+        var comps = new JArray();
+        foreach (var c in go.GetComponents<Component>()) {
+            if (c == null) continue;
+            var n = c.GetType().Name;
+            if (!BoringComponents.Contains(n) && !comps.Any(x => (string?) x == n)) comps.Add(n);
+        }
+
+        d["components"] = comps;
+        d["fsms"] = new JArray(go.GetComponents<PlayMakerFSM>().Where(f => f != null).Select(f => f.FsmName).Distinct());
+        d["parent"] = go.transform.parent != null ? go.transform.parent.name : null;
+        d["baseName"] = BaseName(go.name);
+    }
+
+    /// <summary>Object name without Unity's clone/duplicate suffixes: "Mosscreep (3)(Clone)" -> "Mosscreep".</summary>
+    internal static string BaseName(string name) {
+        var n = name.Replace("(Clone)", "").Trim();
+        while (true) {
+            var m = System.Text.RegularExpressions.Regex.Match(n, @"^(.*?)\s*\(\d+\)$");
+            if (!m.Success) break;
+            n = m.Groups[1].Value.Trim();
+        }
+
+        return n;
+    }
+
     private static bool? SafeBool(Func<bool> f) {
         try {
             return f();
@@ -112,6 +148,7 @@ internal sealed class EntityCommands {
         var includeInactive = req.Bool("includeInactive") ?? false;
         var includeDead = req.Bool("includeDead") ?? true;
         var nameFilter = req.Str("name");
+        var details = req.Bool("details") ?? false;
         var ssmp = _plugin.Ssmp.EntityMap();
         var list = new JArray();
         var present = new HashSet<int>();
@@ -127,6 +164,7 @@ internal sealed class EntityCommands {
             }
 
             var d = Describe(hm, ssmp);
+            if (details) AddDetails(hm, d);
             Remember(d);
             list.Add(d);
         }

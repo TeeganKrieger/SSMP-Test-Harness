@@ -308,6 +308,8 @@ internal sealed class SsmpBridge {
                 info["saveFolder"] = active == null ? null : active.Value ? "multiplayer" : "default";
                 info["saveDir"] = loc.GetProperty("ActiveSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
                     ?.GetValue(null) as string;
+                info["multiplayerSaveDir"] = loc.GetProperty("MultiplayerSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                    ?.GetValue(null) as string;
             }
 
             var settings = GameManager != null ? Get(RequireClientManager(), "_modSettings") : null;

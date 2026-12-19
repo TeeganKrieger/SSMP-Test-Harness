@@ -65,13 +65,19 @@ internal sealed class PersistenceCommands {
             "(the next save writes the change into the normal save slot).",
             PlayerDataSet);
         d.RegisterSync("scenedata/get",
-            "SceneData persistent bools/ints. Args: scene? (default: current scene; \"*\" = all scenes), match? (regex on the item id), " +
+            "SceneData persistent bools/ints. Args: scene? (default: current scene; \"*\" = all scenes), match? (regex on the item id), id? (exact id; result.value = its value), " +
             "type? bool|int. diff=snapshot / diff=changes as for playerdata/get (over all scenes; scene/match filter the changes).",
             SceneDataGet);
         d.RegisterSync("scenedata/set",
             "Set SceneData persistent items in memory. Args: scene? (default current), values {id: bool|int}, allowDefaultSaves=false " +
             "(same safety rule as playerdata/set). Objects read these when the scene loads: reload the scene to see the effect.",
             SceneDataSet);
+        d.RegisterSync("scenedata/list-candidates",
+            "Persistent items of the loaded scene(s) with their owners: every PersistentBoolItem / PersistentIntItem " +
+            "(id, scene, type, current value, value stored in SceneData, owner path, position, component types of the " +
+            "owner such as Breakable/Lever/CollectableItemPickup, FSM names). Pick a key + position for world-sync-check. " +
+            "Args: scene? (default all loaded), match? (regex on id).",
+            ListCandidates);
         d.RegisterSync("playerdata/undo",
             "Revert playerdata/set and scenedata/set changes of this game session (newest first; SceneData items the " +
             "sets created are removed). Args: snapshot=NAME (changes after that diff snapshot / undo/mark) | all=true, " +
@@ -334,12 +340,14 @@ internal sealed class PersistenceCommands {
         var match = req.Str("match");
         var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
         var type = req.Str("type")?.ToLowerInvariant();
+        var exactId = req.Str("id");
         var items = new JArray();
 
         void Add<T>(PersistentItemData<T> item, string tn) {
             if (items.Count >= MaxEntries || item == null) return;
             if (!all && item.SceneName != scene) return;
             if (regex != null && !regex.IsMatch(item.ID ?? "")) return;
+            if (exactId != null && item.ID != exactId) return;
             items.Add(new JObject {
                 ["scene"] = item.SceneName, ["id"] = item.ID, ["type"] = tn, ["value"] = JToken.FromObject(item.Value!),
                 ["semiPersistent"] = item.IsSemiPersistent, ["mutator"] = item.Mutator.ToString()
@@ -350,6 +358,8 @@ internal sealed class PersistenceCommands {
         if (type is null or "bool") sd.PersistentBools?.Mutate(i => Add(i, "bool"));
         if (type is null or "int") sd.PersistentInts?.Mutate(i => Add(i, "int"));
         var result = new JObject { ["scene"] = scene, ["count"] = items.Count, ["items"] = items };
+        // id=EXACT: also "value" directly (null when the item does not exist yet), for flows.
+        if (exactId != null) result["value"] = items.Count > 0 ? items[0]["value"]!.DeepClone() : JValue.CreateNull();
         if (items.Count >= MaxEntries) result["truncated"] = true;
         return result;
     }
@@ -360,6 +370,14 @@ internal sealed class PersistenceCommands {
         var scene = SceneArg(req);
         if (scene == "*") throw new HarnessException("bad_args", "scenedata/set needs one scene");
         var info = RequireWritable(req);
+        // Flows pass vars as strings: "true"/"false" -> bool, "12" -> int.
+        foreach (var p in values.Properties().ToList()) {
+            if (p.Value.Type != JTokenType.String) continue;
+            var str = p.Value.Value<string>()!.Trim();
+            if (bool.TryParse(str, out var bv)) values[p.Name] = bv;
+            else if (int.TryParse(str, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var iv)) values[p.Name] = iv;
+        }
+
         foreach (var p in values.Properties()) {
             if (p.Value.Type is not (JTokenType.Boolean or JTokenType.Integer)) {
                 throw new HarnessException("bad_args", $"{p.Name}: value must be a bool or an int");
@@ -396,5 +414,99 @@ internal sealed class PersistenceCommands {
             ["scene"] = scene, ["changed"] = changed, ["saveFolder"] = info["saveFolder"],
             ["note"] = "in memory; objects read it when the scene loads (reload the scene), saved with the game's next save"
         };
+    }
+
+    private static readonly HashSet<string> BoringOwnerComponents = new(StringComparer.Ordinal) {
+        "Transform", "SpriteRenderer", "MeshRenderer", "MeshFilter", "Animator", "AudioSource", "tk2dSprite",
+        "tk2dSpriteAnimator", "PersistentBoolItem", "PersistentIntItem", "PlayMakerFSM"
+    };
+
+    private JToken ListCandidates(CommandRequest req) {
+        var sceneFilter = req.Str("scene");
+        var match = req.Str("match");
+        var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
+        var sd = SceneData.instance;
+        var list = new JArray();
+
+        void Add(MonoBehaviour item, string id, string scene, string type, JToken current, JToken? stored, bool semi) {
+            if (sceneFilter != null && !string.Equals(scene, sceneFilter, StringComparison.Ordinal)) return;
+            if (regex != null && !regex.IsMatch(id)) return;
+            var go = item.gameObject;
+            var comps = new JArray();
+            for (var t = go.transform; t != null && comps.Count < 12; t = t.parent) {
+                foreach (var c in t.GetComponents<Component>()) {
+                    if (c == null) continue;
+                    var n = c.GetType().Name;
+                    if (BoringOwnerComponents.Contains(n) || n.EndsWith("Collider2D", StringComparison.Ordinal) ||
+                        comps.Any(x => (string?) x == n)) continue;
+                    comps.Add(t == go.transform ? n : n + "@parent");
+                }
+
+                if (t != go.transform) break; // owner + its direct parent only
+            }
+
+            list.Add(new JObject {
+                ["id"] = id, ["scene"] = scene, ["type"] = type, ["current"] = current, ["stored"] = stored,
+                ["semiPersistent"] = semi, ["path"] = EntityCommands.PathOf(go.transform), ["active"] = go.activeInHierarchy,
+                ["position"] = GameCommands.Vec(go.transform.position), ["components"] = comps,
+                ["fsms"] = new JArray(go.GetComponents<PlayMakerFSM>().Where(f => f != null).Select(f => f.FsmName).Distinct())
+            });
+        }
+
+        foreach (var b in UnityEngine.Object.FindObjectsByType<PersistentBoolItem>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+            if (b == null) continue;
+            string id, scene;
+            try {
+                id = b.GetId();
+                scene = b.GetSceneName();
+            } catch {
+                continue;
+            }
+
+            JToken? stored = sd != null && sd.PersistentBools.TryGetValue(scene, id, out var v) ? v.Value : null;
+            JToken current;
+            try {
+                current = b.GetCurrentValue();
+            } catch {
+                current = JValue.CreateNull();
+            }
+
+            Add(b, id, scene, "bool", current, stored, SafeSemi(b));
+        }
+
+        foreach (var n in UnityEngine.Object.FindObjectsByType<PersistentIntItem>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+            if (n == null) continue;
+            string id, scene;
+            try {
+                id = n.GetId();
+                scene = n.GetSceneName();
+            } catch {
+                continue;
+            }
+
+            JToken? stored = sd != null && sd.PersistentInts.TryGetValue(scene, id, out var v) ? v.Value : null;
+            JToken current;
+            try {
+                current = n.GetCurrentValue();
+            } catch {
+                current = JValue.CreateNull();
+            }
+
+            Add(n, id, scene, "int", current, stored, SafeSemi(n));
+        }
+
+        var lines = new JArray(list.OfType<JObject>().Select(o =>
+            $"{o["scene"]}|{o["id"]} ({o["type"]}) = {o["current"]} stored {(o["stored"]?.Type == JTokenType.Null || o["stored"] == null ? "-" : o["stored"]!.ToString())} " +
+            $"at {o["position"]?["x"]},{o["position"]?["y"]} [{string.Join(",", ((JArray) o["components"]!).Select(x => (string?) x))}]" +
+            ((bool?) o["active"] == false ? " (inactive)" : "")));
+        return new JObject { ["count"] = list.Count, ["items"] = list, ["lines"] = lines };
+    }
+
+    private static bool SafeSemi(IPersistentItem item) {
+        try {
+            return item.GetIsSemiPersistent();
+        } catch {
+            return false;
+        }
     }
 }

@@ -106,6 +106,7 @@ internal sealed class GameCommands {
                 ["injectedInputs"] = InputInjector.Describe(),
                 ["lastEventSeq"] = _plugin.Events.LastSeq,
                 ["god"] = GodMode.On,
+                ["perf"] = PerfBrief(),
                 ["eventsForwarded"] = _plugin.Link?.Limiter.Passed,
                 ["eventsSuppressed"] = _plugin.Link?.Limiter.SuppressedTotal,
                 ["eventsDropped"] = _plugin.Link?.DroppedEvents,
@@ -235,7 +236,7 @@ internal sealed class GameCommands {
 
     // Hero ------------------------------------------------------------------------------------------------------------
 
-    private static void SetHeroPosition(HeroController hc, float x, float y, bool snapCamera) {
+    internal static void SetHeroPosition(HeroController hc, float x, float y, bool snapCamera) {
         var pos = new Vector3(x, y, hc.transform.position.z);
         try {
             hc.ResetMotion();
@@ -271,6 +272,11 @@ internal sealed class GameCommands {
         var result = Vec(hc.transform.position);
         result["scene"] = CurrentScene();
         return result;
+    }
+
+    private static JObject PerfBrief() {
+        var p = Perf.Snapshot();
+        return new JObject { ["fpsAvg"] = p["fpsAvg"], ["fpsMin"] = p["fpsMin"], ["frameMsP95"] = p["frameMsP95"], ["net"] = p["net"] };
     }
 
     private JToken HeroSet(CommandRequest req) {
