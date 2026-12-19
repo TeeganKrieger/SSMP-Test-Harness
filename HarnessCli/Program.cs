@@ -346,6 +346,7 @@ public static class Program {
             var report = await runner.Run();
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
             await File.WriteAllTextAsync(reportPath, report.ToJsonString(Json.Pretty));
+            Console.WriteLine(ScenarioRunner.ScreenshotLine(report["screenshots"] as JsonObject));
             Console.WriteLine($"Report:   {reportPath}\n");
             reports.Add(new JsonObject { ["scenario"] = report["scenario"]?.DeepClone(), ["result"] = report["result"]?.DeepClone(), ["report"] = reportPath });
             var result = (string?) report["result"];
@@ -391,6 +392,12 @@ public static class Program {
         if (outFile != null && resp["result"]?["data"] is JsonValue data && data.TryGetValue<string>(out var b64)) {
             await File.WriteAllBytesAsync(outFile, Convert.FromBase64String(b64));
             resp["result"]!["data"] = $"<written to {outFile}>";
+        }
+
+        if (resp["result"] is JsonObject res && (long?) res["width"] is { } w2 && (long?) res["height"] is { } h2 &&
+            a.Positional[1].Replace('.', '/') == "screenshot") {
+            res["estImageTokens"] = ScenarioRunner.ImageTokens(w2, h2);
+            Console.Error.WriteLine($"Screenshot: {w2}x{h2}, est. image tokens: {res["estImageTokens"]} (w*h/750)");
         }
 
         Console.WriteLine(resp.ToJsonString(Json.Pretty));
@@ -482,6 +489,7 @@ public static class Program {
         var result = (string?) report["result"] ?? "error";
         Console.WriteLine($"{result.ToUpperInvariant()} flow {flowName} on {instances["game"]} " +
                           $"({(long?) report["durationMs"] / 1000.0:0.0}s)  report: {reportPath}");
+        Console.WriteLine(ScenarioRunner.ScreenshotLine(report["screenshots"] as JsonObject));
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
     }
 
@@ -521,7 +529,9 @@ public static class Program {
         if (r["hero"] is JsonObject hero) {
             var pos = hero["position"];
             var hp = hero["health"] != null ? $" hp {hero["health"]}/{hero["maxHealth"]}" : "";
-            parts.Add($"hero ({Num(pos?["x"])},{Num(pos?["y"])}){hp}{((bool?) hero["dead"] == true ? " DEAD" : "")}");
+            parts.Add($"hero ({Num(pos?["x"])},{Num(pos?["y"])}){hp}{((bool?) hero["dead"] == true ? " DEAD" : "")}" +
+                      $"{((bool?) hero["atBench"] == true ? " atBench" : "")}" +
+                      $"{((bool?) hero["acceptingInput"] == false && (bool?) hero["atBench"] != true ? " noInput" : "")}");
         }
 
         if (r["ssmp"] is JsonObject ssmp) {

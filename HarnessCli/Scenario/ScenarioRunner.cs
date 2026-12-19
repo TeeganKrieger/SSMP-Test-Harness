@@ -27,6 +27,38 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
     private readonly JsonObject _context = new();
     private readonly Dictionary<string, long> _stepStartSeq = new();
     private readonly JsonArray _stepReports = [];
+    private readonly JsonArray _screenshots = [];
+
+    /// <summary>Anthropic's approximation of image input tokens: width * height / 750.</summary>
+    public static long ImageTokens(long width, long height) => (width * height + 749) / 750;
+
+    private void CountScreenshot(string role, JsonObject resp, string path, string why) {
+        var w = (long?) resp["result"]?["width"] ?? 0;
+        var h = (long?) resp["result"]?["height"] ?? 0;
+        _screenshots.Add(new JsonObject {
+            ["role"] = role, ["width"] = w, ["height"] = h, ["bytes"] = (long?) resp["result"]?["bytes"],
+            ["estTokens"] = ImageTokens(w, h), ["reason"] = why, ["path"] = path
+        });
+    }
+
+    /// <summary>Screenshot totals for reports and stdout: count, sizes and estimated image tokens.</summary>
+    public static JsonObject ScreenshotSummary(JsonArray shots) {
+        var tokens = shots.Sum(s => (long?) s?["estTokens"] ?? 0);
+        return new JsonObject {
+            ["count"] = shots.Count,
+            ["sizes"] = new JsonArray(shots.Select(s => (JsonNode?) JsonValue.Create($"{s?["width"]}x{s?["height"]}")).ToArray()),
+            ["estImageTokens"] = tokens,
+            ["formula"] = "width*height/750 per image",
+            ["images"] = shots.DeepClone()
+        };
+    }
+
+    public static string ScreenshotLine(JsonObject? summary) {
+        var count = (int?) summary?["count"] ?? 0;
+        if (count == 0) return "Screenshots: 0 (est. image tokens: 0)";
+        var sizes = string.Join(", ", ((JsonArray) summary!["sizes"]!).Select(n => (string?) n));
+        return $"Screenshots: {count} ({sizes}), est. image tokens: {summary["estImageTokens"]} (w*h/750)";
+    }
     private long _scenarioStartSeq;
     private long _previousStepStartSeq;
     private long _currentStepStartSeq;
@@ -167,6 +199,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             ["instances"] = _context["instances"]!.DeepClone(),
             ["counts"] = JsonSerializer.SerializeToNode(counts),
             ["steps"] = _stepReports.DeepClone(),
+            ["screenshots"] = ScreenshotSummary(_screenshots),
             ["eventsFromSeq"] = _scenarioStartSeq,
             ["events"] = events
         };
@@ -228,7 +261,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                     continue;
                 }
 
-                if (raw["if"] is { } cond && !Condition(cond)) {
+                // A present-but-null "if" (e.g. a flow parameter set to null) counts as false.
+                if (raw.ContainsKey("if") && (raw["if"] is not { } cond || !Condition(cond))) {
                     Record(phase, i, raw, "skipped", 0, "'if' condition false", null, null);
                     continue;
                 }
@@ -287,7 +321,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
     private bool Condition(JsonNode cond) {
         // {"all": [c1, c2]} / {"any": [...]}: combinations of conditions (used when includes carry if/skip).
         if (cond is JsonObject combo && combo.Count == 1 && combo["all"] is JsonArray all) {
-            return all.All(c => c == null || Condition(c));
+            return all.All(c => c != null && Condition(c));
         }
 
         if (cond is JsonObject combo2 && combo2.Count == 1 && combo2["any"] is JsonArray any) {
@@ -330,6 +364,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                 var path = Path.Combine(dir, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-fail-{phase}{index}-{Safe(role)}.{format}");
                 await File.WriteAllBytesAsync(path, Convert.FromBase64String(data), cts.Token);
                 saved[role] = path;
+                CountScreenshot(role, resp, path, "failure");
             } catch (Exception) {
                 // best effort (instance gone, daemon unreachable, ...)
             }
@@ -650,6 +685,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             var path = Path.Combine(dir, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{t}-{(string?) step["label"] ?? "shot"}.{format}");
             await File.WriteAllBytesAsync(path, Convert.FromBase64String((string) resp["result"]!["data"]!));
             saved[t] = path;
+            CountScreenshot(t, resp, path, "step");
         }
 
         return StepOutcome.Pass(saved);
