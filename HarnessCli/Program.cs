@@ -68,7 +68,7 @@ public static class Program {
                 "ssmp-server" => await SsmpServer(args),
                 "validate" => Validate(args),
                 "flow" => await Flow(args),
-                "flows" => ListFlows(),
+                "flows" => ListFlows(args),
                 "status" => await Status(args),
                 "selftest" => SelfTest.Run(),
                 "map" => await MapCommand(args),
@@ -162,6 +162,21 @@ public static class Program {
         }
 
         return scenario;
+    }
+
+    /// <summary>
+    /// Rejects --var names that nothing in the (expanded) scenarios references as ${name}, ${name.x}, ${name[..]} or
+    /// ${vars.name}: a misspelt var would otherwise be ignored silently and the default used.
+    /// </summary>
+    private static void CheckVarOverrides(IEnumerable<string> names, List<JsonObject> scenarios, string? what = null) {
+        var texts = scenarios.Select(s => s.ToJsonString()).ToList();
+        bool Used(string n) => texts.Any(t => System.Text.RegularExpressions.Regex.IsMatch(
+            t, @"\$\{\s*(vars\.)?" + System.Text.RegularExpressions.Regex.Escape(n) + @"\s*[}.\[]"));
+        var unused = names.Where(n => !Used(n)).ToList();
+        if (unused.Count == 0) return;
+        var known = scenarios.SelectMany(s => (s["vars"] as JsonObject)?.Select(kv => kv.Key) ?? []).Distinct().Where(Used).OrderBy(n => n);
+        throw new CliError($"--var {string.Join(", ", unused)}: not used by {what ?? "the scenario"}. " +
+                           $"Vars it uses: {string.Join(", ", known)}");
     }
 
     /// <summary>Default report directory (also holds screenshots/): HARNESS_REPORT_DIR, else
@@ -353,6 +368,7 @@ public static class Program {
             options.VarOverrides[k] = v;
         }
 
+        CheckVarOverrides(options.VarOverrides.Keys, scenarios.Select(x => x.Item2).ToList());
         await using var backend = await Backend(a, allowInProcess: true);
         var exit = 0;
         var reports = new JsonArray();
@@ -443,9 +459,10 @@ public static class Program {
         return path;
     }
 
-    private static int ListFlows() {
+    private static int ListFlows(Args a) {
         var dir = FlowsDir();
         if (!Directory.Exists(dir)) throw new CliError($"No flows directory ({dir}); set HARNESS_FLOWS");
+        if (a.Positional.Count == 1) return ShowFlow(FlowPath(a.Positional[0]));
         foreach (var file in Directory.GetFiles(dir, "*.json").OrderBy(f => f)) {
             try {
                 var flow = JsonNode.Parse(File.ReadAllText(file), documentOptions: ScenarioJson) as JsonObject;
@@ -453,12 +470,38 @@ public static class Program {
                 var varText = vars is { Count: > 0 }
                     ? "  vars: " + string.Join(" ", vars.Select(kv => $"{kv.Key}={kv.Value?.ToJsonString(Json.Compact)}"))
                     : "";
-                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-18} {(string?) flow?["description"]}{varText}");
+                var multi = (bool?) flow?["multiInstance"] == true ? " [multi-instance]" : "";
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-20} {(string?) flow?["description"]}{multi}{varText}");
             } catch (JsonException e) {
-                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-18} (invalid: {e.Message})");
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-20} (invalid: {e.Message})");
             }
         }
 
+        Console.WriteLine();
+        Console.WriteLine("Set vars with --var name=value (unknown names are rejected). `harness flows NAME` shows a flow's notes and vars.");
+        return 0;
+    }
+
+    /// <summary>`harness flows NAME`: the flow's leading comment block, description and vars (with all vars of the
+    /// flows it includes that it still lets through, i.e. that the expanded flow references).</summary>
+    private static int ShowFlow(string path) {
+        var text = File.ReadAllText(path);
+        var flow = JsonNode.Parse(text, documentOptions: ScenarioJson) as JsonObject;
+        Console.WriteLine($"{Path.GetFileNameWithoutExtension(path)}: {(string?) flow?["description"]}");
+        if ((bool?) flow?["multiInstance"] == true) Console.WriteLine("  multi-instance: instances come from vars (no --instance)");
+        foreach (var line in text.Split('\n').TakeWhile(l => l.TrimStart().StartsWith("//"))) {
+            Console.WriteLine("  " + line.TrimStart()[2..].TrimEnd());
+        }
+
+        var expanded = ExpandScenario(new JsonObject {
+            ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(path) })
+        }, Path.GetFullPath(path));
+        var json = expanded.ToJsonString();
+        var vars = expanded["vars"] as JsonObject ?? new JsonObject();
+        var used = vars.Where(kv => System.Text.RegularExpressions.Regex.IsMatch(json,
+            @"\$\{\s*(vars\.)?" + System.Text.RegularExpressions.Regex.Escape(kv.Key) + @"\s*[}.\[]")).ToList();
+        Console.WriteLine("  vars (--var name=value):");
+        foreach (var (k, v) in used) Console.WriteLine($"    {k,-18} default {v?.ToJsonString(Json.Compact) ?? "null"}");
         return 0;
     }
 
@@ -511,6 +554,8 @@ public static class Program {
             Console.Error.WriteLine($"error: flow {flowName} is invalid:\n  - {string.Join("\n  - ", problems)}");
             return 2;
         }
+
+        CheckVarOverrides(options.VarOverrides.Keys, [scenario], $"flow {flowName}");
 
         var reportPath = a.Option("report") ?? Path.Combine(ReportDir(), $"flow-{flowName}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
         options.ReportPath = reportPath;

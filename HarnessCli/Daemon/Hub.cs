@@ -258,11 +258,23 @@ public sealed class Hub : IAsyncDisposable {
         if (holder != null) {
             if (IsStale(holder)) {
                 CloseSession(holder, "replaced by the process owning SSMP instance slot " + slot);
-            } else if (holder.Slot == slot) {
+            } else if (holder.Slot == slot && _evicted.TryGetValue(session.ProcessId, out var at) &&
+                       DateTime.UtcNow - at < TimeSpan.FromMinutes(2)) {
+                // This process was itself superseded recently: do not take the slot back (no ping-pong).
                 Events.AddHarness("instance.slotConflict", new JsonObject {
-                    ["instance"] = session.Instance, ["wanted"] = desired, ["slot"] = slot, ["holder"] = holder.ProcessId
+                    ["instance"] = session.Instance, ["wanted"] = desired, ["slot"] = slot, ["holder"] = holder.ProcessId,
+                    ["resolution"] = "kept the holder (this process was superseded before)"
                 });
                 return;
+            } else if (holder.Slot == slot) {
+                // SSMP hands a slot to one running game at a time, so a newer process announcing the same slot means
+                // the holder is gone (crashed/killed without goodbye; its long-poll may not have timed out yet).
+                Events.AddHarness("instance.slotConflict", new JsonObject {
+                    ["instance"] = session.Instance, ["wanted"] = desired, ["slot"] = slot, ["holder"] = holder.ProcessId,
+                    ["resolution"] = "newer process wins"
+                });
+                _evicted[holder.ProcessId] = DateTime.UtcNow;
+                CloseSession(holder, "superseded by a newer process announcing SSMP instance slot " + slot);
             } else {
                 Rename(holder, FreeName(requested!, desired), "making room for SSMP instance slot " + slot);
             }

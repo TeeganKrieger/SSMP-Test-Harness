@@ -291,9 +291,12 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             // "print": a path into the step's result (e.g. "result" or "result.gridText"); printed to stdout.
             if ((string?) raw["print"] is { } printPath && outcome.Saved != null) {
                 if (JsonPath.TrySelect(outcome.Saved, printPath, out var printed) && printed != null) {
+                    // Maps render as text; a flat object of scalars as "name = value" lines (compact).
                     var text = printed is JsonObject po && po["rows"] is JsonArray
                         ? Program.MapText(po)
-                        : printed is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : printed.ToJsonString(Json.Pretty);
+                        : printed is JsonObject flat && flat.Count > 0 && flat.All(kv => kv.Value is null or JsonValue)
+                            ? string.Join("\n", flat.Select(kv => $"{kv.Key} = {JsonPath.Stringify(kv.Value) ?? "null"}"))
+                            : printed is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : printed.ToJsonString(Json.Pretty);
                     foreach (var line in text.TrimEnd().Split('\n')) output.WriteLine("         | " + line);
                 }
             }
@@ -566,6 +569,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var sw = Stopwatch.StartNew();
         JsonObject last = new();
         JsonArray failures = [];
+        var actions = new JsonArray();
         var attempts = 0;
         while (true) {
             attempts++;
@@ -591,12 +595,52 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             }
 
             last = subject as JsonObject ?? last;
-            if (failures.Count == 0) return StepOutcome.Pass(last, message: $"after {attempts} attempt(s)");
+            if (failures.Count == 0) {
+                if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
+                return StepOutcome.Pass(last, message: $"after {attempts} attempt(s)" +
+                                                       (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : ""));
+            }
+
             if (sw.ElapsedMilliseconds + interval > timeout) break;
+            // "meanwhile": [{when: assertion(s) on the poll result, on?, command, args?, timeoutMs?, name?}]: while the
+            // condition is not met, run the first entry whose "when" holds (e.g. press a button during a cutscene).
+            if (step["meanwhile"] is JsonArray meanwhile && await Meanwhile(meanwhile, subject, targets[0], actions)) {
+                await Task.Delay(Math.Min(interval, 250), _ct);
+                continue;
+            }
+
             await Task.Delay(interval, _ct);
         }
 
-        return StepOutcome.Fail($"condition not met within {timeout} ms ({attempts} attempts)", failures, last);
+        if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
+        return StepOutcome.Fail($"condition not met within {timeout} ms ({attempts} attempts" +
+                                (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + ")", failures, last);
+    }
+
+    /// <summary>Runs the first matching "meanwhile" action of a waitFor; returns false if none matched.</summary>
+    private async Task<bool> Meanwhile(JsonArray entries, JsonNode subject, string defaultTarget, JsonArray actions) {
+        foreach (var entry in entries.OfType<JsonObject>()) {
+            var when = entry["when"] switch {
+                JsonObject o => new JsonArray(o.DeepClone()),
+                JsonArray a => (JsonArray) a.DeepClone(),
+                null => new JsonArray(),
+                _ => throw new ScenarioException("meanwhile.when must be an assertion or an array of assertions")
+            };
+            if (Check(subject, when).Count > 0) continue;
+            var target = (string?) entry["on"] ?? defaultTarget;
+            var call = new JsonObject {
+                ["command"] = entry["command"]?.DeepClone() ?? throw new ScenarioException("meanwhile entry needs 'command'"),
+                ["args"] = entry["args"]?.DeepClone(),
+                ["timeoutMs"] = entry["timeoutMs"]?.DeepClone()
+            };
+            var resp = await Call(target, call);
+            var label = (string?) entry["name"] ?? $"{target} {entry["command"]}";
+            actions.Add(new JsonObject { ["action"] = label, ["ok"] = (bool?) resp["ok"] == true, ["error"] = resp["error"]?.DeepClone() });
+            if (options.Verbose) output.WriteLine($"         meanwhile: {label}{((bool?) resp["ok"] == true ? "" : " (failed)")}");
+            return true;
+        }
+
+        return false;
     }
 
     private long ResolveSince(JsonObject step) {

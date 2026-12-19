@@ -17,6 +17,7 @@ public static class SelfTest {
         Simplify();
         Grid();
         Goto();
+        AssertionOps();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
@@ -81,6 +82,17 @@ public static class SelfTest {
         Check(slow.stuckAt < 0, "steady slow progress -> not stuck");
         var hint = GotoProgress.StuckHint(5.1f, 21f, null, false, 22.6f, 18.9f, false, true);
         Check(hint.Contains("x≈21") && hint.Contains("lower level") && hint.Contains("hanging on a wall"), $"hint: {hint}");
+        // Jump physics: 1/50 s fixed step, JUMP_SPEED 16, JUMP_STEPS 9, gravity 9.81*2.5:
+        // rise 0.2 s * 16 = 3.2 + 16^2/(2*24.525) = 5.22 -> 8.42 units; hold until the apex (0.2 + 0.652 s).
+        var jp = new JumpPhysics(16f, 9, 0.02f, 9.81f * 2.5f);
+        Check(Math.Abs(jp.MaxHeight - 8.42f) < 0.02f && Math.Abs(jp.ApexSeconds - 0.852f) < 0.01f,
+            $"jump physics: {jp}");
+        Check(!new JumpPhysics(0, 9, 0.02f, 1).Valid && new JumpPhysics(30, 30, 0.02f, 5).HoldSeconds <= 1.2f,
+            "jump physics: invalid input / hold clamp");
+        var h3 = GotoProgress.StuckHint(7f, 21f, 3f, false, 22.6f, 18.9f, false, true, 4.6f, false);
+        Check(h3.Contains("max jump ≈ 4.6") && h3.Contains("should be jumpable") && h3.Contains("no wall jump"), $"hint with jump: {h3}");
+        var h4 = GotoProgress.StuckHint(7f, 21f, null, false, 22.6f, 22.6f, true, false, 4.6f, true, 2);
+        Check(h4.Contains("more than 10 units") && h4.Contains("too high") && h4.Contains("2 wall jump"), $"hint high wall: {h4}");
     }
 
     private static void Grid() {
@@ -96,5 +108,24 @@ public static class SelfTest {
         Check(g.CellCenter(0, 0) == (0.5f, 3.5f), "cell centre of top-left cell");
         Check(AsciiGrid.Rle("....######..H.") == ".{4}#{6}..H.", $"rle '{AsciiGrid.Rle("....######..H.")}'");
         Check(AsciiGrid.Rle("") == "" && AsciiGrid.Rle("##.") == "##.", "rle short runs untouched");
+    }
+
+    private static void AssertionOps() {
+        var subject = System.Text.Json.Nodes.JsonNode.Parse("""
+            { "h": { "result": { "entities": [ { "ssmpId": 7, "hp": 30 }, { "ssmpId": 9, "hp": 12 }, { "name": "local", "hp": 3 } ] } },
+              "c": { "result": { "entities": [ { "ssmpId": 9, "hp": 12 }, { "ssmpId": 7, "hp": 30 } ] } },
+              "d": { "result": { "entities": [ { "ssmpId": 7, "hp": 29 }, { "ssmpId": 8, "hp": 5 } ] } },
+              "st": { "acceptingInput": false, "atBench": true } }
+            """);
+        System.Text.Json.Nodes.JsonObject A(string json) => (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        var same = HarnessCli.Scenario.Assertions.Evaluate(subject, A("""{"path":"h.result.entities","op":"sameItems","valuePath":"c.result.entities","key":"ssmpId","fields":["hp"]}"""));
+        Check(same.Pass, $"sameItems equal sets (order, unkeyed items ignored): {same.Description}");
+        var diff = HarnessCli.Scenario.Assertions.Evaluate(subject, A("""{"path":"h.result.entities","op":"sameItems","valuePath":"d.result.entities","key":"ssmpId","fields":["hp"]}"""));
+        var text = diff.Actual?.ToJsonString() ?? "";
+        Check(!diff.Pass && text.Contains("ssmpId=9 only on the left") && text.Contains("ssmpId=8 only on the right") && text.Contains("hp 30 vs 29"),
+            $"sameItems differences: {text}");
+        var any = HarnessCli.Scenario.Assertions.Evaluate(subject, A("""{"any":[{"path":"st.acceptingInput","value":true},{"path":"st.atBench","value":true}]}"""));
+        var all = HarnessCli.Scenario.Assertions.Evaluate(subject, A("""{"all":[{"path":"st.acceptingInput","value":true},{"path":"st.atBench","value":true}]}"""));
+        Check(any.Pass && !all.Pass, $"any/all combinators: {any.Description}");
     }
 }

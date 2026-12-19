@@ -267,7 +267,7 @@ public static class Assertions {
 
     public static readonly string[] Ops = [
         "eq", "ne", "gt", "gte", "lt", "lte", "approx", "exists", "notExists", "contains", "notContains",
-        "matches", "in", "truthy", "falsy"
+        "matches", "in", "truthy", "falsy", "sameItems"
     ];
 
     /// <summary>
@@ -275,6 +275,17 @@ public static class Assertions {
     /// interpolated.
     /// </summary>
     public static Outcome Evaluate(JsonNode? subject, JsonObject a) {
+        // Combinators: {"any": [assertions]} passes if one does, {"all": [...]} if every one does.
+        if (a.Count is 1 or 2 && (a["any"] ?? a["all"]) is JsonArray list && (a.Count == 1 || a.ContainsKey("message"))) {
+            var isAny = a.ContainsKey("any");
+            var results = list.OfType<JsonObject>().Select(x => Evaluate(subject, x)).ToList();
+            var anyPass = isAny ? results.Any(r => r.Pass) : results.All(r => r.Pass);
+            var comboDesc = (string?) a["message"] ??
+                       $"{(isAny ? "any" : "all")}({string.Join(" | ", results.Select(r => r.Description))})";
+            var comboActual = new JsonArray(results.Select(r => r.Actual?.DeepClone()).ToArray());
+            return new Outcome(anyPass, comboDesc, comboActual);
+        }
+
         var op = (string?) a["op"] ?? "eq";
         bool found;
         JsonNode? actual;
@@ -299,6 +310,7 @@ public static class Assertions {
             expected = a.ContainsKey("value") ? a["value"] : a["right"];
         }
         var tolerance = (double?) a["tolerance"];
+        if (op == "sameItems") return SameItems(what, actual, expected, a);
         var pass = op switch {
             "exists" => found && actual != null,
             "notExists" => !found || actual == null,
@@ -324,6 +336,46 @@ public static class Assertions {
         var desc = (string?) a["message"] ??
                    $"{what} {op}{shownExpected}{(tolerance != null ? $" ±{tolerance}" : "")}";
         return new Outcome(pass, desc, found ? actual?.DeepClone() : null);
+    }
+
+    /// <summary>
+    /// op "sameItems": two arrays of objects (path vs value/valuePath) hold the same items, matched by "key" (items
+    /// without the key are ignored), with equal "fields" (array of paths inside an item, compared loosely).
+    /// E.g. both instances list the same ssmpIds with equal hp. Actual = the differences.
+    /// </summary>
+    private static Outcome SameItems(string what, JsonNode? left, JsonNode? right, JsonObject a) {
+        var key = (string?) a["key"] ?? throw new ScenarioException("op sameItems needs 'key'");
+        var fields = (a["fields"] as JsonArray)?.Select(f => (string) f!).ToList() ?? [];
+        var desc = (string?) a["message"] ?? $"{what} sameItems by {key}{(fields.Count > 0 ? $" ({string.Join(", ", fields)} equal)" : "")}";
+        if (left is not JsonArray la || right is not JsonArray ra) {
+            return new Outcome(false, desc + " (both sides must be arrays)", left?.DeepClone());
+        }
+
+        static Dictionary<string, JsonNode?> Index(JsonArray arr, string key) {
+            var d = new Dictionary<string, JsonNode?>();
+            foreach (var e in arr) {
+                if (JsonPath.TrySelect(e, key, out var k) && k != null && JsonPath.Stringify(k) is { } ks) d.TryAdd(ks, e);
+            }
+
+            return d;
+        }
+
+        var l = Index(la, key);
+        var r = Index(ra, key);
+        var diffs = new JsonArray();
+        foreach (var k in l.Keys.Except(r.Keys)) diffs.Add($"{key}={k} only on the left");
+        foreach (var k in r.Keys.Except(l.Keys)) diffs.Add($"{key}={k} only on the right");
+        foreach (var k in l.Keys.Intersect(r.Keys)) {
+            foreach (var f in fields) {
+                JsonPath.TrySelect(l[k], f, out var lv);
+                JsonPath.TrySelect(r[k], f, out var rv);
+                if (!EqualsLoose(lv, rv)) diffs.Add($"{key}={k}: {f} {JsonPath.Stringify(lv) ?? "null"} vs {JsonPath.Stringify(rv) ?? "null"}");
+            }
+        }
+
+        var pass = diffs.Count == 0 && (l.Count > 0 || (bool?) a["allowEmpty"] == true);
+        if (l.Count == 0 && diffs.Count == 0) diffs.Add($"no items with '{key}'");
+        return new Outcome(pass, $"{desc} [{l.Count} vs {r.Count} keyed items]", diffs);
     }
 
     private static string Short(JsonNode n) {
