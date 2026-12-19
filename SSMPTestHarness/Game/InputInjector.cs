@@ -115,6 +115,22 @@ internal static class InputInjector {
         return parsed.Count == 0 ? now : parsed.Max(p => p.End);
     }
 
+    /// <summary>Hold an action from now for <paramref name="seconds"/> (replaces earlier presses of it).</summary>
+    public static void Hold(string action, float seconds) {
+        var resolved = ResolveAction(action);
+        var now = Time.realtimeSinceStartup;
+        Timeline.RemoveAll(p => p.Action == resolved);
+        Timeline.Add(new Press { Action = resolved, Name = action, Start = now, End = now + seconds });
+        Update();
+    }
+
+    /// <summary>Release an action now.</summary>
+    public static void Release(string action) {
+        var resolved = ResolveAction(action);
+        Timeline.RemoveAll(p => p.Action == resolved);
+        Update();
+    }
+
     public static void Clear() {
         Timeline.Clear();
         Update();

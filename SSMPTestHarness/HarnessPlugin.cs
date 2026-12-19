@@ -59,6 +59,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new EntityCommands(this).Register(dispatcher);
             new MiscCommands(this).Register(dispatcher);
             new UiCommands().Register(dispatcher);
+            new SceneMapCommands(this).Register(dispatcher);
+            new NavigationCommands(this).Register(dispatcher);
             new SsmpCommands(this).Register(dispatcher);
 
             Application.quitting += OnApplicationQuitting;
