@@ -1,5 +1,5 @@
 // Reusable flow: walk right, then left, asserting the hero's x position changes each way (input injection works,
-// the hero is controllable). Needs room to walk in both directions.
+// the hero is controllable). Stands up from a bench first (stand-up flow). Needs room to walk in both directions.
 //   harness flow walk-test [--instance NAME] [--var walkMs=1500]
 {
   "name": "walk-test",
@@ -7,12 +7,12 @@
   "params": { "on": "game", "walkMs": "${walkMs}" },
   "vars": { "walkMs": 1500 },
   "steps": [
-    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero controllable",
+    { "include": "stand-up.json", "with": { "on": "${param.on}" } },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: on the ground",
       "until": [
-        { "path": "result.game.gameState", "value": "PLAYING" },
         { "path": "result.hero.acceptingInput", "value": true },
         { "path": "result.hero.onGround", "value": true }
-      ], "timeoutMs": 20000, "saveAs": "${param._}start" },
+      ], "timeoutMs": 10000, "intervalMs": 250, "saveAs": "${param._}start" },
     { "do": "call", "on": "${param.on}", "command": "input", "name": "${param.on}: hold right",
       "args": { "timeline": [ { "action": "right", "pressMs": "${param.walkMs}" } ], "wait": true }, "timeoutMs": 30000 },
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}mid", "name": "${param.on}: position after right" },

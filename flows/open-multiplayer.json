@@ -1,6 +1,7 @@
 // Reusable flow: from the main menu, open SSMP's multiplayer menu (same handler as its "Start Multiplayer" button,
 // no blind menu navigation) and deal with the one-time "copy your saves" prompt.
 //   harness flow open-multiplayer [--instance NAME] [--var importAnswer=yes|no|skip]
+// Waits until the menu's (asynchronously loaded) UI is stable and shows CONNECT/HOST before returning.
 // Verified via status (multiplayerMenuOpen; with SeparateMultiplayerSaves the multiplayer save folder is active,
 // SSMP logs save_location_changed reason=multiplayer_menu) and the save_import_prompt event.
 {
@@ -19,6 +20,9 @@
       "name": "${param.on}: open SSMP multiplayer menu", "timeoutMs": 15000 },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: multiplayer menu shown",
       "until": [ { "path": "result.ssmp.multiplayerMenuOpen", "value": true } ], "timeoutMs": 10000 },
+    // The menu's tab content loads asynchronously; clicks before it settles can be lost.
+    { "do": "call", "on": "${param.on}", "command": "ui/wait", "name": "${param.on}: multiplayer menu UI settled",
+      "args": { "stableMs": 400 }, "timeoutMs": 15000 },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: multiplayer save folder active",
       "if": { "path": "${param._}st.result.ssmp.separateSaves", "value": true },
       "until": [ { "path": "result.ssmp.saveFolder", "value": "multiplayer" } ], "timeoutMs": 20000 },
@@ -40,6 +44,9 @@
     { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: import prompt answered",
       "if": [ { "path": "${param._}prompt", "op": "exists" }, { "left": "${param.importAnswer}", "op": "in", "value": ["yes", "no"] } ],
       "match": { "kind": "ssmp-test", "name": "save_import_prompt", "data.answer": "${param.importAnswer}" },
-      "since": "${param._}open", "timeoutMs": 10000 }
+      "since": "${param._}open", "timeoutMs": 10000 },
+    { "do": "call", "on": "${param.on}", "command": "ui/wait", "name": "${param.on}: menu content ready (CONNECT/HOST)",
+      "skip": [ { "path": "${param._}prompt", "op": "exists" }, { "left": "${param.importAnswer}", "value": "skip" } ],
+      "args": { "anyText": [ "CONNECT", "HOST" ], "stableMs": 300 }, "timeoutMs": 15000 }
   ]
 }

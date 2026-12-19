@@ -1,0 +1,19 @@
+// Reusable flow: load a scene through a gate and wait until the hero is there and controllable.
+//   harness flow load-scene [--instance NAME] --var scene=Bone_04 --var gate=left1
+{
+  "name": "load-scene",
+  "description": "scene/load {scene} via {gate}; wait until entered, then stand-up (controllable hero).",
+  "params": { "on": "game", "scene": "${scene}", "gate": "${gate}" },
+  "vars": { "scene": "Bone_04", "gate": "left1" },
+  "steps": [
+    { "do": "call", "on": "${param.on}", "command": "scene/load", "name": "${param.on}: load ${param.scene} (${param.gate})",
+      "args": { "scene": "${param.scene}", "gate": "${param.gate}", "wait": true }, "timeoutMs": 90000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: in ${param.scene}",
+      "until": [
+        { "path": "result.game.scene", "value": "${param.scene}" },
+        { "path": "result.game.isInSceneTransition", "value": false },
+        { "path": "result.game.hasFinishedEnteringScene", "value": true }
+      ], "timeoutMs": 60000, "intervalMs": 500 },
+    { "include": "stand-up.json", "with": { "on": "${param.on}" } }
+  ]
+}

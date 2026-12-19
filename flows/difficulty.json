@@ -1,0 +1,31 @@
+// Reusable flow: set the local player's SSMP difficulty (client-owned) via chat command and verify it.
+//   harness flow difficulty [--instance NAME] --var preset=assist          (normal | easy | assist | story | reset)
+//   harness flow difficulty [--instance NAME] --var setting=damageTaken --var value=0.5
+// Always asserts difficulty_set (source command); while connected also difficulty_applied.
+{
+  "name": "difficulty",
+  "description": "Run /difficulty {preset} (or /difficulty set {setting} {value}); assert difficulty_set (+ _applied when connected).",
+  "params": { "on": "game", "preset": "${preset}", "setting": "${setting}", "value": "${value}" },
+  "vars": { "preset": "assist", "setting": null, "value": null },
+  "steps": [
+    { "do": "call", "on": "${param.on}", "command": "ssmp/status", "saveAs": "${param._}st", "id": "${param._}begin", "name": "${param.on}: SSMP state",
+      "expect": [ { "path": "result.present", "value": true } ] },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "id": "${param._}preset", "skip": "${param.setting}",
+      "name": "${param.on}: /difficulty ${param.preset}", "args": { "text": "/difficulty ${param.preset}" } },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "id": "${param._}set", "if": "${param.setting}",
+      "name": "${param.on}: /difficulty set ${param.setting} ${param.value}",
+      "args": { "text": "/difficulty set ${param.setting} ${param.value}" } },
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: difficulty_set", "since": "${param._}begin",
+      "match": { "kind": "ssmp-test", "name": "difficulty_set", "data.source": "command" }, "timeoutMs": 10000,
+      "saveAs": "${param._}set_evt" },
+    { "do": "assert", "name": "${param.on}: preset is ${param.preset}",
+      "skip": { "any": [ "${param.setting}", { "left": "${param.preset}", "value": "reset" } ] },
+      "that": [ { "path": "${param._}set_evt.data.profile.preset", "value": "${param.preset}" } ] },
+    { "do": "assert", "name": "${param.on}: preset is normal after reset",
+      "if": [ { "left": "${param.preset}", "value": "reset" } ], "skip": "${param.setting}",
+      "that": [ { "path": "${param._}set_evt.data.profile.preset", "value": "normal" } ] },
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: difficulty_applied (connected)",
+      "if": "${${param._}st.result.connected}", "since": "${param._}begin",
+      "match": { "kind": "ssmp-test", "name": "difficulty_applied" }, "timeoutMs": 10000 }
+  ]
+}

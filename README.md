@@ -159,6 +159,7 @@ harness status                                      # one cheap line per instanc
 harness flow host --instance pc-a --var slot=1      # main menu -> multiplayer menu -> host on slot 1 -> in game
 harness flow join --instance pc-a-2 --var slot=2    # main menu -> multiplayer menu -> join 127.0.0.1 -> in game
 harness flow to-main-menu --instance pc-a           # leave everything, back to the main menu
+harness flow smoke-solo --instance pc-a             # standard single-instance regression run
 harness flows                                       # list flows and their vars
 harness instances                                   # connected game instances (needs a running daemon)
 harness call pc-a status                            # one command, JSON response, exit 0 if ok
@@ -175,7 +176,13 @@ harness validate scenarios/*.json
 ```
 
 `harness status [instance]` prints e.g.
-`pc-a: PLAYING | Bone_01 | hero (31.2,8.4) hp 5/5 | ssmp connected as Host (1 others) hosting sceneHost | saves=multiplayer`.
+`pc-a: PLAYING | Bone_01 | hero (31.2,8.4) hp 5/5 atBench | ssmp connected as Host (1 others) hosting sceneHost | saves=multiplayer`
+(`atBench`: sitting on a bench; `noInput`: hero not accepting input otherwise).
+
+Token accounting: every report has a `screenshots` block (`count`, `sizes`, `estImageTokens`, per image `role`,
+`width`, `height`, `reason`, `path`), estimated with Anthropic's approximation `width*height/750` tokens per image,
+and `run`/`flow` print it as one line, e.g. `Screenshots: 1 (640x360), est. image tokens: 308 (w*h/750)`.
+`harness call <i> screenshot` prints the same estimate on stderr.
 
 `harness run` prints one line per non-skipped step (skipped ones with `--verbose`) and a summary, writes a JSON report (`--report FILE`, default
 `reports/<scenario>-<utc timestamp>.json`) and exits with **0** (all passed), **1** (a scenario failed) or
@@ -193,10 +200,14 @@ like a one-step scenario, writes a report (`reports/flow-<name>-<ts>.json`) and 
 | Flow | Vars (defaults) | Does / verifies |
 | --- | --- | --- |
 | `to-main-menu` | | From anywhere: release inputs; in game `menu/main` (save); `ssmp/disconnect stopServer=true`; close SSMP's multiplayer menu. Waits for `MAIN_MENU`, not connected, not hosting, menu closed, and `ssmp.saveFolder != "multiplayer"` (with SSMP's `SeparateMultiplayerSaves` the default folder is active again; SSMP also logs `save_location_changed active=default`). |
-| `open-multiplayer` | `importAnswer=skip` (`yes`\|`no`\|`skip`) | At the main menu, `ssmp/open-menu` (SSMP's own "Start Multiplayer" handler, no menu navigation). Waits for `multiplayerMenuOpen` and, with separate saves, `saveFolder == "multiplayer"`. If SSMP shows its one-time "copy your saves" dialog (`save_import_prompt` event) it is answered via `ui/click` YES/NO, or left open (`skip`). |
+| `open-multiplayer` | `importAnswer=skip` (`yes`\|`no`\|`skip`) | At the main menu, `ssmp/open-menu` (SSMP's own "Start Multiplayer" handler, no menu navigation). Waits for `multiplayerMenuOpen` and, with separate saves, `saveFolder == "multiplayer"`. If SSMP shows its one-time "copy your saves" dialog (`save_import_prompt` event) it is answered via `ui/click` YES/NO, or left open (`skip`). The menu's tab content loads asynchronously, so the flow returns only after `ui/wait` saw the UI stable (and CONNECT/HOST present). |
 | `host` | `slot=1`, `username=Host`, `port=26960`, `fullSync` (unchanged), `importAnswer` | `to-main-menu` → `open-multiplayer` → `ssmp/host path=ui` (SSMP's Host-button handler; save folder gating; SSMP's slot selection, slot picked) → waits for `PLAYING` in a gameplay scene, hero present, connected and hosting, menu gone. With separate multiplayer saves the slot must hold a save in the *multiplayer* folder (`importAnswer=yes` on first use, or `/mpsaves import`); otherwise the step fails with `slot_unusable` and backs out of the slot screen. |
 | `join` | `address=127.0.0.1`, `port=26960`, `username=Client`, `slot=2`, `importAnswer` | Same with `ssmp/connect path=ui`; without full sync SSMP then shows its slot selection and `slot` is picked. |
-| `walk-test` | `walkMs=1500` | Holds right, then left; asserts the hero's x increased, then decreased. Needs room both ways. |
+| `stand-up` | | Waits for gameplay with a hero; if `hero.atBench`, presses right (once more if still sitting); waits until `acceptingInput` and not at the bench. After hosting/joining the hero usually spawns sitting on a bench. |
+| `walk-test` | `walkMs=1500` | `stand-up`, then holds right, then left; asserts the hero's x increased, then decreased. Needs room both ways. |
+| `difficulty` | `preset=assist` (`normal`\|`easy`\|`assist`\|`story`\|`reset`) or `setting` + `value` | `/difficulty <preset>` or `/difficulty set <setting> <value>`; asserts `difficulty_set` (source command, preset matches; `reset` → `normal`) and, when connected, `difficulty_applied`. |
+| `load-scene` | `scene=Bone_04`, `gate=left1` | `scene/load`, waits until the scene is entered, then `stand-up`. |
+| `smoke-solo` | `slot=1`, `importAnswer=skip`, `scene`, `gate` | **Standard single-instance regression run**: reset → host (fullSync) → stand-up → walk-test → difficulty assist → `hero/damage` 2 ⇒ `damage_taken` raw 2 applied 1 → difficulty reset → load-scene Bone_04/left1 → `entities` count > 0 → to-main-menu with `save_location_changed active=default`. |
 | `reset` | | `input/clear`, time scale 1, `/difficulty reset` (sent while still connected, so the server gets it), then `to-main-menu`. |
 | `quit` | | `game/quit`, then waits until the instance's harness session is gone (the plugin says goodbye). |
 
@@ -225,20 +236,21 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | --- | --- | --- |
 | `help` | | List commands with descriptions. |
 | `ping` | | Liveness. |
-| `status` | | `harness` (version, instance, transport, injected inputs), `game` (version, gameState, scene, isInSceneTransition, hasFinishedEnteringScene, paused, timeScale, focused), `hero` (position, velocity, health, maxHealth, silk, silkMax, dead, transitioning, invulnerable, invincible, onGround, acceptingInput, ...; `null` outside gameplay), `ssmp` (see `ssmp/status`). |
+| `status` | | `harness` (version, instance, transport, injected inputs), `game` (version, gameState, scene, isInSceneTransition, hasFinishedEnteringScene, paused, timeScale, focused), `hero` (position, velocity, health, maxHealth, silk, silkMax, dead, transitioning, invulnerable, invincible, onGround, acceptingInput, atBench (`PlayerData.atBench`, sitting: no input until a direction press), nearBench, ...; `null` outside gameplay), `ssmp` (see `ssmp/status`). |
 | `scene/load` | `scene`, `gate?`, `x?`, `y?`, `wait=true`, `method=transition\|changeToScene` | `GameManager.BeginSceneTransition(SceneLoadInfo{SceneName, EntryGateName, ...})`; waits until the scene is active and entered, then optionally places the hero at x/y. |
 | `hero/position` | `x?`, `y?`, `snapCamera=true` | Get, or set (resets motion, sets transform + rigidbody, snaps camera). |
 | `hero/set` | `health?`, `silk?`, `invincible?`, `infiniteAirJump?`, `refillHealth?`, `refillSilk?`, `x?`, `y?` | Health/silk via `HeroController.AddHealth/TakeHealth/AddSilk/TakeSilk` (keeps HUD in sync); invincibility via `PlayerData.isInvincible`. |
 | `hero/damage` | `amount=1`, `hazard=ENEMY`, `side=other` | `HeroController.TakeDamage(source, side, amount, hazard)`, i.e. the hook point of SSMP's difficulty feature. Returns `likelyBlockedBy` if invincible or in i-frames. |
 | `input` | `timeline=[{action, atMs=0, pressMs=100}]`, `wait=true`, `clear=false`; shorthand `action`, `pressMs` | Actions are `HeroActions` names (`jump`, `attack`, `dash`, `left`, `right`, `up`, `down`, `cast`, `quickCast`, `superDash`, `dreamNail`, `taunt`, `quickMap`, `openInventory`, `pause`, `menuSubmit`, `menuCancel`, ...) plus aliases (`nail`, `bind`, `harpoon`, `needolin`, ...). `input/actions` lists them. Keep `pressMs` ≥ 50. |
 | `input/clear` | | Release everything. |
-| `entities` | `includeInactive=false`, `includeDead=true`, `name?` | Every `HealthManager` in loaded scenes: `instanceId` (per process), `name`, `path` (hierarchy path, comparable across instances), `scene`, `active`, `position`, `hp`, `initHp`, `isDead`, `invincible`, `enemyType`, `isBossGuess`, and when SSMP syncs it: `ssmpId`, `ssmpRole` (`host`/`client` object), `ssmpType`. Also `isSceneHost`. |
+| `entities` | `includeInactive=false`, `includeDead=true`, `name?` | Every `HealthManager` in loaded scenes: `instanceId` (per process), `name`, `path` (hierarchy path, comparable across instances), `scene`, `active`, `position`, `hp`, `initHp`, `isDead`, `invincible`, `enemyType`, `isBossGuess`, and when SSMP syncs it: `ssmpId`, `ssmpRole` (`host`/`client` object), `ssmpType`. Also `isSceneHost`. Dead entities are listed even when deactivated (`includeDead`); entities seen earlier in this scene whose objects were destroyed since (typically killed) are reported in `destroyed` (last known state, `destroyed: true`). |
 | `entities/damage` | target: `instanceId \| ssmpId \| path \| name`; `amount=1`, `attackType=Nail`, `method=hit\|takeDamage\|extra`, `direction=0`, `fromHero=true`, `ignoreInvulnerable=false` | `hit` = `HealthManager.Hit(HitInstance)` with the local hero as source (SSMP treats that as a local hit it synchronises). Returns `hpBefore`, `hpAfter`, `isDead`. |
 | `save/load` | `slot` (1-4), `via=ui\|gm`, `wait=true`, `skipIfInGame=false` | From the main menu: `UIManager.UIContinueGame(slot)` (or `GameManager.LoadGameFromUI(slot)`), waits for gameplay. |
 | `menu/main` | `save=true`, `wait=true` | `GameManager.ReturnToMainMenu`. |
 | `game/quit` | | Acknowledges, then (once the result is delivered, max ~3 s) sends `goodbye` and calls `Application.Quit()`. |
-| `ui/list` | `all=false`, `filter?` | Visible, interactable UI elements that have text: Unity `Selectable`s (Buttons, the game's MenuButtons, Toggles, ...) and anything with an `EventTrigger` reacting to click/submit (SSMP's own buttons and its "Start Multiplayer" entry). Each: `index`, `text` (all texts below it, `" \| "`-joined), `kind`, `path`, `screen` (pixel centre). `all=true` includes hidden/disabled ones (`visible:false`/`interactable:false`). |
-| `ui/click` | `text`, `exact=false`, `index?` | Case-insensitive substring match (a single whole-text match wins), or `exact`. Sends pointer enter/down/up/click/exit through `ExecuteEvents` (SSMP's `ButtonComponent` fires on pointer-up while hovered; Unity Buttons on click); falls back to `Button.onClick` / submit. `not_found` and `ambiguous` errors list the candidates in `error.details.candidates`. |
+| `ui/list` | `all=false`, `filter?` | Visible, interactable UI elements that have text: Unity `Selectable`s (Buttons, the game's MenuButtons, Toggles, ...) and anything with an `EventTrigger` reacting to click/submit (SSMP's own buttons and its "Start Multiplayer" entry). Each: `index`, `text` (all texts below it, `" \| "`-joined), `kind`, `path`, `screen` (pixel centre), `label` (leftmost non-clickable text in the same row under its parents, e.g. `"Damage dealt"` for the difficulty panel's `<`/`>`) and `row` (all such row texts, e.g. `"Damage dealt \| 150%"`). `all=true` includes hidden/disabled ones (`visible:false`/`interactable:false`). |
+| `ui/wait` | `stableMs=400`, `anyText?` (array of substrings), `text?` | Waits until the set of visible clickable elements is unchanged for `stableMs` (and one matching `anyText`/`text` is present); returns the list. Use after opening menus whose content loads asynchronously. |
+| `ui/click` | `text`, `label?`, `exact=false`, `index?` | `label` restricts to elements whose row label / row text contains it (e.g. `{"label":"Damage dealt","text":">"}` for a stepper). Case-insensitive substring match (a single whole-text match wins), or `exact`. Sends pointer enter/down/up/click/exit through `ExecuteEvents` (SSMP's `ButtonComponent` fires on pointer-up while hovered; Unity Buttons on click); falls back to `Button.onClick` / submit. `not_found` and `ambiguous` errors list the candidates in `error.details.candidates`. |
 | `time` | `scale?` (0.05–10) | Gets/sets `TimeManager.DebugTimeScale`. Speeds up waits; may affect SSMP timing, use with care. |
 | `events` | `since=0`, `limit=500`, `kind?`, `contains?` | The plugin's local ring buffer (everything, regardless of push policy). |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
@@ -419,9 +431,11 @@ plugin retries with exponential backoff (1 s to 30 s).
 
 ## Known limitations and unverified parts
 
-Verified in game (first run): HTTPS through nginx with UnityWebRequest, `status`, `screenshot`, events,
-input injection while unfocused, `ssmp/command`, `ssmp/host` (old direct path) from a save slot, `menu/main`,
-`ssmp/disconnect` (client part). Everything else compiles but is unverified in game:
+Verified in game: HTTPS through nginx with UnityWebRequest, `status`, `screenshot`, events, input injection
+while unfocused, `ssmp/command`, `ssmp/host` (direct and ui paths), `menu/main`, `ssmp/disconnect`, same-name
+reconnect keeping the name, `ui/list` + `ui/click` on SSMP buttons, `entities`, `entities/damage`, `hero/damage`
+(incl. hazard SPIKES), `scene/load` Bone_04/left1, flows open-multiplayer (importAnswer=yes), host (slot 1,
+fullSync) and to-main-menu. Everything else compiles but is unverified in game:
 
 * **Scene loading** builds a `GameManager.SceneLoadInfo` by hand; whether `BeginSceneTransition` needs more fields
   (e.g. a scene resource location) is unknown; `method=changeToScene` is the fallback. Loading without a valid gate
@@ -433,9 +447,9 @@ input injection while unfocused, `ssmp/command`, `ssmp/host` (old direct path) f
 * **Two instances on one PC** (Steam relaunch, single-instance enforcement) is unverified; see above.
 * `isBossGuess` on entities is a heuristic; SSMP's own boss registry is not consulted.
 * `time` uses `TimeManager.DebugTimeScale`, which SSMP's networking may not tolerate well at high values.
-* Not yet run in game: `ui/list`/`ui/click` (event simulation on SSMP's buttons and the import dialog),
-  `ssmp/open-menu`/`close-menu`, `ssmp/host`/`connect` `path=ui` (picking the slot in SSMP's slot screen via
-  `UIContinueGame` once `menuState == SAVE_PROFILES`), `ssmp/disconnect` stopping the server, `game/quit` +
+* Not yet run in game: `ui/wait`, row labels and `ui/click` by `label`, `entities` dead/`destroyed` handling,
+  `hero.atBench` and the stand-up/walk-test/difficulty/load-scene/smoke-solo flows, `ssmp/connect` `path=ui` and
+  the join flow, `game/quit` +
   goodbye (a blocking HttpClient call inside `Application.quitting`; pinned self-signed certificates are not
   honoured there, so goodbye then fails and the session just expires), and the flows built on them. The flows
   were exercised against a simulated plugin only.

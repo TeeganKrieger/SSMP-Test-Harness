@@ -1,0 +1,30 @@
+// Reusable flow: make the hero controllable. After hosting/joining or loading a save the hero often spawns sitting
+// on a bench (hero.atBench, acceptingInput false); a direction press stands up (one Right press was enough in game).
+//   harness flow stand-up [--instance NAME]
+{
+  "name": "stand-up",
+  "description": "Leave the bench if sitting (press right, retry once), then wait until the hero accepts input.",
+  "params": { "on": "game" },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: in gameplay with a hero",
+      "until": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero", "op": "exists" },
+                 { "path": "result.game.isInSceneTransition", "value": false } ],
+      "timeoutMs": 60000, "intervalMs": 500, "saveAs": "${param._}st" },
+    { "do": "call", "on": "${param.on}", "command": "input", "name": "${param.on}: press right to leave the bench",
+      "if": { "path": "${param._}st.result.hero.atBench", "value": true },
+      "args": { "timeline": [ { "action": "right", "pressMs": 150 } ], "wait": true }, "timeoutMs": 10000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: standing (first try)",
+      "optional": true, "saveAs": "${param._}up",
+      "until": [ { "path": "result.hero.atBench", "value": false }, { "path": "result.hero.acceptingInput", "value": true } ],
+      "timeoutMs": 4000, "intervalMs": 250 },
+    { "do": "call", "on": "${param.on}", "command": "input", "name": "${param.on}: press right again",
+      "if": [ { "path": "${param._}up", "op": "notExists" }, { "path": "${param._}st.result.hero.atBench", "value": true } ],
+      "args": { "timeline": [ { "action": "right", "pressMs": 300 } ], "wait": true }, "timeoutMs": 10000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero controllable",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.hero.atBench", "op": "ne", "value": true },
+        { "path": "result.hero.acceptingInput", "value": true }
+      ], "timeoutMs": 15000, "intervalMs": 250 }
+  ]
+}

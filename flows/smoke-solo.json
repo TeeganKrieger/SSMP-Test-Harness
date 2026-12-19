@@ -1,0 +1,45 @@
+// Standard single-instance regression run (SSMP in-game host, no second player):
+// reset -> host (fullSync; includes to-main-menu + open-multiplayer) -> stand-up -> walk-test -> difficulty assist
+// -> hero/damage 2 => damage_taken applied 1 -> difficulty reset -> load-scene Bone_04/left1 -> entities > 0
+// -> to-main-menu, asserting the save folder swaps back to default (save_location_changed active=default).
+//   harness flow smoke-solo [--instance NAME] [--var slot=1] [--var importAnswer=yes]
+{
+  "name": "smoke-solo",
+  "description": "Single-instance regression: host, walk, difficulty assist damage check, scene load, entities, back to menu.",
+  "params": {
+    "on": "game", "slot": "${slot}", "importAnswer": "${importAnswer}", "scene": "${scene}", "gate": "${gate}"
+  },
+  "vars": { "slot": 1, "importAnswer": "skip", "scene": "Bone_04", "gate": "left1", "username": "Host" },
+  "steps": [
+    { "include": "reset.json", "with": { "on": "${param.on}" } },
+    { "include": "host.json", "with": { "on": "${param.on}", "slot": "${param.slot}", "fullSync": true,
+                                         "username": "${username}", "importAnswer": "${param.importAnswer}" } },
+    { "include": "stand-up.json", "with": { "on": "${param.on}" } },
+    { "include": "walk-test.json", "with": { "on": "${param.on}", "walkMs": 800 } },
+
+    { "include": "difficulty.json", "with": { "on": "${param.on}", "preset": "assist", "setting": null } },
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: full health",
+      "args": { "refillHealth": true } },
+    { "do": "sleep", "ms": 1500, "name": "let invulnerability frames pass" },
+    { "do": "call", "on": "${param.on}", "command": "hero/damage", "id": "${param._}hit", "name": "${param.on}: take a 2-mask hit",
+      "args": { "amount": 2, "hazard": "ENEMY" } },
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: assist halves it (damage_taken raw 2 -> applied 1)",
+      "since": "${param._}hit", "timeoutMs": 10000,
+      "match": { "kind": "ssmp-test", "name": "damage_taken", "data.raw": 2, "data.applied": 1 } },
+    { "include": "difficulty.json", "with": { "on": "${param.on}", "preset": "reset", "setting": null } },
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: full health again",
+      "args": { "refillHealth": true } },
+
+    { "include": "load-scene.json", "with": { "on": "${param.on}", "scene": "${param.scene}", "gate": "${param.gate}" } },
+    { "do": "call", "on": "${param.on}", "command": "entities", "name": "${param.on}: entities in ${param.scene}",
+      "expect": [ { "path": "result.count", "op": "gt", "value": 0 } ] },
+
+    { "do": "call", "on": "${param.on}", "command": "ssmp/status", "id": "${param._}leave", "saveAs": "${param._}before",
+      "name": "${param.on}: save folder before leaving" },
+    { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
+    { "do": "waitEvent", "on": "${param.on}", "name": "${param.on}: save folder back to default",
+      "if": { "path": "${param._}before.result.saveFolder", "value": "multiplayer" },
+      "since": "${param._}leave", "timeoutMs": 20000,
+      "match": { "kind": "ssmp-test", "name": "save_location_changed", "data.active": "default" } }
+  ]
+}
