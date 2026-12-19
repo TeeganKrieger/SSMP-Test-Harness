@@ -5,7 +5,7 @@
 // for 1.5 s and the target's hp unchanged across two polls (a client entering rescales hp, e.g. x1.5 -> x2.0, which
 // raced with the hit). After each hit both instances must show exactly the hitter's hpAfter.
 //   harness flow sync-check --var scene=<scene with enemies> --var gate=<gate> [--var damage=5]
-//   [--var hostInstance=pc-a] [--var clientInstance=pc-a-2] [--var hostUsername=Host] [--var clientUsername=Client]
+//   [--var hostInstance=pc-a] [--var clientInstance=pc-a-2] [--var hostUsername=NAME] [--var clientUsername=NAME] (default: the instances' SSMP usernames)
 // Pick an entity that survives 2 x {damage}; enemy HP scaling changes hp, switch it off first if that matters.
 {
   "name": "sync-check",
@@ -13,8 +13,8 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}",
               "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "damage": "${damage}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "Host",
-            "clientUsername": "Client", "damage": 5 },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "",
+            "clientUsername": "", "damage": 5 },
   "steps": [
     { "include": "same-scene.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}",
         "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },

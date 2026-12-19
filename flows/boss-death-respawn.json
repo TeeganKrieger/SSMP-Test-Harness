@@ -19,7 +19,7 @@
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "victim": "${victim}", "scene": "${scene}", "gate": "${gate}",
               "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "amount": "${amount}", "timeoutMs": "${timeoutMs}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "victim": "${hostInstance}", "scene": "", "gate": "left1",
-            "hostUsername": "Host", "clientUsername": "Client", "amount": "20", "timeoutMs": "30000" },
+            "hostUsername": "", "clientUsername": "", "amount": "20", "timeoutMs": "30000" },
   "steps": [
     { "include": "same-scene.json", "if": [ { "left": "${param.scene}", "op": "truthy" }, { "left": "${param.client}", "op": "truthy" } ],
       "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}", "gate": "${param.gate}",

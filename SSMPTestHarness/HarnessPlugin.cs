@@ -124,6 +124,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         if (!_active) return;
         try {
             InputInjector.Update();
+            GodMode.Tick();
             Perf.Sample();
             if (Time.realtimeSinceStartup >= _nextStateCheck) {
                 _nextStateCheck = Time.realtimeSinceStartup + 0.25f;

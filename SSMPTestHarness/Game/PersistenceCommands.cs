@@ -70,12 +70,13 @@ internal sealed class PersistenceCommands {
             SceneDataGet);
         d.RegisterSync("scenedata/set",
             "Set SceneData persistent items in memory. Args: scene? (default current), values {id: bool|int}, allowDefaultSaves=false " +
-            "(same safety rule as playerdata/set). Objects read these when the scene loads: reload the scene to see the effect.",
+            "(same safety rule as playerdata/set), live=true (also reset the LOADED items of those ids, see result.live: needed because they write " +
+            "their old value back to SceneData when the scene is left). Objects read these when the scene loads: reload the scene to see the effect.",
             SceneDataSet);
         d.RegisterSync("scenedata/list-candidates",
             "Persistent items of the loaded scene(s) with their owners: every PersistentBoolItem / PersistentIntItem " +
             "(id, scene, type, current value, value stored in SceneData, owner path, position, component types of the " +
-            "owner such as Breakable/Lever/CollectableItemPickup, FSM names). Pick a key + position for world-sync-check. " +
+            "owner such as Breakable/Lever/CollectableItemPickup, FSM names, activation=hit|song|null: song = needolin/song marker, not hit-activatable). Pick a key + position for world-sync-check. " +
             "Args: scene? (default all loaded), match? (regex on id).",
             ListCandidates);
         d.RegisterSync("playerdata/restore",
@@ -478,6 +479,47 @@ internal sealed class PersistenceCommands {
         return null;
     }
 
+    /// <summary>
+    /// Set the LIVE state of the loaded persistent items with this id: SetValueOverride (their scene-exit SaveState then stores
+    /// this value instead of re-reading the owner), the item's PlayMaker "Activated"/"Value" variable if any, and for a
+    /// BattleScene owner its private "completed" flag (the item's OnGetSaveState reads it; Tut_03 "Battle Scene").
+    /// Returns a description per item touched.
+    /// </summary>
+    private static JArray ApplyLive(string scene, string id, JToken value) {
+        var done = new JArray();
+        if (value.Type == JTokenType.Boolean) {
+            var v = value.Value<bool>();
+            foreach (var b in UnityEngine.Object.FindObjectsByType<PersistentBoolItem>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+                try {
+                    if (b == null || b.GetId() != id || b.GetSceneName() != scene) continue;
+                    var what = new List<string> { "override" };
+                    b.SetValueOverride(v);
+                    var fsm = FSMUtility.FindFSMWithPersistentBool(b.GetComponents<PlayMakerFSM>());
+                    if (fsm != null) { fsm.FsmVariables.FindFsmBool("Activated").Value = v; what.Add("fsm Activated"); }
+                    var bs = b.GetComponent<BattleScene>();
+                    var f = bs != null ? HarmonyLib.AccessTools.Field(typeof(BattleScene), "completed") : null;
+                    if (f != null) { f.SetValue(bs, v); what.Add("BattleScene.completed"); }
+                    done.Add($"{b.gameObject.name}: {string.Join(", ", what)}");
+                } catch (Exception e) {
+                    done.Add($"error: {e.Message}");
+                }
+            }
+        } else if (value.Type == JTokenType.Integer) {
+            var v = value.Value<int>();
+            foreach (var n in UnityEngine.Object.FindObjectsByType<PersistentIntItem>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+                try {
+                    if (n == null || n.GetId() != id || n.GetSceneName() != scene) continue;
+                    n.SetValueOverride(v);
+                    done.Add($"{n.gameObject.name}: override");
+                } catch (Exception e) {
+                    done.Add($"error: {e.Message}");
+                }
+            }
+        }
+
+        return done;
+    }
+
     private JToken SceneDataSet(CommandRequest req) {
         var values = req.Args["values"] as JObject ?? throw new HarnessException("bad_args", "scenedata/set needs values {id: bool|int}");
         var sd = SceneData.instance ?? throw new HarnessException("not_in_game", "SceneData.instance is null");
@@ -523,10 +565,21 @@ internal sealed class PersistenceCommands {
             changed[p.Name] = new JObject { ["before"] = before, ["after"] = p.Value.DeepClone(), ["created"] = before == null };
         }
 
-        _plugin.Log.LogInfo($"[scenedata/set] {scene} {changed.ToString(Newtonsoft.Json.Formatting.None)}");
+        // The loaded items write their own (old) value back into SceneData when the scene is left (GameManager.SavePersistentObjects),
+        // i.e. during the very reload that was meant to pick up this reset. So the loaded owners are reset too.
+        var live = new JObject();
+        if (req.Bool("live") ?? true) {
+            foreach (var p in values.Properties()) {
+                var n = ApplyLive(scene, p.Name, p.Value);
+                if (n.Count > 0) live[p.Name] = n;
+            }
+        }
+
+        _plugin.Log.LogInfo($"[scenedata/set] {scene} {changed.ToString(Newtonsoft.Json.Formatting.None)} live={live.ToString(Newtonsoft.Json.Formatting.None)}");
         return new JObject {
-            ["scene"] = scene, ["changed"] = changed, ["saveFolder"] = info["saveFolder"],
-            ["note"] = "in memory; objects read it when the scene loads (reload the scene), saved with the game's next save"
+            ["scene"] = scene, ["changed"] = changed, ["saveFolder"] = info["saveFolder"], ["live"] = live,
+            ["note"] = "in memory; objects read it when the scene loads (reload the scene), saved with the game's next save. " +
+                       "live: loaded items of the same id were set too (value override + FSM variable + BattleScene.completed) so their scene-exit save keeps it."
         };
     }
 
@@ -563,6 +616,7 @@ internal sealed class PersistenceCommands {
                 ["id"] = id, ["scene"] = scene, ["type"] = type, ["current"] = current, ["stored"] = stored,
                 ["semiPersistent"] = semi, ["path"] = EntityCommands.PathOf(go.transform), ["active"] = go.activeInHierarchy,
                 ["position"] = GameCommands.Vec(go.transform.position), ["components"] = comps,
+                ["activation"] = ActCommands.ActivationKind(go), ["songReason"] = ActCommands.SongActivationReason(go),
                 ["fsms"] = new JArray(go.GetComponents<PlayMakerFSM>().Where(f => f != null).Select(f => f.FsmName).Distinct())
             });
         }

@@ -16,8 +16,8 @@
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}",
               "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "enemyPercent": "${enemyPercent}", "leaveScene": "${leaveScene}", "leaveGate": "${leaveGate}",
               "third": "${thirdInstance}", "thirdUsername": "${thirdUsername}", "players": "${players}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "Host",
-            "clientUsername": "Client", "enemyPercent": 50, "leaveScene": "", "leaveGate": "", "thirdInstance": "", "thirdUsername": "Third",
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "",
+            "clientUsername": "", "enemyPercent": 50, "leaveScene": "", "leaveGate": "", "thirdInstance": "", "thirdUsername": "",
             "players": 2 },
   "steps": [
     { "do": "call", "on": "${param.host}", "command": "ssmp/command", "name": "scaling on", "args": { "text": "/set enemyhpscaling true" } },

@@ -48,11 +48,13 @@ internal sealed class GameCommands {
             "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false.", SaveLoad);
         d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true.", MainMenu);
         d.Register("game/force-menu",
-            "Recovery: back to the main menu even mid-transition (e.g. stuck in EXITING_LEVEL). Starts " +
-            "GameManager.ReturnToMainMenu(willSave: save, forceMainMenu: true) (no game-state guard; without saving it " +
-            "does not wait for a save that a broken state may never finish); if the game is still not at the main menu " +
-            "after escalateMs, GameManager.DoEmergencyQuit() (UIManager.EmergencyReturnToMainMenu). Args: save=false, " +
-            "escalateMs=20000. Set timeoutMs on the call (e.g. 60000).",
+            "Recovery: back to the main menu even mid-transition (e.g. stuck in EXITING_LEVEL after a hung teleport). Stage 1: " +
+            "allow fetch+activation of the pending GameManager.sceneLoad (a fetched scene waiting with allowSceneActivation=false " +
+            "stalls Unity's async scene queue, so Quit_To_Menu never loads), end pending ScenePreloader operations, start " +
+            "GameManager.ReturnToMainMenu(save, forceMainMenu: true). Stage 2 (0.4*escalateMs): StopAllCoroutines on the GameManager, " +
+            "drop sceneLoad (release its handle), clear isLoading/IsInSceneTransition/didEmergencyQuit, hero transition state, start " +
+            "ReturnToMainMenu again. Stage 3 (escalateMs): DoEmergencyQuit. Stage 4 (1.8*escalateMs): reset + GameManager.LoadScene(\"Menu_Title\"). " +
+            "Result: before (diagnostics), steps, stage reached. Args: save=false, escalateMs=20000. Set timeoutMs on the call (e.g. 60000).",
             ForceMenu);
         d.RegisterSync("game/quit",
             "Quit the game (Application.Quit) after this result is delivered; the session is then closed (goodbye).",
@@ -294,6 +296,7 @@ internal sealed class GameCommands {
         var hc = RequireHero();
         var pd = PlayerData.instance ?? throw new HarnessException("not_in_game", "PlayerData not available");
         var applied = new JObject();
+        if (req.Bool("refillHealth") == true || req.Int("health").HasValue) GodMode.AllowHealthChange();
 
         if (req.Bool("refillHealth") == true) {
             hc.RefillHealthToMax();
@@ -515,12 +518,115 @@ internal sealed class GameCommands {
         req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString() };
     }
 
+    private static readonly System.Reflection.BindingFlags AnyInstance =
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+
+    /// <summary>The transition state that decides whether the menu can be reached (for logs and the result).</summary>
+    private static JObject TransitionDiagnostics(GM gm) {
+        var o = new JObject {
+            ["gameState"] = gm.GameState.ToString(), ["scene"] = CurrentScene(),
+            ["isInSceneTransition"] = Try(() => gm.IsInSceneTransition),
+            ["isLoadingSceneTransition"] = Try(() => gm.IsLoadingSceneTransition),
+            ["scenePreloaderPending"] = Try(() => ScenePreloader.HasPendingOperations),
+            ["heroTransitionState"] = Try(() => HeroController.UnsafeInstance?.transitionState.ToString())
+        };
+        try {
+            if (typeof(GM).GetField("sceneLoad", AnyInstance)?.GetValue(gm) is SceneLoad sl) {
+                var h = sl.OperationHandle;
+                o["sceneLoad"] = new JObject {
+                    ["target"] = sl.TargetSceneName, ["fetchAllowed"] = sl.IsFetchAllowed, ["activationAllowed"] = sl.IsActivationAllowed,
+                    ["finished"] = sl.IsFinished, ["waitForFade"] = sl.WaitForFade,
+                    ["handleValid"] = h.IsValid(), ["handleDone"] = h.IsValid() ? h.IsDone : null, ["handleStatus"] = h.IsValid() ? h.Status.ToString() : null
+                };
+            } else {
+                o["sceneLoad"] = null;
+            }
+        } catch (Exception e) {
+            o["sceneLoadError"] = e.Message;
+        }
+
+        return o;
+    }
+
+    /// <summary>
+    /// Gentle un-stick: a GameManager.BeginSceneTransitionRoutine that waits for SceneLoadInfo.IsReadyToActivate (or any
+    /// SceneLoad whose IsFetchAllowed/IsActivationAllowed stays false) leaves a fetched scene with allowSceneActivation=false.
+    /// Unity runs async scene operations in order, so that pending one stalls Quit_To_Menu's load too (ReturnToMainMenu waits
+    /// for it forever). Allowing fetch + activation lets it finish, and pending ScenePreloader operations are ended.
+    /// </summary>
+    private static void AllowPendingSceneLoad(GM gm, JArray steps) {
+        try {
+            if (typeof(GM).GetField("sceneLoad", AnyInstance)?.GetValue(gm) is SceneLoad { IsFinished: false } sl) {
+                sl.IsFetchAllowed = true;
+                sl.IsActivationAllowed = true;
+                steps.Add($"allowed fetch+activation of the pending SceneLoad({sl.TargetSceneName})");
+            }
+        } catch (Exception e) {
+            steps.Add("allow SceneLoad failed: " + e.Message);
+        }
+
+        try {
+            if (ScenePreloader.HasPendingOperations) {
+                gm.StartCoroutine(ScenePreloader.ForceEndPendingOperations());
+                steps.Add("ScenePreloader.ForceEndPendingOperations");
+            }
+        } catch (Exception e) {
+            steps.Add("ForceEndPendingOperations failed: " + e.Message);
+        }
+    }
+
+    /// <summary>
+    /// Hard un-stick: stop every GameManager coroutine (the stuck BeginSceneTransitionRoutine / SceneLoad.BeginRoutine; only
+    /// done here because the next step leaves the level anyway), drop the pending SceneLoad (releasing its Addressables handle),
+    /// clear the transition flags (sceneLoad, isLoading, IsInSceneTransition, didEmergencyQuit) and the hero's transition state.
+    /// </summary>
+    private static void ResetTransitionState(GM gm, JArray steps) {
+        try {
+            gm.StopAllCoroutines();
+            steps.Add("GameManager.StopAllCoroutines");
+        } catch (Exception e) {
+            steps.Add("StopAllCoroutines failed: " + e.Message);
+        }
+
+        try {
+            if (typeof(GM).GetField("sceneLoad", AnyInstance)?.GetValue(gm) is SceneLoad sl) {
+                var h = sl.OperationHandle;
+                if (h.IsValid()) {
+                    try { UnityEngine.AddressableAssets.Addressables.Release(h); steps.Add("released the pending scene handle"); } catch (Exception e) { steps.Add("release handle failed: " + e.Message); }
+                }
+            }
+
+            typeof(GM).GetField("sceneLoad", AnyInstance)?.SetValue(gm, null);
+            typeof(GM).GetField("isLoading", AnyInstance)?.SetValue(gm, false);
+            typeof(GM).GetField("didEmergencyQuit", AnyInstance)?.SetValue(gm, false);
+            typeof(GM).GetProperty("IsInSceneTransition", AnyInstance)?.GetSetMethod(true)?.Invoke(gm, new object[] { false });
+            typeof(GM).GetProperty("IsWaitingForSceneReady", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                ?.GetSetMethod(true)?.Invoke(null, new object[] { false });
+            steps.Add("cleared sceneLoad/isLoading/IsInSceneTransition/didEmergencyQuit");
+        } catch (Exception e) {
+            steps.Add("reset flags failed: " + e.Message);
+        }
+
+        try {
+            if (HeroController.UnsafeInstance is { } hero) {
+                hero.transitionState = GlobalEnums.HeroTransitionState.WAITING_TO_ENTER_LEVEL;
+                steps.Add("hero.transitionState = WAITING_TO_ENTER_LEVEL");
+            }
+        } catch (Exception e) {
+            steps.Add("hero reset failed: " + e.Message);
+        }
+
+        try {
+            Time.timeScale = 1f;
+            AudioListener.pause = false;
+        } catch {
+            // ignore
+        }
+    }
+
     private IEnumerator ForceMenu(CommandRequest req) {
         var gm = RequireGm();
-        var before = new JObject {
-            ["gameState"] = gm.GameState.ToString(), ["scene"] = CurrentScene(),
-            ["isInSceneTransition"] = Try(() => gm.IsInSceneTransition)
-        };
+        var before = TransitionDiagnostics(gm);
         if (gm.GameState == GameState.MAIN_MENU) {
             req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before };
             yield break;
@@ -534,21 +640,44 @@ internal sealed class GameCommands {
             // ignore
         }
 
-        gm.StartCoroutine(gm.ReturnToMainMenu(req.Bool("save") ?? false, null, false, true));
-        steps.Add("ReturnToMainMenu(forceMainMenu)");
+        var save = req.Bool("save") ?? false;
         var start = Time.realtimeSinceStartup;
         var escalate = (req.Int("escalateMs") ?? 20000) / 1000f;
-        var escalated = false;
+        // Stage 1: unblock a pending scene load, then the game's own ReturnToMainMenu (no game-state guard).
+        AllowPendingSceneLoad(gm, steps);
+        gm.StartCoroutine(gm.ReturnToMainMenu(save, null, false, true));
+        steps.Add("ReturnToMainMenu(forceMainMenu)");
+        var stage = 1;
         while (!req.Cancelled) {
             var g = GM.UnsafeInstance;
             if (g != null && g.GameState == GameState.MAIN_MENU) break;
-            if (!escalated && Time.realtimeSinceStartup - start > escalate && g != null) {
-                escalated = true;
+            var t = Time.realtimeSinceStartup - start;
+            if (g != null && stage == 1 && t > escalate * 0.4f) {
+                // Stage 2: still not there: stop the stuck coroutines, reset the flags, start over.
+                stage = 2;
+                steps.Add($"t={t:0.0}s still not at the menu: {TransitionDiagnostics(g).ToString(Newtonsoft.Json.Formatting.None)}");
+                ResetTransitionState(g, steps);
+                g.StartCoroutine(g.ReturnToMainMenu(false, null, false, true));
+                steps.Add("ReturnToMainMenu(forceMainMenu) again");
+            } else if (g != null && stage == 2 && t > escalate) {
+                // Stage 3: the game's emergency path (UIManager.EmergencyReturnToMainMenu).
+                stage = 3;
                 try {
+                    typeof(GM).GetField("didEmergencyQuit", AnyInstance)?.SetValue(g, false);
                     g.DoEmergencyQuit();
                     steps.Add("DoEmergencyQuit");
                 } catch (Exception e) {
                     steps.Add("DoEmergencyQuit failed: " + e.Message);
+                }
+            } else if (g != null && stage == 3 && t > escalate * 1.8f) {
+                // Stage 4: load the title scene directly through GameManager.LoadScene (Addressables "Scenes/Menu_Title").
+                stage = 4;
+                try {
+                    ResetTransitionState(g, steps);
+                    g.LoadScene("Menu_Title");
+                    steps.Add("GameManager.LoadScene(Menu_Title)");
+                } catch (Exception e) {
+                    steps.Add("LoadScene(Menu_Title) failed: " + e.Message);
                 }
             }
 
@@ -557,7 +686,7 @@ internal sealed class GameCommands {
 
         _plugin.Log.LogWarning($"[game/force-menu] from {before.ToString(Newtonsoft.Json.Formatting.None)}: {string.Join(", ", steps.Select(x => (string?) x))}");
         req.Result = new JObject {
-            ["before"] = before, ["steps"] = steps, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
+            ["before"] = before, ["steps"] = steps, ["stage"] = stage, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
             ["seconds"] = Math.Round(Time.realtimeSinceStartup - start, 1)
         };
     }

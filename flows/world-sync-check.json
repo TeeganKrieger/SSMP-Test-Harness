@@ -12,7 +12,7 @@
 //      observer" are separate steps (action failed locally vs sync failed);
 //   4. playerdata/undo to the mark on both (restores the keys).
 // Find keys and positions with `harness call pc-a scenedata/list-candidates '{"scene":"Bone_04"}'` (owner position,
-// Breakable/Lever/... components). observeOnly=true: only snapshots both, waits {observeMs} while you act by hand
+// Breakable/Lever/... components; `activation`: hit|song - use `hit` objects for action=hit, a song/needolin object (e.g. Bone_04 "Song_lever_side") makes hero/act fail with not_hit_activatable; there is no built-in default key). observeOnly=true: only snapshots both, waits {observeMs} while you act by hand
 // (or another flow does), then prints both instances' PlayerData/SceneData changes.
 //   harness flow world-sync-check --var scene=Bone_04 --var key="Breakable Wall" --var x=40 --var y=12 [--var action=hit]
 {

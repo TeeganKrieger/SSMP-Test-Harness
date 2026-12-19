@@ -10,9 +10,18 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}",
               "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "Host",
-            "clientUsername": "Client" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "",
+            "clientUsername": "" },
   "steps": [
+    // Usernames not given: the instances' own SSMP usernames (ssmp/status).
+    { "do": "call", "on": "${param.host}", "command": "ssmp/status", "name": "${param.host}: SSMP username", "saveAs": "${param._}hs",
+      "if": { "left": "${param.hostUsername}", "op": "falsy" } },
+    { "do": "call", "on": "${param.client}", "command": "ssmp/status", "name": "${param.client}: SSMP username", "saveAs": "${param._}cs",
+      "if": { "left": "${param.clientUsername}", "op": "falsy" } },
+    { "do": "set", "saveAs": "${param._}hu", "value": { "n": "${param.hostUsername}" }, "if": { "left": "${param.hostUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}hu", "value": { "n": "${${param._}hs.result.username}" }, "if": { "left": "${param.hostUsername}", "op": "falsy" } },
+    { "do": "set", "saveAs": "${param._}cu", "value": { "n": "${param.clientUsername}" }, "if": { "left": "${param.clientUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}cu", "value": { "n": "${${param._}cs.result.username}" }, "if": { "left": "${param.clientUsername}", "op": "falsy" } },
     { "do": "call", "on": "${param.host}", "command": "status", "name": "${param.host}: current scene", "saveAs": "${param._}hst" },
     // Reloading the scene on the host would hand scene-host to the client (SSMP): only load if not there yet.
     { "include": "load-scene.json",
@@ -25,9 +34,9 @@
       "args": { "text": "/set allowteleport true" } },
     { "do": "sleep", "ms": 1500, "name": "let the setting reach the client",
       "skip": { "path": "${param._}both.${param.client}.result.game.scene", "valuePath": "${param._}both.${param.host}.result.game.scene" } },
-    { "do": "call", "on": "${param.client}", "command": "ssmp/command", "name": "${param.client}: /tp ${param.hostUsername}",
+    { "do": "call", "on": "${param.client}", "command": "ssmp/command", "name": "${param.client}: /tp ${${param._}hu.n}",
       "skip": { "path": "${param._}both.${param.client}.result.game.scene", "valuePath": "${param._}both.${param.host}.result.game.scene" },
-      "args": { "text": "/tp ${param.hostUsername}" } },
+      "args": { "text": "/tp ${${param._}hu.n}" } },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both in the same scene",
       "until": [
         { "path": "${param.client}.result.game.scene", "valuePath": "${param.host}.result.game.scene" },
@@ -35,7 +44,7 @@
         { "path": "${param.client}.result.game.hasFinishedEnteringScene", "value": true }
       ], "timeoutMs": 60000, "intervalMs": 1000 },
     { "do": "waitFor", "on": "${param.host}", "command": "ssmp/players", "name": "${param.host} sees the client in its scene",
-      "until": [ { "path": "result.players[?username=${param.clientUsername}].isInLocalScene", "value": true } ],
+      "until": [ { "path": "result.players[?username=${${param._}cu.n}].isInLocalScene", "value": true } ],
       "timeoutMs": 20000 }
   ]
 }

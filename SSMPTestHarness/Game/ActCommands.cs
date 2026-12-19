@@ -19,7 +19,7 @@ internal sealed class ActCommands {
         d.Register("hero/act",
             "Act on a world object at x,y. Args: action=hit|interact|pickup, x, y, count=3 (hits), side=auto|left|right (where " +
             "to stand; auto = the side the hero is on now), distance=1.4 (hit: stand this far from x), aim=auto|side|up|down (auto: up if the target is > 1.5 above the hero, else side) " +
-            "(hit direction), settleMs=400. hit: stand beside, face, Attack count times (0.45 s apart); if a Lever/Lever_tk2d/BridgeLever is within 3 units of x,y it tries both facing directions and aim side/up/down, checks the lever's live activated state after each, and returns leverAttempts + leverWorked. interact: stand at x, " +
+            "(hit direction), settleMs=400, force=false (hit: an object that looks song/needolin-activated fails with not_hit_activatable unless force). hit: stand beside, face, Attack count times (0.45 s apart); if a Lever/Lever_tk2d/BridgeLever is within 3 units of x,y it tries both facing directions and aim side/up/down, checks the lever's live activated state after each, and returns leverAttempts + leverWorked. interact: stand at x, " +
             "press Up. pickup: stand 1.5 units before x and walk over it (then Up). Returns the stand position and steps.",
             Act);
     }
@@ -52,6 +52,25 @@ internal sealed class ActCommands {
         var col = hero.GetComponent<Collider2D>();
         var feetOffset = col != null ? hero.transform.position.y - col.bounds.min.y : 1.3f;
         var steps = new JArray();
+        if (action == "hit" && !(req.Bool("force") ?? false)) {
+            // Song/needolin-activated objects ignore nail hits: say so at once instead of 6 pointless attempts.
+            var notHit = new List<string>();
+            var p = new Vector2(x, y);
+            var anyHit = false;
+            foreach (var mb in UnityEngine.Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)) {
+                if (mb == null || Vector2.Distance(mb.transform.position, p) > 2.5f) continue;
+                var kind = ActivationKind(mb.gameObject);
+                if (kind == "hit") { anyHit = true; break; }
+                if (kind == "song" && SongActivationReason(mb.gameObject) is { } why && !notHit.Contains(why)) notHit.Add(why);
+            }
+
+            if (!anyHit && notHit.Count > 0) {
+                throw new HarnessException("not_hit_activatable",
+                    $"The object at ({Geometry.R(x)},{Geometry.R(y)}) looks song/needolin-activated, not hit-activatable ({string.Join("; ", notHit.Take(3))}); " +
+                    "pick a hit lever (scenedata/list-candidates: activation=hit) or pass force=true to try anyway");
+            }
+        }
+
         InputInjector.Clear();
         GameCommands.SetHeroPosition(hero, standX, floor + feetOffset + 0.05f, true);
         // aim=auto: up when the target is more than 1.5 units above the hero (transform), e.g. a lever overhead;
@@ -159,6 +178,55 @@ internal sealed class ActCommands {
             ((JObject) req.Result)["leverAttempts"] = leverAttempts;
             ((JObject) req.Result)["leverWorked"] = leverWorked;
         }
+    }
+
+    private static readonly string[] HitTypes = { "Lever", "Lever_tk2d", "BridgeLever", "BossStatueLever", "Breakable" };
+
+    private static IEnumerable<Transform> OwnerAndParent(GameObject go) {
+        yield return go.transform;
+        if (go.transform.parent != null) yield return go.transform.parent;
+    }
+
+    private static bool IsSongName(string? n) =>
+        n != null && (n.IndexOf("needolin", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("song", StringComparison.OrdinalIgnoreCase) >= 0);
+
+    /// <summary>
+    /// Why this object is activated by song/needolin rather than by a nail hit, or null if nothing says so. Looks at the
+    /// object and its parent: GameObject names, component type names (NeedolinTextOwner, SongGate...), PlayMaker FSM
+    /// names, FSM state names and events mentioning needolin/song. (Hit objects: Lever, Lever_tk2d, BridgeLever, Breakable.)
+    /// </summary>
+    internal static string? SongActivationReason(GameObject go) {
+        foreach (var t in OwnerAndParent(go)) {
+            if (IsSongName(t.name)) return $"object name \"{t.name}\"";
+            foreach (var c in t.GetComponents<Component>()) {
+                if (c == null) continue;
+                var n = c.GetType().Name;
+                if (IsSongName(n)) return $"component {n} on {t.name}";
+                if (c is PlayMakerFSM f) {
+                    if (IsSongName(f.FsmName)) return $"FSM \"{f.FsmName}\" on {t.name}";
+                    try {
+                        foreach (var st in f.Fsm.States) {
+                            if (st.Name.IndexOf("needolin", StringComparison.OrdinalIgnoreCase) >= 0 || st.Name.IndexOf("song", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                return $"FSM \"{f.FsmName}\" state \"{st.Name}\" on {t.name}";
+                            }
+                        }
+                    } catch {
+                        // FSM not initialised
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>"hit" (a hit component such as Lever/Breakable), "song" (needolin/song marker, no hit component) or null.</summary>
+    internal static string? ActivationKind(GameObject go) {
+        foreach (var t in OwnerAndParent(go)) {
+            if (t.GetComponents<Component>().Any(c => c != null && Array.IndexOf(HitTypes, c.GetType().Name) >= 0)) return "hit";
+        }
+
+        return SongActivationReason(go) != null ? "song" : null;
     }
 
     private static readonly string[] LeverTypes = { "Lever", "Lever_tk2d", "BridgeLever" };

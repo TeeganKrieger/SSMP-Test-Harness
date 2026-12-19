@@ -8,7 +8,7 @@
 //      becameHost=true; the host's entities list shows SSMP entities in the host role;
 //   5. the client joins again (join flow; lands where its save is), comes to the host with same-scene (/tp) and
 //      sync-check passes (ids, hp, a hit from each side).
-//   harness flow disconnect-handover --var scene=Bone_04 --var gate=left1 [--var hostUsername=Saltymate8 --var clientUsername=Fiance]
+//   harness flow disconnect-handover --var scene=Bone_04 --var gate=left1 [--var hostUsername=NAME --var clientUsername=NAME (default: the instances' SSMP usernames)]
 {
   "name": "disconnect-handover",
   "description": "Client is scene host, disconnects: server hands scene host to the host (reason disconnect), client rejoins, sync-check.",
@@ -17,12 +17,21 @@
               "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "clientSlot": "${clientSlot}",
               "port": "${port}", "importAnswer": "${importAnswer}",
               "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Bone_04", "gate": "left1", "hostUsername": "Host",
-            "clientUsername": "Client", "clientSlot": 2, "port": 26960, "importAnswer": "skip",
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Bone_04", "gate": "left1", "hostUsername": "",
+            "clientUsername": "", "clientSlot": 2, "port": 26960, "importAnswer": "skip",
             "joinNewGame": false, "adoptStory": "" },
   "steps": [
+    // Usernames not given: the instances' own SSMP usernames (ssmp/status).
+    { "do": "call", "on": "${param.host}", "command": "ssmp/status", "name": "${param.host}: SSMP username", "saveAs": "${param._}hs",
+      "if": { "left": "${param.hostUsername}", "op": "falsy" } },
+    { "do": "call", "on": "${param.client}", "command": "ssmp/status", "name": "${param.client}: SSMP username", "saveAs": "${param._}cs",
+      "if": { "left": "${param.clientUsername}", "op": "falsy" } },
+    { "do": "set", "saveAs": "${param._}hu", "value": { "n": "${param.hostUsername}" }, "if": { "left": "${param.hostUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}hu", "value": { "n": "${${param._}hs.result.username}" }, "if": { "left": "${param.hostUsername}", "op": "falsy" } },
+    { "do": "set", "saveAs": "${param._}cu", "value": { "n": "${param.clientUsername}" }, "if": { "left": "${param.clientUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}cu", "value": { "n": "${${param._}cs.result.username}" }, "if": { "left": "${param.clientUsername}", "op": "falsy" } },
     { "include": "same-scene.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}",
-        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
+        "gate": "${param.gate}", "hostUsername": "${${param._}hu.n}", "clientUsername": "${${param._}cu.n}" } },
     { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host before", "saveAs": "${param._}sh0" },
     { "do": "call", "on": "${param.host}", "command": "scene/load", "name": "${param.host} re-enters ${param.scene} (client keeps the scene)",
       "skip": { "path": "${param._}sh0.${param.client}.result.isSceneHost", "value": true },
@@ -34,11 +43,11 @@
 
     { "id": "${param._}disc", "do": "call", "on": "${param.client}", "command": "ssmp/disconnect", "name": "${param.client} disconnects",
       "args": { "stopServer": false } },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "server: scene_host_transfer reason=disconnect -> ${param.hostUsername}",
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "server: scene_host_transfer reason=disconnect -> ${${param._}hu.n}",
       "match": { "kind": "ssmp-test", "name": "scene_host_transfer", "data.side": "server", "data.reason": "disconnect",
-                 "data.scene": "${param.scene}", "data.newHostName": "${param.hostUsername}" }, "timeoutMs": 15000 },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "server: player_disconnect ${param.clientUsername} wasSceneHost",
-      "match": { "kind": "ssmp-test", "name": "player_disconnect", "data.name": "${param.clientUsername}", "data.wasSceneHost": true },
+                 "data.scene": "${param.scene}", "data.newHostName": "${${param._}hu.n}" }, "timeoutMs": 15000 },
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "server: player_disconnect ${${param._}cu.n} wasSceneHost",
+      "match": { "kind": "ssmp-test", "name": "player_disconnect", "data.name": "${${param._}cu.n}", "data.wasSceneHost": true },
       "where": [ { "path": "data.newHostId", "op": "exists" } ], "timeoutMs": 15000 },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}disc", "name": "${param.host}: scene_host_transfer becameHost",
       "saveAs": "${param._}became",
@@ -50,10 +59,10 @@
       "until": [ { "path": "result.isSceneHost", "value": true } ], "timeoutMs": 10000, "intervalMs": 500 },
 
     { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
-                                         "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "${param.importAnswer}",
+                                         "username": "${${param._}cu.n}", "slot": "${param.clientSlot}", "importAnswer": "${param.importAnswer}",
                                          "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
     { "include": "sync-check.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "",
-        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}",
+        "gate": "${param.gate}", "hostUsername": "${${param._}hu.n}", "clientUsername": "${${param._}cu.n}",
         "damage": 5 } }
   ]
 }

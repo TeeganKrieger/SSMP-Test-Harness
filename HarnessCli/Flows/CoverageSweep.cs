@@ -22,6 +22,7 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
     private readonly Dictionary<string, JsonObject> _unsyncedTypes = new(StringComparer.Ordinal);
     private string _jsonPath = "";
     private string _mdPath = "";
+    private string _othersLine = "";
 
     private string Var(string name, string def = "") => vars.TryGetValue(name, out var v) && v.Length > 0 ? v : def;
     private int IntVar(string name, int def) => int.TryParse(Var(name), out var v) ? v : def;
@@ -55,6 +56,8 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         }
 
         output.WriteLine($"coverage sweep: {scenes.Count} scene(s) on {string.Join(", ", _instances)}; report {_mdPath}");
+        _othersLine = await OtherInstances();
+        output.WriteLine($"other instances: {_othersLine}");
         output.WriteLine($"{"scene",-22} {"status",-8} {"host",-8} {"ents",-9} {"sync",-5} {"unsync",-6} {"idDiff",-6} {"hpDiff",-6} {"posDiff",-7} {"fps",-11} {"errs",-5} stalls(tick/loop)");
         var sw = Stopwatch.StartNew();
         var recoveries = 0;
@@ -107,6 +110,11 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
 
             _scenes.Add(row);
             output.WriteLine(RowLine(row));
+            var othersNow = await OtherInstances();
+            if (othersNow != _othersLine) {
+                output.WriteLine($"  other instances changed: {othersNow}");
+                _othersLine = othersNow;
+            }
             WriteReports(sw.Elapsed, done: false);
         }
 
@@ -482,6 +490,27 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         return why.Count > 0 ? string.Join("; ", why) : null;
     }
 
+    /// <summary>State of every connected instance that is NOT part of the sweep (a stuck one slows the machine: fps columns drop).</summary>
+    private async Task<string> OtherInstances() {
+        try {
+            var others = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().Where(i => !_instances.Contains(i)).ToList();
+            if (others.Count == 0) return "none";
+            var parts = new List<string>();
+            foreach (var i in others) {
+                var st = await Call(i, "status", null, 4000);
+                if ((bool?) st["ok"] != true) { parts.Add($"{i}: UNRESPONSIVE ({ErrorText(st)})"); continue; }
+                var g = st["result"]?["game"];
+                var transition = (bool?) g?["isInSceneTransition"] == true ? ", in scene transition" : "";
+                parts.Add($"{i}: {(string?) g?["gameState"] ?? "?"} in {(string?) g?["scene"] ?? "?"}{transition}" +
+                          (st["result"]?["ssmp"]?["connected"] is JsonValue c && (bool?) c != true ? ", SSMP not connected" : ""));
+            }
+
+            return string.Join("; ", parts);
+        } catch (Exception e) {
+            return "unknown (" + e.Message + ")";
+        }
+    }
+
     private async Task<List<string>> LostInstances() {
         var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToHashSet();
         return _instances.Where(i => !connected.Contains(i)).ToList();
@@ -540,6 +569,8 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         sb.AppendLine();
         sb.AppendLine($"Instances: {string.Join(", ", _instances)} (host first). Scenes: {_scenes.Count}. Elapsed: {elapsed:hh\\:mm\\:ss}. " +
                       $"Positions compared at > {PositionTolerance} units in two samples 1 s apart. JSON: `{Path.GetFileName(_jsonPath)}`.");
+        sb.AppendLine();
+        sb.AppendLine($"Other connected instances at the start: {_othersLine} (a stuck one makes the fps columns drop).");
         sb.AppendLine();
         sb.AppendLine("| Scene | Status | Scene host | Entities | Synced (host) | Unsynced | ssmpId diffs | hp diffs | pos diffs | fps | rtt ms | SSMP entities | entity pkts/s in | id collisions | hp kept (black thread) | hp updates dropped | warn/err | server_tick_stall | net_loop_stall |");
         sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");

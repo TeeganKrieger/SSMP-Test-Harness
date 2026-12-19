@@ -7,9 +7,22 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "hostUsername": "${hostUsername}",
               "clientUsername": "${clientUsername}", "third": "${thirdInstance}", "thirdUsername": "${thirdUsername}", "timeoutMs": 30000 },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostUsername": "Host", "clientUsername": "Client",
-            "thirdInstance": "", "thirdUsername": "Third" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostUsername": "", "clientUsername": "",
+            "thirdInstance": "", "thirdUsername": "" },
   "steps": [
+    // Usernames not given: the instances' own SSMP usernames (ssmp/status).
+    { "do": "call", "on": "${param.host}", "command": "ssmp/status", "name": "${param.host}: SSMP username", "saveAs": "${param._}hs",
+      "if": { "left": "${param.hostUsername}", "op": "falsy" } },
+    { "do": "call", "on": "${param.client}", "command": "ssmp/status", "name": "${param.client}: SSMP username", "saveAs": "${param._}cs",
+      "if": { "left": "${param.clientUsername}", "op": "falsy" } },
+    { "do": "call", "on": "${param.third}", "command": "ssmp/status", "name": "${param.third}: SSMP username", "saveAs": "${param._}ts",
+      "if": [ { "left": "${param.third}", "op": "truthy" }, { "left": "${param.thirdUsername}", "op": "falsy" } ] },
+    { "do": "set", "saveAs": "${param._}tu", "value": { "n": "${param.thirdUsername}" }, "if": { "left": "${param.thirdUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}tu", "value": { "n": "${${param._}ts.result.username}" }, "if": [ { "left": "${param.third}", "op": "truthy" }, { "left": "${param.thirdUsername}", "op": "falsy" } ] },
+    { "do": "set", "saveAs": "${param._}hu", "value": { "n": "${param.hostUsername}" }, "if": { "left": "${param.hostUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}hu", "value": { "n": "${${param._}hs.result.username}" }, "if": { "left": "${param.hostUsername}", "op": "falsy" } },
+    { "do": "set", "saveAs": "${param._}cu", "value": { "n": "${param.clientUsername}" }, "if": { "left": "${param.clientUsername}", "op": "truthy" } },
+    { "do": "set", "saveAs": "${param._}cu", "value": { "n": "${${param._}cs.result.username}" }, "if": { "left": "${param.clientUsername}", "op": "falsy" } },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status",
       "name": "host and client connected, host hosting",
       "until": [
@@ -20,16 +33,16 @@
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/players",
       "name": "each instance sees the other player",
       "until": [
-        { "path": "${param.host}.result.players[?username=${param.clientUsername}]", "op": "exists" },
-        { "path": "${param.client}.result.players[?username=${param.hostUsername}]", "op": "exists" }
+        { "path": "${param.host}.result.players[?username=${${param._}cu.n}]", "op": "exists" },
+        { "path": "${param.client}.result.players[?username=${${param._}hu.n}]", "op": "exists" }
       ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}", "${param.third}" ], "command": "ssmp/players", "if": "${param.third}",
       "name": "third player: connected and seen by everyone",
       "until": [
-        { "path": "${param.host}.result.players[?username=${param.thirdUsername}]", "op": "exists" },
-        { "path": "${param.client}.result.players[?username=${param.thirdUsername}]", "op": "exists" },
-        { "path": "${param.third}.result.players[?username=${param.hostUsername}]", "op": "exists" },
-        { "path": "${param.third}.result.players[?username=${param.clientUsername}]", "op": "exists" }
+        { "path": "${param.host}.result.players[?username=${${param._}tu.n}]", "op": "exists" },
+        { "path": "${param.client}.result.players[?username=${${param._}tu.n}]", "op": "exists" },
+        { "path": "${param.third}.result.players[?username=${${param._}hu.n}]", "op": "exists" },
+        { "path": "${param.third}.result.players[?username=${${param._}cu.n}]", "op": "exists" }
       ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 },
     { "do": "sleep", "ms": 2000, "name": "settle (a kicked session shows up a little later)" },
     { "do": "call", "on": "${param.host}", "command": "ssmp/status", "name": "host still connected after the join",
