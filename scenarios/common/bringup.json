@@ -45,6 +45,12 @@
     "with": { "on": "client", "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${clientName}",
               "slot": "${clientSlot}", "importAnswer": "${importAnswer}" } },
 
-  { "do": "waitFor", "on": "host", "command": "ssmp/players", "name": "host sees the client",
-    "until": [ { "path": "result.players[?username=${clientName}]", "op": "exists" } ], "timeoutMs": 30000 }
+  // Both sides must see each other and the host must still be connected (a join can silently kick the host's own
+  // client). With a standalone server the "host" role is a plain client, so only the players check applies.
+  { "include": "flow:check-pair", "skip": "${standalone}",
+    "with": { "host": "host", "client": "client", "hostName": "${hostName}", "clientName": "${clientName}" } },
+  { "do": "waitFor", "on": ["host", "client"], "command": "ssmp/players", "name": "standalone: both see each other",
+    "if": "${standalone}",
+    "until": [ { "path": "host.result.players[?username=${clientName}]", "op": "exists" },
+               { "path": "client.result.players[?username=${hostName}]", "op": "exists" } ], "timeoutMs": 30000 }
 ]

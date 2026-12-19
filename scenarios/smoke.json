@@ -9,11 +9,7 @@
   "setup": [
     { "do": "waitInstances", "timeoutMs": 120000 },
     { "do": "call", "on": "game", "command": "status", "expect": [ { "path": "result.harness.version", "op": "exists" } ] },
-    { "do": "call", "on": "game", "command": "save/load", "name": "load save (no-op if already in game)",
-      "args": { "slot": "${slot}", "skipIfInGame": true }, "timeoutMs": 120000 },
-    { "do": "waitFor", "on": "game", "command": "status", "name": "in gameplay",
-      "until": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero", "op": "exists" } ],
-      "timeoutMs": 60000, "intervalMs": 1000 }
+    { "include": "flow:enter-game", "with": { "on": "game", "slot": "${slot}" } }
   ],
   "steps": [
     { "do": "call", "on": "game", "command": "log", "name": "write a marker into the BepInEx log",

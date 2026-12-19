@@ -1,15 +1,17 @@
 // Navigation without screenshots: load Bone_04 via left1, print the ASCII map, walk 20 units right with
 // hero/goto, then leave through a gate and assert the scene change. Single instance, no SSMP session needed.
 //   harness run scenarios/nav-smoke.json --instance game=pc-a [--var exitGate=right1]
-// Needs a save in game (e.g. after `harness flow host` or save/load).
+// From the main menu it loads save slot {slot} (enter-game flow); already in game it just continues.
 {
   "name": "nav-smoke",
   "description": "scene/map grid, hero/goto x+20, hero/goto through a gate with scene change.",
   "instances": { "game": "pc-a" },
-  "vars": { "scene": "Bone_04", "gate": "left1", "exitGate": "left1", "walk": 20 },
+  "vars": { "slot": 1, "scene": "Bone_04", "gate": "left1", "exitGate": "left1", "walk": 20 },
   "timeoutMs": 300000,
   "setup": [
     { "do": "waitInstances", "timeoutMs": 60000 },
+    // From the main menu: load a single-player save first (no SSMP session needed for navigation).
+    { "include": "flow:enter-game", "with": { "on": "game", "slot": "${slot}" } },
     { "include": "flow:load-scene", "with": { "on": "game", "scene": "${scene}", "gate": "${gate}" } }
   ],
   "steps": [

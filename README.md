@@ -169,7 +169,7 @@ harness call pc-a ui/list                           # clickable UI elements by t
 harness call pc-a ui/click '{"text":"YES","exact":true}'
 harness call pc-a screenshot --out shot.jpg          # last resort (640 px wide, jpg q60 by default)
 harness call pc-a-2 ssmp/command '{"text":"/tp Host"}'
-harness events --source pc-a --kind ssmp-test --follow
+harness events --source pc-a --kind ssmp-test --follow   # current process only; --all-processes for history
 harness ssmp-server start --port 26960              # optional standalone server
 harness ssmp-server input "list"                    # console command (leading slash optional)
 harness run scenarios/teleport.json --instance host=pc-a --instance client=pc-a-2 --var clientScene=<scene>
@@ -183,18 +183,22 @@ harness validate scenarios/*.json
 Token accounting: every report has a `screenshots` block (`count`, `sizes`, `estImageTokens`, per image `role`,
 `width`, `height`, `reason`, `path`), estimated with Anthropic's approximation `width*height/750` tokens per image,
 and `run`/`flow` print it as one line, e.g. `Screenshots: 1 (640x360), est. image tokens: 308 (w*h/750)`.
-`harness call <i> screenshot` prints the same estimate on stderr.
+`harness call <i> screenshot` prints the same estimate on stderr. Text output is estimated too, as characters / 3.5
+(a heuristic, not a tokenizer): `run`/`flow` print `Output: N chars, est. text tokens ≈ M (chars/3.5 estimate)`
+and store it in the report's `textOutput`; `harness map` and `harness status` print it on stderr.
 
 `harness run` prints one line per non-skipped step (skipped ones with `--verbose`) and a summary, writes a JSON report (`--report FILE`, default
-`reports/<scenario>-<utc timestamp>.json`) and exits with **0** (all passed), **1** (a scenario failed) or
+`~/.local/state/ssmp-harness/reports/<scenario>-<utc timestamp>.json`, directory overridable with
+`HARNESS_REPORT_DIR`; failure screenshots go to its `screenshots/`; never relative to the current directory) and exits with **0** (all passed), **1** (a scenario failed) or
 **2** (usage error, invalid scenario, daemon unreachable). Environment: `HARNESS_DAEMON` (default
 `http://127.0.0.1:27960`), `HARNESS_LISTEN`, `HARNESS_TOKEN`, `SSMP_SERVER_PATH`.
 
 ### Flows
 
 `flows/*.json` are reusable step lists (same schema as scenarios) for the sequences agents need all the time. Run one
-with `harness flow <name> [--instance NAME] [--var k=v]...` (instance defaults to the only connected one): it runs
-like a one-step scenario, writes a report (`reports/flow-<name>-<ts>.json`) and prints a single line
+with `harness flow <name> [--instance NAME] [--var k=v]...` (instance defaults to the only connected one; flows
+marked `"multiInstance": true` such as `two-player-up` take instance names from vars instead): it runs
+like a one-step scenario, writes a report (`<report dir>/flow-<name>-<ts>.json`) and prints a single line
 (`PASSED flow host on pc-a (21.4s)  report: ...`, failures add the failing step and assertion); exit codes as for
 `run`. Every flow checks its result through `status`, `ssmp/status` and events, with timeouts; none uses screenshots.
 
@@ -211,6 +215,9 @@ like a one-step scenario, writes a report (`reports/flow-<name>-<ts>.json`) and 
 | `smoke-solo` | `slot=1`, `importAnswer=skip`, `scene`, `gate` | **Standard single-instance regression run**: reset → host (fullSync) → stand-up → walk-test → difficulty assist → `hero/damage` 2 ⇒ `damage_taken` raw 2 applied 1 → difficulty reset → load-scene Bone_04/left1 → `entities` count > 0 → to-main-menu with `save_location_changed active=default`. |
 | `reset` | | `input/clear`, time scale 1, `/difficulty reset` (sent while still connected, so the server gets it), then `to-main-menu`. |
 | `quit` | | `game/quit`, then waits until the instance's harness session is gone (the plugin says goodbye). |
+| `enter-game` | `slot=1` | Into gameplay without SSMP: at the main menu closes SSMP's multiplayer menu if open and loads `slot` from the normal save folder (`save/load`); in game it loads nothing. Then `stand-up`. Used by scenarios that only need gameplay (`smoke`, `nav-smoke`). |
+| `check-pair` | `hostInstance=pc-a`, `clientInstance=pc-a-2`, `hostName=Host`, `clientName=Client` | Both connected, host still hosting, each lists the other in `ssmp/players`, and the host is still connected 2 s later (catches a join that silently kicked the host's own client). |
+| `two-player-up` | `hostInstance`, `clientInstance`, `hostSlot=1`, `clientSlot=2`, `hostName`, `clientName`, `port`, `importAnswer` | `host` on hostInstance (fullSync), `join` on clientInstance to 127.0.0.1, then `check-pair`. Runs across two instances: `harness flow two-player-up` (no `--instance`). |
 | `goto-gate` | `gate=right1` | `stand-up`, `hero/goto {gate}`, asserts the scene changed and the hero is back in gameplay. |
 
 Use flows from scenarios with `{"include": "flow:host", "with": {"on": "host", "slot": "${hostSlot}"}}` (see
@@ -232,7 +239,8 @@ harness flow goto-gate --var gate=left1
 harness run scenarios/nav-smoke.json --instance game=pc-a
 ```
 
-Grid (`format: "grid"`, default `cell=1` unit, `width=80` x `height=40` cells centred on the hero, max 160x80);
+Grid (`format: "grid"`, default `cell=1` unit, `width=40` x `height=20` cells centred on the hero, max 160x80;
+`rle: true` / `harness map --rle` writes runs of 4+ equal symbols as `X{n}`, e.g. `.{37}#{3}`);
 row 0 is the top, `origin.left/top` give the world position of the top-left corner:
 
 ```
@@ -270,9 +278,14 @@ press) when:
 * the target is above and close,
 * or progress stalls.
 
-It stops within `tolerance` (default 0.5) and fails with `stuck` after 2.5 s without progress (after two jumps),
-or with `timeout`. The error's `details` carry the final position. With `failIfNotReached=false` it returns
-`reached:false` instead.
+It stops once x is within `tolerance` (default 0.5), mid-air included, unless `y` is given (then also within
+max(tolerance, 1.5) of y and on the ground). Progress means the remaining distance shrank by 0.3; without progress it
+jumps (when on the ground, up to two times), and gives up with `stuck` after 3 s once the jumps are used, or after
+5 s in any case (e.g. clinging to a wall or wedged mid-air, where the old version ran into the timeout). The reason
+comes from terrain probes, e.g. `stuck: no progress for 5.0s; blocked by a wall at x≈21 higher than a jump; on a
+lower level than the start (y 18.9 vs 22.6); hanging on a wall`; `timeout` messages carry the same hint. The
+error's `details` carry start/final position and jumps. With `failIfNotReached=false` it returns `reached:false`.
+The progress rules live in `Shared/GotoProgress.cs`; `harness selftest` replays the in-game failure trace.
 
 `{gate}` walks 3 units past a left/right gate, onto the centre of a bottom gate, presses Up at a door, or jumps
 under a top gate. It then waits until the new scene is entered.
@@ -312,7 +325,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `entities/damage` | target: `instanceId \| ssmpId \| path \| name`; `amount=1`, `attackType=Nail`, `method=hit\|takeDamage\|extra`, `direction=0`, `fromHero=true`, `ignoreInvulnerable=false` | `hit` = `HealthManager.Hit(HitInstance)` with the local hero as source (SSMP treats that as a local hit it synchronises). Returns `hpBefore`, `hpAfter`, `isDead`. |
 | `save/load` | `slot` (1-4), `via=ui\|gm`, `wait=true`, `skipIfInGame=false` | From the main menu: `UIManager.UIContinueGame(slot)` (or `GameManager.LoadGameFromUI(slot)`), waits for gameplay. |
 | `menu/main` | `save=true`, `wait=true` | `GameManager.ReturnToMainMenu`. |
-| `scene/map` | `format=json\|grid`, `radius=30`, `around=[x,y]`, `include=[...]`, `simplify=0.25`, grid: `cell=1`, `width=80`, `height=40` | See *Driving without screenshots*. |
+| `scene/map` | `format=json\|grid`, `radius=30`, `around=[x,y]`, `include=[...]`, `simplify=0.25`, grid: `cell=1`, `width=40`, `height=20`, `rle=false` | See *Driving without screenshots*. |
 | `hero/goto` | `x` \| `dx` \| `gate`, `y?`, `tolerance=0.5`, `allowJump=true`, `failIfNotReached=true` | Greedy walker; see *Driving without screenshots*. Set `timeoutMs` on the call (e.g. 45000). |
 | `game/quit` | | Acknowledges, then (once the result is delivered, max ~3 s) sends `goodbye` and calls `Application.Quit()`. |
 | `ui/list` | `all=false`, `filter?` | Visible, interactable UI elements that have text: Unity `Selectable`s (Buttons, the game's MenuButtons, Toggles, ...) and anything with an `EventTrigger` reacting to click/submit (SSMP's own buttons and its "Start Multiplayer" entry). Each: `index`, `text` (all texts below it, `" \| "`-joined), `kind`, `path`, `screen` (pixel centre), `label` (leftmost non-clickable text in the same row, up to four parent levels up, e.g. `"Damage dealt"` for the difficulty panel's `<`/`>`), `value` (the nearest other text in the row, e.g. the stepper's `"100%"`) and `row` (all row texts, e.g. `"Damage dealt \| 100%"`). `all=true` includes hidden/disabled ones (`visible:false`/`interactable:false`). |
@@ -348,7 +361,11 @@ them with a global `seq` and `source` (instance name, `ssmp-server`, or `harness
 | `harness` | Daemon | `instance.connected` (`replacedProcesses` when it replaced stale sessions), `instance.disconnected` (`reason`, e.g. `goodbye (quit)`) |
 | `input`, `echo` | SSMPServer wrapper | console input sent / keystroke echo |
 
-Events also carry `sourceSeq` and `sourceTime` (the plugin's own numbering and clock) and `receivedAt`.
+Events also carry `processId` (the game process that sent them), `sourceSeq` and `sourceTime` (the plugin's own numbering and clock) and `receivedAt`.
+Queries by instance name (`harness events --source`, `GET /api/events?source=`, scenario `waitEvent`) return only
+events of that instance's **current** process, so history from earlier processes that used the same name does not
+mix in; `--all-processes` / `allProcesses=true` includes it, `processId=` selects one. Results are in daemon
+receive order (`seq`); `harness events` prints `#seq source/processId kind name {...}` (`--json` for raw lines).
 `ssmp-test`, `state` and harness lines are always pushed; other log lines according to `Events.PushLogs`.
 After a reconnect the plugin resends what the daemon has not seen yet (deduplicated by the daemon).
 
@@ -445,7 +462,7 @@ reference is replaced by the typed JSON value; otherwise references are spliced 
 
 ### Report
 
-`reports/<scenario>-<timestamp>.json`: `scenario`, `result` (`passed`/`failed`/`error`), `durationMs`,
+`<report dir>/<scenario>-<timestamp>.json`: `scenario`, `result` (`passed`/`failed`/`error`), `durationMs`,
 `instances`, `counts`, `steps[]` (`phase`, `name`, `do`, `status`, `durationMs`, `message`, `failures[]` with
 `assertion` and `actual`, `detail` = response or event, long strings such as screenshots truncated) and every
 event received from all sources during the run.
@@ -454,7 +471,7 @@ event received from all sources during the run.
 
 | File | What it checks | Notes |
 | --- | --- | --- |
-| `nav-smoke.json` | Load Bone_04 via left1, print the grid map, JSON map, `hero/goto dx=20`, leave through `exitGate` (default left1) and assert the scene change | One instance in game; no SSMP needed. |
+| `nav-smoke.json` | `enter-game` (loads `slot` from the main menu if needed), load Bone_04 via left1, print the grid map, JSON map, `hero/goto dx=20`, leave through `exitGate` (default left1) and assert the scene change | One instance in game; no SSMP needed. |
 | `smoke.json` | Harness basics on one instance: log capture round trip, input moves/jumps the hero, entities, screenshot | No SSMP needed. |
 | `difficulty.json` | Client runs `/difficulty assist` on itself → `difficulty_set` (`source: command`) + `difficulty_applied` (client), `difficulty_synced` (server: host log or SSMPServer); 2-mask hit → `damage_taken` raw 2 / applied 1; spikes absorbed by hazard protection; host's `/difficulty <client> normal` changes nothing (read-only view); `/difficulty reset` → no `damage_taken` | Profiles are client-owned and persisted in the client's `modsettings.json`; setup and teardown reset them. |
 | `teleport.json` | Host (admin) runs `/set allowteleport true`, non-admin client `/tp <host>` → `teleport_request`, `teleport` ok; same scene and positions within `tolerance`; with teleport off → `teleport_refused` | Set `clientScene`/`clientGate` for a cross-scene teleport. |
@@ -463,7 +480,8 @@ event received from all sources during the run.
 
 All SSMP scenarios include `common/bringup.json`, which uses the `host` and `join` flows (host hosts SSMP in-game
 with full sync on `hostSlot` through SSMP's multiplayer menu; client joins `connectAddress` with `clientSlot`;
-instances already in such a session are left alone; `importAnswer` answers SSMP's one-time save import prompt; or
+instances already in such a session are left alone; it ends with `check-pair`, so a join that kicked the host fails
+the bring-up; `importAnswer` answers SSMP's one-time save import prompt; or
 `--var standalone=true --var connectAddress=<linux box>` to have both join the standalone SSMPServer) and the entity scenarios include `common/same-scene.json`. Default usernames are `Host` and
 `Client`; the host is authorized on its own in-game server, so admin commands (`/set`) are issued from the host.
 With a standalone server the bring-up authorizes the host from the server console. Difficulty is client-owned:
@@ -488,8 +506,15 @@ Instance names: a hello for a name that another process already uses **replaces*
 from the same machine (a restarted game whose old long-poll is still open). Only a genuinely concurrent live
 process on another machine gets a `-2` suffix. To stop two live instances on one PC from evicting each other
 (when both use the same name), a process that was evicted while alive gets the suffixed name on its next hello;
-give same-PC instances distinct names (`--harness-instance=`) anyway. The
-plugin retries with exponential backoff (1 s to 30 s).
+give same-PC instances distinct names (`--harness-instance=`) anyway.
+
+Deterministic names with SSMP instance slots: SSMP logs `[SSMP-TEST] {"event":"ssmp_instance","slot":n,...}` at
+startup (each game process on a PC gets its own slot). When the daemon receives it, the session is named
+`<name>` for slot 0 and `<name>-<slot+1>` for slot n (e.g. `pc-a`, `pc-a-2`), whatever order the processes
+connected in; a live session holding that name without the same slot is moved aside first, and slot-backed live
+sessions are never evicted by the same-machine rule. Renames are logged as `instance.renamed` events, shown as
+`ssmpSlot` in `/api/instances`, and passed to the plugin in the poll response (its `status` shows the new name).
+Without the event the fallback above applies. The plugin retries with exponential backoff (1 s to 30 s).
 
 ## Security notes
 

@@ -1,0 +1,25 @@
+// Reusable flow: two instances in one SSMP session, verified from both sides.
+//   harness flow two-player-up [--var hostInstance=pc-a] [--var clientInstance=pc-a-2] [--var hostSlot=1] [--var clientSlot=2]
+// host flow on {hostInstance} (fullSync), join flow on {clientInstance} to 127.0.0.1, then check-pair.
+{
+  "name": "two-player-up",
+  "description": "Host on {hostInstance} (slot {hostSlot}, fullSync), join from {clientInstance} (slot {clientSlot}), cross-check.",
+  "multiInstance": true,
+  "params": {
+    "host": "${hostInstance}", "client": "${clientInstance}", "hostSlot": "${hostSlot}", "clientSlot": "${clientSlot}",
+    "hostName": "${hostName}", "clientName": "${clientName}", "port": "${port}", "importAnswer": "${importAnswer}"
+  },
+  "vars": {
+    "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostSlot": 1, "clientSlot": 2,
+    "hostName": "Host", "clientName": "Client", "port": 26960, "importAnswer": "skip"
+  },
+  "steps": [
+    { "include": "host.json", "with": { "on": "${param.host}", "slot": "${param.hostSlot}", "username": "${param.hostName}",
+                                         "port": "${param.port}", "fullSync": true, "importAnswer": "${param.importAnswer}" } },
+    { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.clientName}", "slot": "${param.clientSlot}",
+                                         "importAnswer": "${param.importAnswer}" } },
+    { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}",
+                                               "hostName": "${param.hostName}", "clientName": "${param.clientName}" } }
+  ]
+}

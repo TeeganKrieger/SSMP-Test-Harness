@@ -1,0 +1,23 @@
+// Reusable flow: make sure the instance is in gameplay with a controllable hero, without starting SSMP.
+// At the main menu it closes SSMP's multiplayer menu if open and loads save {slot} from the normal (single-player)
+// save folder via save/load; already in game: nothing to load. Then stand-up.
+//   harness flow enter-game [--instance NAME] [--var slot=1]
+// For multiplayer use the host/join flows instead (they need the multiplayer save folder).
+{
+  "name": "enter-game",
+  "description": "Into gameplay (load slot {slot} from the main menu if needed, no SSMP session), hero controllable.",
+  "params": { "on": "game", "slot": "${slot}" },
+  "vars": { "slot": 1 },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: menu or gameplay (no transition)",
+      "until": [ { "path": "result.game.gameState", "op": "in", "value": [ "MAIN_MENU", "PLAYING", "PAUSED" ] },
+                 { "path": "result.game.isInSceneTransition", "value": false } ],
+      "timeoutMs": 60000, "intervalMs": 500, "saveAs": "${param._}st" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP multiplayer menu",
+      "if": { "path": "${param._}st.result.ssmp.multiplayerMenuOpen", "value": true }, "timeoutMs": 15000 },
+    { "do": "call", "on": "${param.on}", "command": "save/load", "name": "${param.on}: load save slot ${param.slot}",
+      "if": { "path": "${param._}st.result.game.gameState", "value": "MAIN_MENU" },
+      "args": { "slot": "${param.slot}", "skipIfInGame": true, "wait": true }, "timeoutMs": 120000 },
+    { "include": "stand-up.json", "with": { "on": "${param.on}" } }
+  ]
+}
