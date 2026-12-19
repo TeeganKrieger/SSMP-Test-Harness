@@ -8,7 +8,9 @@
 // registry entry" warnings, fps (perf) and net stats. God mode is on for all instances during the sweep ({god}).
 // A failing scene is recorded and the sweep continues; it stops if an instance disconnects (resume with
 // --var startAt=<scene>). Memory_* scenes are skipped unless allowMemory=true; at the end every instance loads
-// {safeScene} (default Bay_01; empty = stay). Prints one table row per scene; details in <report dir>/coverage-<ts>.md / .json (the .md
+// {safeScene} (default Bay_01; empty = stay). If the session is lost (instance gone, main menu, SSMP offline) the
+// sweep stops at once and prints the resume command; autoRecover=true runs two-/three-player-up and retries the
+// scene (up to maxRecoveries times). Prints one table row per scene; details in <report dir>/coverage-<ts>.md / .json (the .md
 // ends with a TODO list of unsynced types for the SSMP side; written after every scene).
 //   harness flow entity-coverage-sweep [--var scenes=Bone_04,Dock_03:left1] [--var sceneFile=scenes/coverage-default.txt]
 //     [--var thirdInstance=pc-a-3] [--var startAt=Greymoor_04] [--var maxScenes=5]
@@ -19,5 +21,5 @@
   "description": "Sweep scenes with 2-3 instances: synced/unsynced entities, id/hp/position mismatches, logs, fps -> coverage-<ts>.md/json.",
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "thirdInstance": "", "scenes": "", "sceneFile": "coverage-default.txt",
             "startAt": "", "maxScenes": "0", "settleMs": "3000", "loadTimeoutMs": "60000", "sceneHostTimeoutMs": "15000",
-            "god": "true", "safeScene": "Bay_01", "safeGate": "left1", "allowMemory": "false", "registry": "/srv/workspace/repos/SSMP/SSMP/SSMP/Resource/entity-registry.json" }
+            "god": "true", "autoRecover": "false", "maxRecoveries": "2", "safeScene": "Bay_01", "safeGate": "left1", "allowMemory": "false", "registry": "/srv/workspace/repos/SSMP/SSMP/SSMP/Resource/entity-registry.json" }
 }

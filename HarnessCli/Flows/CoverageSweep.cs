@@ -57,7 +57,9 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         output.WriteLine($"coverage sweep: {scenes.Count} scene(s) on {string.Join(", ", _instances)}; report {_mdPath}");
         output.WriteLine($"{"scene",-22} {"status",-8} {"host",-8} {"ents",-9} {"sync",-5} {"unsync",-6} {"idDiff",-6} {"hpDiff",-6} {"posDiff",-7} {"fps",-11} errs");
         var sw = Stopwatch.StartNew();
-        foreach (var (scene, gate) in scenes) {
+        var recoveries = 0;
+        for (var si = 0; si < scenes.Count; si++) {
+            var (scene, gate) = scenes[si];
             JsonObject row;
             try {
                 row = await SweepScene(scene, gate);
@@ -65,19 +67,52 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
                 row = new JsonObject { ["scene"] = scene, ["gate"] = gate, ["status"] = "error", ["error"] = e.Message };
             }
 
+            // Session lost (instance gone, back at the main menu, or SSMP offline, e.g. a server timeout): this scene's
+            // result is meaningless; stop (or recover and retry it) instead of failing every following scene.
+            var lostWhy = await SessionLost();
+            if (lostWhy != null) {
+                row["status"] = "session-lost";
+                row["error"] = lostWhy;
+                _scenes.Add(row);
+                output.WriteLine(RowLine(row));
+                WriteReports(sw.Elapsed, done: false);
+                if (Var("autoRecover", "false") == "true" && recoveries < IntVar("maxRecoveries", 2)) {
+                    recoveries++;
+                    var flow = _instances.Count > 2 ? "three-player-up" : "two-player-up";
+                    output.WriteLine($"session lost at {scene} ({lostWhy}); autoRecover {recoveries}: running {flow}");
+                    var fv = new Dictionary<string, string> { ["hostInstance"] = _instances[0], ["clientInstance"] = _instances[1] };
+                    if (_instances.Count > 2) fv["thirdInstance"] = _instances[2];
+                    var result = await Program.RunFlowInline(backend, flow, fv, output);
+                    if (result == "passed" && await SessionLost() == null) {
+                        if (god) {
+                            foreach (var i in _instances) await Call(i, "hero/godmode", new JsonObject { ["on"] = true }, 10000);
+                        }
+
+                        output.WriteLine($"recovered; retrying {scene}");
+                        _scenes.Remove(row);
+                        si--;
+                        continue;
+                    }
+
+                    output.WriteLine($"recovery {flow}: {result}");
+                }
+
+                output.WriteLine($"SESSION LOST at {scene}: {lostWhy}. Stopping. Resume with:");
+                output.WriteLine($"  harness flow entity-coverage-sweep --var startAt={scene}" +
+                                 string.Concat(vars.Where(kv => kv.Value.Length > 0 && (kv.Key is "scenes" || (kv.Key == "sceneFile" && Var("scenes").Length == 0) || kv.Key is "thirdInstance" or "hostInstance" or "clientInstance" or "settleMs"))
+                                     .Select(kv => $" --var {kv.Key}={(kv.Value.Contains(' ') ? "\"" + kv.Value + "\"" : kv.Value)}")));
+                _stoppedEarly = true;
+                break;
+            }
+
             _scenes.Add(row);
             output.WriteLine(RowLine(row));
             WriteReports(sw.Elapsed, done: false);
-            var lost = await LostInstances();
-            if (lost.Count > 0) {
-                output.WriteLine($"instance(s) lost: {string.Join(", ", lost)}; stopping (resume with --var startAt=<next scene>)");
-                break;
-            }
         }
 
         // Leave everyone in a safe, ordinary room (memory/boss rooms can trap a client on the way out).
         var safe = Var("safeScene", "Bay_01");
-        if (safe.Length > 0) {
+        if (safe.Length > 0 && !_stoppedEarly) {
             foreach (var i in _instances) {
                 var r = await Call(i, "scene/load", new JsonObject { ["scene"] = safe, ["gate"] = Var("safeGate", "left1") }, IntVar("loadTimeoutMs", 60000));
                 if ((bool?) r["ok"] != true) output.WriteLine($"{i}: could not load safe scene {safe}: {ErrorText(r)}");
@@ -419,6 +454,29 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
     private IEnumerable<JsonObject> TopTypes() =>
         _unsyncedTypes.Values.OrderByDescending(t => ((JsonArray) t["scenes"]!).Count).ThenByDescending(t => (int) t["count"]!)
             .ThenBy(t => (string?) t["name"], StringComparer.Ordinal);
+
+    private bool _stoppedEarly;
+
+    /// <summary>Why the multiplayer session is gone (instance disconnected, main menu, SSMP not connected), or null.</summary>
+    private async Task<string?> SessionLost() {
+        var lost = await LostInstances();
+        if (lost.Count > 0) return $"instance(s) disconnected from the harness: {string.Join(", ", lost)}";
+        var why = new List<string>();
+        foreach (var i in _instances) {
+            var st = await Call(i, "status", null, 15000);
+            if ((bool?) st["ok"] != true) {
+                why.Add($"{i}: status failed ({ErrorText(st)})");
+                continue;
+            }
+
+            var gs = (string?) st["result"]?["game"]?["gameState"];
+            if (gs == "MAIN_MENU") why.Add($"{i}: at the main menu");
+            else if (st["result"]?["ssmp"]?["present"] is JsonValue p && (bool?) p == true && (bool?) st["result"]?["ssmp"]?["connected"] != true)
+                why.Add($"{i}: SSMP not connected");
+        }
+
+        return why.Count > 0 ? string.Join("; ", why) : null;
+    }
 
     private async Task<List<string>> LostInstances() {
         var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToHashSet();
