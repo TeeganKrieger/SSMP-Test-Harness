@@ -58,7 +58,7 @@ test.
 | `SSMPTestHarness/` | BepInEx 5 plugin (netstandard2.1). Soft dependency on SSMP (reflection only). |
 | `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
 | `SSMPTestHarness/Shared/` | Unity-free logic (UI row labels, geometry, ASCII grid) compiled into both; `harness selftest` tests it. |
-| `flows/` | Reusable, state-verified flows (`harness flow NAME`): to-main-menu, open-multiplayer, host, join, walk-test, reset, quit. Shipped next to the binary. |
+| `flows/` | Reusable, state-verified flows (`harness flow NAME`, list: `harness flows`). Shipped next to the binary. |
 | `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
 | `docs/nginx-ssmp-harness.conf` | Example nginx site (exposes only `/agent/`). |
 | `docs/ssmp-harness.service` | Example systemd user unit for the daemon. |
@@ -201,13 +201,16 @@ marked `"multiInstance": true` such as `two-player-up` take instance names from 
 like a one-step scenario, writes a report (`<report dir>/flow-<name>-<ts>.json`) and prints a single line
 (`PASSED flow host on pc-a (21.4s)  report: ...`, failures add the failing step and assertion); exit codes as for
 `run`. Every flow checks its result through `status`, `ssmp/status` and events, with timeouts; none uses screenshots.
+`harness flows` lists flows with their vars; `harness flows NAME` shows a flow's notes and every var it really uses
+(including those of included flows). A `--var` that the flow (or scenario) does not reference is rejected with the
+list of valid names instead of being ignored.
 
 | Flow | Vars (defaults) | Does / verifies |
 | --- | --- | --- |
 | `to-main-menu` | | From anywhere: release inputs; in game `menu/main` (save); `ssmp/disconnect stopServer=true`; close SSMP's multiplayer menu. Waits for `MAIN_MENU`, not connected, not hosting, menu closed, and `ssmp.saveFolder != "multiplayer"` (with SSMP's `SeparateMultiplayerSaves` the default folder is active again; SSMP also logs `save_location_changed active=default`). |
 | `open-multiplayer` | `importAnswer=skip` (`yes`\|`no`\|`skip`) | At the main menu, `ssmp/open-menu` (SSMP's own "Start Multiplayer" handler, no menu navigation). Waits for `multiplayerMenuOpen` and, with separate saves, `saveFolder == "multiplayer"`. If SSMP shows its one-time "copy your saves" dialog (`save_import_prompt` event) it is answered via `ui/click` YES/NO, or left open (`skip`). The menu's tab content loads asynchronously, so the flow returns only after `ui/wait` saw the UI stable (and CONNECT/HOST present). |
-| `host` | `slot=1`, `username=Host`, `port=26960`, `fullSync` (unchanged), `importAnswer` | `to-main-menu` → `open-multiplayer` → `ssmp/host path=ui` (SSMP's Host-button handler; save folder gating; SSMP's slot selection, slot picked) → waits for `PLAYING` in a gameplay scene, hero present, connected and hosting, menu gone. With separate multiplayer saves the slot must hold a save in the *multiplayer* folder (`importAnswer=yes` on first use, or `/mpsaves import`); otherwise the step fails with `slot_unusable` and backs out of the slot screen. |
-| `join` | `address=127.0.0.1`, `port=26960`, `username=Client`, `slot=2`, `importAnswer` | Same with `ssmp/connect path=ui`; without full sync SSMP then shows its slot selection and `slot` is picked. |
+| `host` | `slot=1`, `username=Host`, `port=26960`, `fullSync` (unchanged), `importAnswer` | `to-main-menu` → `open-multiplayer` → `ssmp/host path=ui` (SSMP's Host-button handler; save folder gating; SSMP's slot selection, slot picked) → waits until connected and hosting → `get-controllable` (an empty slot starts a new game) → verifies `PLAYING` in a gameplay scene, hero present, connected and hosting, menu gone. With separate multiplayer saves the slot must hold a save in the *multiplayer* folder (`importAnswer=yes` on first use, or `/mpsaves import`); otherwise the step fails with `slot_unusable` and backs out of the slot screen. |
+| `join` | `address=127.0.0.1`, `port=26960`, `username=Client`, `slot=2`, `importAnswer` | Same with `ssmp/connect path=ui`; without full sync SSMP then shows its slot selection and `slot` is picked. Then `get-controllable`: with full sync a new player starts a new game (Opening_Sequence cutscene, Tut_01 bind prompt). |
 | `stand-up` | | Waits for gameplay with a hero; if `hero.atBench`, presses right (once more if still sitting); waits until `acceptingInput` and not at the bench. After hosting/joining the hero usually spawns sitting on a bench. |
 | `walk-test` | `walkMs=1500` | `stand-up`, then holds right, then left; asserts the hero's x increased, then decreased. Needs room both ways. |
 | `difficulty` | `preset=assist` (`normal`\|`easy`\|`assist`\|`story`\|`reset`) or `setting` + `value` | `/difficulty <preset>` or `/difficulty set <setting> <value>`; asserts `difficulty_set` (source command, preset matches; `reset` → `normal`) and, when connected, `difficulty_applied`. |
@@ -216,8 +219,13 @@ like a one-step scenario, writes a report (`<report dir>/flow-<name>-<ts>.json`)
 | `reset` | | `input/clear`, time scale 1, `/difficulty reset` (sent while still connected, so the server gets it), then `to-main-menu`. |
 | `quit` | | `game/quit`, then waits until the instance's harness session is gone (the plugin says goodbye). |
 | `enter-game` | `slot=1` | Into gameplay without SSMP: at the main menu closes SSMP's multiplayer menu if open and loads `slot` from the normal save folder (`save/load`); in game it loads nothing. Then `stand-up`. Used by scenarios that only need gameplay (`smoke`, `nav-smoke`). |
-| `check-pair` | `hostInstance=pc-a`, `clientInstance=pc-a-2`, `hostName=Host`, `clientName=Client` | Both connected, host still hosting, each lists the other in `ssmp/players`, and the host is still connected 2 s later (catches a join that silently kicked the host's own client). |
-| `two-player-up` | `hostInstance`, `clientInstance`, `hostSlot=1`, `clientSlot=2`, `hostName`, `clientName`, `port`, `importAnswer` | `host` on hostInstance (fullSync), `join` on clientInstance to 127.0.0.1, then `check-pair`. Runs across two instances: `harness flow two-player-up` (no `--instance`). |
+| `check-pair` | `hostInstance=pc-a`, `clientInstance=pc-a-2`, `hostUsername=Host`, `clientUsername=Client` | Both connected, host still hosting, each lists the other in `ssmp/players`, and the host is still connected 2 s later (catches a join that silently kicked the host's own client). |
+| `two-player-up` | `hostInstance=pc-a`, `clientInstance=pc-a-2`, `hostSlot=1`, `clientSlot=2`, `hostUsername=Host`, `clientUsername=Client`, `port=26960`, `importAnswer=skip`, `controllableTimeoutMs=180000` | `host` on hostInstance (fullSync), `join` on clientInstance to 127.0.0.1, then `check-pair`. Runs across two instances: `harness flow two-player-up --var hostUsername=Saltymate8 --var clientUsername=Fiance` (no `--instance`). |
+| `get-controllable` | `controllableTimeoutMs=180000` | Until gameState `PLAYING`, not `Opening_Sequence`, hero present and accepting input (or on a bench), via `waitFor` + `meanwhile`: during a cutscene (gameState `CUTSCENE` or scene `Opening_Sequence`) 3 Submit presses of 200 ms then one 2.5 s hold; in `Tut_01` without input and health ≤ 2 (the "Bind" prompt of a new game) holds Cast (bind) 1.5 s; then `stand-up`. `host` and `join` end with it (with full sync a new player starts a new game). |
+| `same-scene` | `hostInstance`, `clientInstance`, `scene=""`, `gate=""`, `hostUsername`, `clientUsername` | Host runs `load-scene` (if `scene` is set), `/set allowteleport true`, client `/tp {hostUsername}`; waits until both are in the scene and the host lists the client as in its scene. |
+| `sync-check` | same as `same-scene`, `damage=1` | `same-scene`, then both `entities` lists hold the same ssmpIds with equal hp (`sameItems`); the client hits the host's first scene-host entity → within 2 s hp lower and equal on both; the host hits it → equal on both within 2 s. |
+| `health-scaling-check` | same as `same-scene`, `enemyPercent=50`, `expectedEnemyFactor=1.5`, `leaveScene=""`, `leaveGate=""` | `/set enemyhpscaling true`, `enemyhppercent`, `hpscaledown true`; `same-scene`; `/enemyhp` on both → `health_scale_state` players 2, `enemyFactor` ≈ expected (pass both vars; no arithmetic); hp equal on both. Client leaves (`scene/load leaveScene/leaveGate`, or walks out through `gate`) → host `health_scaled` players 1 factor 1 with `newHp == baseHp`, `/enemyhp` → factor 1. |
+| `boss-candidates` | `bossPattern=defeat\|boss\|killed` | Read-only: prints PlayerData bool (and int) fields matching the pattern as `name = value` lines (`false` = not defeated), to pick a live boss. Arenas may also depend on `scenedata/get`. |
 | `goto-gate` | `gate=right1` | `stand-up`, `hero/goto {gate}`, asserts the scene changed and the hero is back in gameplay. |
 
 Use flows from scenarios with `{"include": "flow:host", "with": {"on": "host", "slot": "${hostSlot}"}}` (see
@@ -270,27 +278,39 @@ noInput, ...), `terrain` (`{x,y,w,h}` boxes; `{poly:[[x,y],...]}` / `{line:[...]
 Douglas-Peucker at `simplify=0.25`; `oneWay`), `hazards`, `transitions`, `interactables`, `enemies` (bounds, hp,
 `ssmpId`), `players`. Coordinates are world units (the hero is about 1 unit wide and 2.5 tall).
 
-`hero/goto` is a greedy controller, not a path finder. It holds Left/Right toward the target and jumps (≈0.45 s
-press) when:
+`hero/goto` is a greedy controller, not a path finder. It holds Left/Right toward the target and makes full-height
+jumps when:
 
-* a solid wall is right ahead,
+* a solid wall is right ahead (within 0.5 units, so the whole rise happens at the wall),
 * there is no ground ahead and the target is further on,
 * the target is above and close,
 * or progress stalls.
+
+Jump height comes from the hero's own fields (decompiled `HeroController.Jump`/`FixedUpdate`): while Jump is held,
+each FixedUpdate sets velocity.y = `JUMP_SPEED` for `JUMP_STEPS`+1 steps, then the hero rises ballistically under
+|`Physics2D.gravity.y`| × `DEFAULT_GRAVITY`; releasing Jump early (after `JUMP_STEPS_MIN`) halves the upward speed.
+So Jump is held until the computed apex (`(JUMP_STEPS+1)·dt + JUMP_SPEED/g`, plus 50 ms), and the max height is
+`JUMP_SPEED·(JUMP_STEPS+1)·dt + JUMP_SPEED²/(2g)` (`Shared/JumpPhysics.cs`). The values are read at runtime (they
+are prefab data, not in the DLL) and returned as `physics` (`maxJumpHeight`, `jumpHoldSeconds`, `jumpSpeed`,
+`jumpSteps`, `gravity`, `hasWalljump`, `hasDoubleJump`). On a wall in the air (wall sliding/clinging/touching) with
+a wall ahead or the target above, it wall-jumps (if `PlayerData.hasWalljump`) while still holding toward the wall,
+so it kicks off and comes back higher.
 
 It stops once x is within `tolerance` (default 0.5), mid-air included, unless `y` is given (then also within
 max(tolerance, 1.5) of y and on the ground). Progress means the remaining distance shrank by 0.3; without progress it
 jumps (when on the ground, up to two times), and gives up with `stuck` after 3 s once the jumps are used, or after
 5 s in any case (e.g. clinging to a wall or wedged mid-air, where the old version ran into the timeout). The reason
 comes from terrain probes, e.g. `stuck: no progress for 5.0s; blocked by a wall at x≈21 higher than a jump; on a
-lower level than the start (y 18.9 vs 22.6); hanging on a wall`; `timeout` messages carry the same hint. The
+lower level than the start (y 18.9 vs 22.6); hanging on a wall`; with the jump physics known it adds e.g.
+`(max jump ≈ 4.6 units: should be jumpable (take-off/ledge problem?))` or `too high for a single jump`, and
+`no wall jump ability` / `2 wall jump(s) tried`; `timeout` messages carry the same hint. The
 error's `details` carry start/final position and jumps. With `failIfNotReached=false` it returns `reached:false`.
 The progress rules live in `Shared/GotoProgress.cs`; `harness selftest` replays the in-game failure trace.
 
 `{gate}` walks 3 units past a left/right gate, onto the centre of a bottom gate, presses Up at a door, or jumps
 under a top gate. It then waits until the new scene is entered.
 
-It does not: plan routes, use wall jumps, double jumps, dashes or the harpoon, avoid hazards or enemies, or know
+It does not: plan routes, use double jumps, dashes or the harpoon, avoid hazards or enemies, or know
 about moving platforms. Check the map first and use intermediate `x` targets.
 
 ### Local API (`/api`, loopback only)
@@ -332,7 +352,11 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `ui/wait` | `stableMs=400`, `anyText?` (array of substrings), `text?` | Waits until the set of visible clickable elements is unchanged for `stableMs` (and one matching `anyText`/`text` is present); returns the list. Use after opening menus whose content loads asynchronously. |
 | `ui/click` | `text`, `label?`, `exact=false`, `index?` | `label` restricts to elements whose row label / row text contains it (e.g. `{"label":"Damage dealt","text":">"}` for a stepper). Case-insensitive substring match (a single whole-text match wins), or `exact`. Sends pointer enter/down/up/click/exit through `ExecuteEvents` (SSMP's `ButtonComponent` fires on pointer-up while hovered; Unity Buttons on click); falls back to `Button.onClick` / submit. `not_found` and `ambiguous` errors list the candidates in `error.details.candidates`. |
 | `time` | `scale?` (0.05–10) | Gets/sets `TimeManager.DebugTimeScale`. Speeds up waits; may affect SSMP timing, use with care. |
-| `events` | `since=0`, `limit=500`, `kind?`, `contains?` | The plugin's local ring buffer (everything, regardless of push policy). |
+| `events` | `limit=500`, `since?`, `kind?`, `contains?` | The plugin's local ring buffer (everything, regardless of push policy). Without `since`: the newest `limit` matching events (tail); with `since`: the `limit` events after it (page on with `lastSeq`). Always ascending; `truncated` says whether more matched. |
+| `playerdata/get` | `names?` (exact), `match?` (regex, case-insensitive), `type?` (`bool`\|`int`\|`float`\|`string`) | PlayerData public fields (the game's own storage; `GetBool`/`GetInt` read the same fields): `values {name: value}`, lists/complex values summarised (`TypeName (count 3)` for collections). Without names/match: all simple fields. E.g. `{"match": "^defeated\|Defeated", "type": "bool"}`. |
+| `playerdata/set` | `values {name: value}`, `allowDefaultSaves=false` | In memory only via `SetBool`/`SetInt`/`SetFloat`/`SetString` (all checked first, all or nothing); the game saves it normally. **Refused unless SSMP's separate multiplayer save folder is active** (`separateSaves` and `saveFolder=multiplayer`); `allowDefaultSaves=true` overrides that and is **dangerous** (the change lands in the user's normal save slot on the next save). Returns before/after. |
+| `scenedata/get` | `scene?` (default current, `*` all), `match?` (regex on the id), `type?` (`bool`\|`int`) | `SceneData.instance.PersistentBools`/`PersistentInts` items (`PersistentBoolItem` etc. state per scene, e.g. boss arena gates): `scene`, `id`, `type`, `value`, `semiPersistent`, `mutator`. |
+| `scenedata/set` | `scene?`, `values {id: bool\|int}`, `allowDefaultSaves=false` | Same safety rule. Updates the item or creates it (`SetValue`). Scene objects read these on load: reload the scene to see the effect. |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
 | `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
 | `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`, `multiplayerMenuOpen`, `saveFolder` (`multiplayer`/`default`, SSMP's separate save folder), `saveDir`, `separateSaves`, `importPrompted`. |
@@ -383,7 +407,7 @@ JSON with `//` comments and trailing commas allowed.
   "name": "ssmp-teleport",
   "description": "...",
   "instances": { "host": "pc-a", "client": "pc-a-2" },   // role -> instance name; override with --instance role=name
-  "vars": { "hostName": "Host", "tolerance": 3 },          // override with --var key=value
+  "vars": { "hostUsername": "Host", "tolerance": 3 },          // override with --var key=value
   "timeoutMs": 600000,                                     // whole scenario (teardown gets its own 3 min)
   "defaults": { "callTimeoutMs": 30000, "waitTimeoutMs": 60000, "pollIntervalMs": 500 },
   "setup":    [ /* steps */ ],
@@ -405,7 +429,7 @@ object with `steps`), resolved relative to the including file.
 | --- | --- | --- |
 | `waitInstances` | `on?` (roles, default all), `timeoutMs=120000` | all instances connected / instance list |
 | `call` | `on` (role, instance name, or array), `command`, `args`, `expect` (assertions), `allowError` | command ok (unless `allowError`) and expectations hold. Saves the response `{ok, result, error, ...}`; with an `on` array: `{role: response}` |
-| `waitFor` | `on`, `command`, `args`, `until` (assertions), `timeoutMs`, `intervalMs` | polls until all `until` assertions hold. Multi-target subject is `{role: response}` |
+| `waitFor` | `on`, `command`, `args`, `until` (assertions), `timeoutMs`, `intervalMs`, `meanwhile` | polls until all `until` assertions hold. Multi-target subject is `{role: response}`. `meanwhile`: `[{when, command, args?, on?, timeoutMs?, name?}]`; after each failed poll the first entry whose `when` (assertion or array, against the poll result) holds is run (e.g. press Submit while a cutscene plays); actions taken are listed in the result's `meanwhile` |
 | `waitEvent` | `on` (role / instance / `ssmp-server` / `*`), `match`, `where`, `since`, `count=1`, `timeoutMs` | a matching event arrives. Saves the event (or array if `count` > 1) |
 | `expectNoEvent` | `on`, `match`, `where`, `since`, `withinMs=5000` | no matching event within the window |
 | `assert` | `that` (assertions against the context) | all hold |
@@ -445,7 +469,12 @@ instances in one `waitFor`). Optional `tolerance`, `message`.
 Ops: `eq` (default), `ne`, `gt`, `gte`, `lt`, `lte` (numbers, numeric strings compare numerically), `approx`
 (numbers within `tolerance`, default 0.01; objects with `x`/`y` within Euclidean distance `tolerance`), `exists`,
 `notExists`, `contains`, `notContains` (substring, case-insensitive; array element; object key), `matches`
-(regex), `in` (value in array), `truthy`, `falsy`.
+(regex), `in` (value in array), `truthy`, `falsy`, `sameItems`.
+
+`sameItems`: path and value/valuePath are arrays of objects matched by `key` (items without it are ignored) with
+equal `fields`, e.g. `{"path": "host.result.entities", "op": "sameItems", "valuePath": "client.result.entities",
+"key": "ssmpId", "fields": ["hp"]}`; the actual value lists the differences (`ssmpId=9 only on the left`,
+`ssmpId=7: hp 30 vs 29`). Combinators: `{"any": [assertions]}`, `{"all": [...]}` (optional `message`).
 
 ### Paths
 
@@ -512,7 +541,10 @@ Deterministic names with SSMP instance slots: SSMP logs `[SSMP-TEST] {"event":"s
 startup (each game process on a PC gets its own slot). When the daemon receives it, the session is named
 `<name>` for slot 0 and `<name>-<slot+1>` for slot n (e.g. `pc-a`, `pc-a-2`), whatever order the processes
 connected in; a live session holding that name without the same slot is moved aside first, and slot-backed live
-sessions are never evicted by the same-machine rule. Renames are logged as `instance.renamed` events, shown as
+sessions are never evicted by the same-machine rule. If a newer process announces a slot that a live-looking
+session still holds (a killed game whose long-poll has not timed out yet), the newer process wins: SSMP gives a slot
+to one running game at a time (`instance.slotConflict` event, `resolution`); the superseded process cannot take it
+back for 2 minutes. Renames are logged as `instance.renamed` events, shown as
 `ssmpSlot` in `/api/instances`, and passed to the plugin in the poll response (its `status` shows the new name).
 Without the event the fallback above applies. The plugin retries with exponential backoff (1 s to 30 s).
 

@@ -1,0 +1,19 @@
+// Reusable flow: list boss-related PlayerData flags of the loaded save (e.g. to find a boss that is still alive
+// for teleport-refusal or boss health scaling tests). Read-only. Needs a loaded game (PlayerData of the save).
+// false = not defeated yet. Boss arenas may additionally depend on SceneData items: harness call NAME scenedata/get
+// '{"scene":"<arena scene>"}'.
+//   harness flow boss-candidates [--instance NAME] [--var bossPattern="defeat|boss"]
+{
+  "name": "boss-candidates",
+  "description": "Print PlayerData flags matching {bossPattern} (defeat/boss flags) with their values (read-only).",
+  "params": { "on": "game", "pattern": "${bossPattern}" },
+  "vars": { "bossPattern": "defeat|boss|killed" },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: in game (save loaded)",
+      "until": [ { "path": "result.hero", "op": "exists" } ], "timeoutMs": 30000 },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData flags /${param.pattern}/",
+      "args": { "match": "${param.pattern}", "type": "bool" }, "print": "result.values" },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: boss-related counters",
+      "args": { "match": "${param.pattern}", "type": "int" }, "print": "result.values", "optional": true }
+  ]
+}

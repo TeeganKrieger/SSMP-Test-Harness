@@ -1,7 +1,7 @@
 // Shared bring-up: both game instances in-game and connected to one SSMP server, built from the reusable flows
 // (flows/host.json, flows/join.json). Included by the SSMP scenarios with {"include": "common/bringup.json"}.
 // Uses these scenario vars:
-//   hostName, clientName   SSMP usernames (also the /tp and /difficulty targets)
+//   hostUsername, clientUsername   SSMP usernames (also the /tp and /difficulty targets)
 //   hostSlot, clientSlot   save slots (1-4) to pick in SSMP's save selection (multiplayer save folder)
 //   ssmpPort               SSMP UDP port (default 26960)
 //   fullSync               SSMP "full synchronisation" (entity sync, health scaling and boss detection need it)
@@ -23,11 +23,11 @@
   { "include": "flow:join", "if": "${standalone}",
     "skip": [ { "path": "bringupHost.result.ssmp.connected", "value": true },
               { "path": "bringupHost.result.game.gameState", "value": "PLAYING" } ],
-    "with": { "on": "host", "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${hostName}",
+    "with": { "on": "host", "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${hostUsername}",
               "slot": "${hostSlot}", "importAnswer": "${importAnswer}" } },
   // With a standalone server nobody is authorized; authorize the host player from the console so it can run
   // admin commands (/set, /tp <a> <b>). Difficulty is client-owned and needs no authorization.
-  { "do": "ssmpServer", "if": "${standalone}", "action": "input", "line": "auth ${hostName}" },
+  { "do": "ssmpServer", "if": "${standalone}", "action": "input", "line": "auth ${hostUsername}" },
 
   // --- in-game host (default) ---
   { "include": "flow:host", "skip": { "any": [
@@ -35,22 +35,22 @@
       [ { "path": "bringupHost.result.ssmp.hostingServer", "value": true },
         { "path": "bringupHost.result.ssmp.connected", "value": true },
         { "path": "bringupHost.result.game.gameState", "value": "PLAYING" } ] ] },
-    "with": { "on": "host", "slot": "${hostSlot}", "username": "${hostName}", "port": "${ssmpPort}",
+    "with": { "on": "host", "slot": "${hostSlot}", "username": "${hostUsername}", "port": "${ssmpPort}",
               "fullSync": "${fullSync}", "importAnswer": "${importAnswer}" } },
 
   // --- client ---
   { "include": "flow:join",
     "skip": [ { "path": "bringupClient.result.ssmp.connected", "value": true },
               { "path": "bringupClient.result.game.gameState", "value": "PLAYING" } ],
-    "with": { "on": "client", "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${clientName}",
+    "with": { "on": "client", "address": "${connectAddress}", "port": "${ssmpPort}", "username": "${clientUsername}",
               "slot": "${clientSlot}", "importAnswer": "${importAnswer}" } },
 
   // Both sides must see each other and the host must still be connected (a join can silently kick the host's own
   // client). With a standalone server the "host" role is a plain client, so only the players check applies.
   { "include": "flow:check-pair", "skip": "${standalone}",
-    "with": { "host": "host", "client": "client", "hostName": "${hostName}", "clientName": "${clientName}" } },
+    "with": { "host": "host", "client": "client", "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}" } },
   { "do": "waitFor", "on": ["host", "client"], "command": "ssmp/players", "name": "standalone: both see each other",
     "if": "${standalone}",
-    "until": [ { "path": "host.result.players[?username=${clientName}]", "op": "exists" },
-               { "path": "client.result.players[?username=${hostName}]", "op": "exists" } ], "timeoutMs": 30000 }
+    "until": [ { "path": "host.result.players[?username=${clientUsername}]", "op": "exists" },
+               { "path": "client.result.players[?username=${hostUsername}]", "op": "exists" } ], "timeoutMs": 30000 }
 ]

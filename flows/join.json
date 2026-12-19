@@ -1,10 +1,11 @@
 // Reusable flow: join an SSMP server through the multiplayer menu's Connect-button path.
 //   harness flow join [--instance NAME] [--var address=127.0.0.1] [--var port=26960] [--var username=Client] [--var slot=2]
 // to-main-menu -> open-multiplayer -> ssmp/connect path=ui (SSMP's Connect handler: save folder gating; without full
-// sync SSMP then shows its slot selection and {slot} is picked) -> wait until PLAYING in a gameplay scene, connected.
+// sync SSMP then shows its slot selection and {slot} is picked) -> connected -> get-controllable (with full sync a
+// new player starts a new game: opening cutscene, Tut_01 bind prompt) -> verify PLAYING, connected.
 {
   "name": "join",
-  "description": "From anywhere: main menu, multiplayer menu, connect to {address}:{port}; ends in gameplay.",
+  "description": "From anywhere: main menu, multiplayer menu, connect to {address}:{port}; ends in gameplay, hero controllable.",
   "params": {
     "on": "game", "address": "${address}", "port": "${port}", "username": "${username}", "slot": "${slot}",
     "importAnswer": "${importAnswer}"
@@ -19,6 +20,10 @@
         "path": "ui", "address": "${param.address}", "port": "${param.port}", "username": "${param.username}",
         "slot": "${param.slot}", "wait": true
       }, "timeoutMs": 90000 },
+    { "do": "waitFor", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: connected",
+      "until": [ { "path": "result.connected", "value": true } ], "timeoutMs": 120000, "intervalMs": 1000 },
+    // A new player with full sync starts a new game (opening cutscene, Tut_01 bind prompt): get through it.
+    { "include": "get-controllable.json", "with": { "on": "${param.on}" } },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: connected, in gameplay",
       "until": [
         { "path": "result.game.gameState", "value": "PLAYING" },
@@ -26,6 +31,6 @@
         { "path": "result.hero", "op": "exists" },
         { "path": "result.ssmp.connected", "value": true },
         { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true }
-      ], "timeoutMs": 120000, "intervalMs": 1000 }
+      ], "timeoutMs": 30000, "intervalMs": 1000 }
   ]
 }

@@ -10,7 +10,7 @@
   { "id": "join", "do": "call", "if": "${testScene}", "on": "client", "command": "scene/load", "name": "client joins via scene/load",
     "args": { "scene": "${testScene}", "gate": "${testGate}" }, "timeoutMs": 60000 },
   { "id": "joinTp", "do": "call", "skip": "${testScene}", "on": "client", "command": "ssmp/command", "name": "client joins via /tp",
-    "args": { "text": "/tp ${hostName}" } },
+    "args": { "text": "/tp ${hostUsername}" } },
   { "do": "waitFor", "on": ["host", "client"], "command": "status", "name": "both in the same scene",
     "until": [
       { "path": "client.result.game.scene", "valuePath": "host.result.game.scene" },
@@ -18,5 +18,5 @@
       { "path": "client.result.game.hasFinishedEnteringScene", "value": true }
     ], "timeoutMs": 60000, "intervalMs": 1000 },
   { "do": "waitFor", "on": "host", "command": "ssmp/players", "name": "host sees client in its scene",
-    "until": [ { "path": "result.players[?username=${clientName}].isInLocalScene", "value": true } ], "timeoutMs": 20000 }
+    "until": [ { "path": "result.players[?username=${clientUsername}].isInLocalScene", "value": true } ], "timeoutMs": 20000 }
 ]

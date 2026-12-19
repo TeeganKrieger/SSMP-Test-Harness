@@ -1,0 +1,50 @@
+// Reusable flow: entity sync between two connected instances. same-scene (host loads {scene}/{gate}, client /tp's
+// to it), then: both list the same ssmpIds with equal hp; the CLIENT hits one entity (the host's first scene-host
+// entity) and hp matches on both within 2 s and went down; then the HOST hits it, same check.
+//   harness flow sync-check --var scene=<scene with enemies> --var gate=<gate> [--var damage=1]
+//   [--var hostInstance=pc-a] [--var clientInstance=pc-a-2] [--var hostUsername=Host] [--var clientUsername=Client]
+// Pick an entity that survives 2 x {damage}; enemy HP scaling changes hp, switch it off first if that matters.
+{
+  "name": "sync-check",
+  "description": "Both list the same ssmpIds/hp; a hit from the client, then from the host, shows the same hp on both within 2 s.",
+  "multiInstance": true,
+  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "gate": "${gate}",
+              "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "damage": "${damage}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "", "hostUsername": "Host",
+            "clientUsername": "Client", "damage": 1 },
+  "steps": [
+    { "include": "same-scene.json", "with": { "host": "${param.host}", "client": "${param.client}", "scene": "${param.scene}",
+        "gate": "${param.gate}", "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}" } },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "args": { "includeDead": false },
+      "name": "same ssmpIds with equal hp on both", "saveAs": "${param._}ents",
+      "until": [
+        { "path": "${param.host}.result.entities[?ssmpRole=host]", "op": "exists", "message": "host is scene host of a synced entity" },
+        { "path": "${param.host}.result.entities", "op": "sameItems", "valuePath": "${param.client}.result.entities",
+          "key": "ssmpId", "fields": [ "hp" ] }
+      ], "timeoutMs": 15000, "intervalMs": 1000 },
+    { "do": "log", "message": "target: ${${param._}ents.${param.host}.result.entities[?ssmpRole=host].name} ssmpId ${${param._}ents.${param.host}.result.entities[?ssmpRole=host].ssmpId} hp ${${param._}ents.${param.host}.result.entities[?ssmpRole=host].hp}" },
+
+    { "do": "call", "on": "${param.client}", "command": "entities/damage", "name": "${param.client} hits the entity",
+      "saveAs": "${param._}hitC",
+      "args": { "ssmpId": "${${param._}ents.${param.host}.result.entities[?ssmpRole=host].ssmpId}", "amount": "${param.damage}",
+                "method": "hit", "ignoreInvulnerable": true } },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "after the client's hit: hp equal on both and lower",
+      "saveAs": "${param._}afterC",
+      "until": [
+        { "path": "${param.host}.result.entities[?ssmpId=${${param._}hitC.result.target.ssmpId}].hp", "op": "lt",
+          "value": "${${param._}ents.${param.host}.result.entities[?ssmpRole=host].hp}" },
+        { "path": "${param.client}.result.entities[?ssmpId=${${param._}hitC.result.target.ssmpId}].hp",
+          "valuePath": "${param.host}.result.entities[?ssmpId=${${param._}hitC.result.target.ssmpId}].hp" }
+      ], "timeoutMs": 2000, "intervalMs": 250 },
+
+    { "do": "call", "on": "${param.host}", "command": "entities/damage", "name": "${param.host} hits the entity",
+      "saveAs": "${param._}hitH",
+      "args": { "ssmpId": "${${param._}hitC.result.target.ssmpId}", "amount": "${param.damage}", "method": "hit", "ignoreInvulnerable": true },
+      "expect": [ { "path": "result.hpAfter", "op": "lt", "valuePath": "result.hpBefore" } ] },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "after the host's hit: hp equal on both",
+      "until": [
+        { "path": "${param.host}.result.entities[?ssmpId=${${param._}hitC.result.target.ssmpId}].hp", "value": "${${param._}hitH.result.hpAfter}" },
+        { "path": "${param.client}.result.entities[?ssmpId=${${param._}hitC.result.target.ssmpId}].hp", "value": "${${param._}hitH.result.hpAfter}" }
+      ], "timeoutMs": 2000, "intervalMs": 250 }
+  ]
+}

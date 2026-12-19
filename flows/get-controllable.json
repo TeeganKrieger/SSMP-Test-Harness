@@ -1,0 +1,41 @@
+// Reusable flow: get from wherever the game put us (new-game opening, cutscene, Tut_01 bind prompt, bench) to a
+// controllable hero. With SSMP full sync a NEW player starts a new game: the Opening_Sequence cutscene (gameState
+// CUTSCENE), then Tut_01 where Hornet lies at 1 HP with a "Bind" prompt (acceptingInput false).
+// What worked by hand (and what this does while the hero is not controllable yet):
+//   - cutscene (gameState CUTSCENE or scene Opening_Sequence): a few 200 ms Submit presses, then one 2.5 s hold;
+//   - Tut_01, no input, health <= 2: hold Cast (bind) for 1.5 s;
+// repeated until gameState PLAYING with a hero that accepts input (or sits on a bench), then stand-up.
+//   harness flow get-controllable [--instance NAME] [--var controllableTimeoutMs=180000]
+{
+  "name": "get-controllable",
+  "description": "Skip opening cutscenes (Submit presses/holds), bind at the Tut_01 prompt, stand up: hero controllable.",
+  "params": { "on": "game", "timeoutMs": "${controllableTimeoutMs}" },
+  "vars": { "controllableTimeoutMs": 180000 },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: past cutscenes and prompts",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" },
+        { "path": "result.hero", "op": "exists" },
+        { "path": "result.game.isInSceneTransition", "value": false },
+        { "any": [ { "path": "result.hero.acceptingInput", "value": true }, { "path": "result.hero.atBench", "value": true } ],
+          "message": "hero accepts input (or sits on a bench)" }
+      ],
+      "meanwhile": [
+        { "name": "skip cutscene (3 Submit presses, then a 2.5 s hold)",
+          "when": { "any": [ { "path": "result.game.gameState", "value": "CUTSCENE" },
+                             { "path": "result.game.scene", "value": "Opening_Sequence" } ] },
+          "command": "input", "timeoutMs": 15000,
+          "args": { "wait": true, "timeline": [
+            { "action": "submit", "atMs": 0, "pressMs": 200 }, { "action": "submit", "atMs": 400, "pressMs": 200 },
+            { "action": "submit", "atMs": 800, "pressMs": 200 }, { "action": "submit", "atMs": 1200, "pressMs": 2500 } ] } },
+        { "name": "bind at the Tut_01 prompt (hold Cast 1.5 s)",
+          "when": [ { "path": "result.game.scene", "value": "Tut_01" }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.hero.health", "op": "lte", "value": 2 } ],
+          "command": "input", "timeoutMs": 10000,
+          "args": { "wait": true, "timeline": [ { "action": "bind", "pressMs": 1500 } ] } }
+      ],
+      "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 },
+    { "include": "stand-up.json", "with": { "on": "${param.on}" } }
+  ]
+}

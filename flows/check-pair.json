@@ -5,9 +5,9 @@
   "name": "check-pair",
   "description": "Host still connected+hosting, client connected, each lists the other in ssmp/players.",
   "multiInstance": true,
-  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "hostName": "${hostName}",
-              "clientName": "${clientName}", "timeoutMs": 30000 },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostName": "Host", "clientName": "Client" },
+  "params": { "host": "${hostInstance}", "client": "${clientInstance}", "hostUsername": "${hostUsername}",
+              "clientUsername": "${clientUsername}", "timeoutMs": 30000 },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "hostUsername": "Host", "clientUsername": "Client" },
   "steps": [
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status",
       "name": "host and client connected, host hosting",
@@ -19,8 +19,8 @@
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/players",
       "name": "each instance sees the other player",
       "until": [
-        { "path": "${param.host}.result.players[?username=${param.clientName}]", "op": "exists" },
-        { "path": "${param.client}.result.players[?username=${param.hostName}]", "op": "exists" }
+        { "path": "${param.host}.result.players[?username=${param.clientUsername}]", "op": "exists" },
+        { "path": "${param.client}.result.players[?username=${param.hostUsername}]", "op": "exists" }
       ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 },
     { "do": "sleep", "ms": 2000, "name": "settle (a kicked session shows up a little later)" },
     { "do": "call", "on": "${param.host}", "command": "ssmp/status", "name": "host still connected after the join",
