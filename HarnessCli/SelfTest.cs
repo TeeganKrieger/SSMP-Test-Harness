@@ -19,6 +19,10 @@ public static class SelfTest {
         Goto();
         AssertionOps();
         Climb();
+        Limiter();
+        CalcExpr();
+        EventTail();
+        Ruler();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
@@ -211,5 +215,55 @@ public static class SelfTest {
         Check(e.State == ClimbPlanner.Phase.Done, $"clinging, no wall jump/double jump (falls, runs up): {e.State} via {e.Succeeded} ({string.Join("; ", e.Log)})");
         var f = SimulateClimb(-6f, 0f, false, 12f);
         Check(f.State == ClimbPlanner.Phase.GaveUp && f.GiveUpReason!.Contains("reach"), $"12-unit wall: {f.GiveUpReason}");
+    }
+
+    private static void Limiter() {
+        var l = new RepeatLimiter { WindowSeconds = 2f, Allowed = 3 };
+        var passed = 0;
+        for (var i = 0; i < 10; i++) {
+            if (l.Allow("log", "Warning", $"NullReference at frame {i * 17}", 0.1f * i)) passed++;
+        }
+
+        Check(passed == 3 && l.SuppressedTotal == 7, $"10 repeats (digits differ) in 1 s, 3 allowed -> passed {passed}, suppressed {l.SuppressedTotal}");
+        Check(l.Allow("log", "Warning", "something else", 1f), "a different message passes");
+        var early = l.Flush(1.5f);
+        Check(early.Count == 0, "no summary while the window is open");
+        var sums = l.Flush(3f);
+        Check(sums.Count == 1 && sums[0].suppressed == 7 && sums[0].total == 10, $"summary after the window: {string.Join(";", sums)}");
+        Check(l.Allow("log", "Warning", "NullReference at frame 1", 3.1f), "new window passes again");
+    }
+
+    private static void CalcExpr() {
+        Check(Math.Abs(HarnessCli.Scenario.Calc.Evaluate("1 + 25 / 100") - 1.25) < 1e-9, "1 + 25 / 100 = 1.25");
+        Check(HarnessCli.Scenario.Calc.Evaluate("round(7 / 1.5 * 1.25)") == 6, $"round(7/1.5*1.25) = {HarnessCli.Scenario.Calc.Evaluate("round(7 / 1.5 * 1.25)")}");
+        Check(HarnessCli.Scenario.Calc.Evaluate("round(2.5)") == 3 && HarnessCli.Scenario.Calc.Evaluate("-(2 + 3) * 2") == -10, "round half away from zero, unary minus");
+        Check(HarnessCli.Scenario.Calc.Evaluate("max(1, min(4, 9), abs(-3)) % 3") == 1 && HarnessCli.Scenario.Calc.Evaluate("floor(2.7) + ceil(0.2)") == 3, "min/max/abs/floor/ceil/%");
+        var threw = false;
+        try {
+            HarnessCli.Scenario.Calc.Evaluate("2 +");
+        } catch (HarnessCli.Scenario.ScenarioException) {
+            threw = true;
+        }
+
+        Check(threw, "bad expression throws");
+    }
+
+    private static void EventTail() {
+        var store = new HarnessCli.Daemon.EventStore(100);
+        for (var i = 0; i < 250; i++) store.Add("pc-a", new System.Text.Json.Nodes.JsonObject { ["kind"] = "log", ["message"] = $"m{i}" });
+        var tail = store.Query(-1, 5);
+        var seqs = tail.Select(e => (long?) e["seq"]).ToList();
+        Check(seqs.Count == 5 && seqs[0] < seqs[4] && seqs[4] == store.LastSeq, $"tail: newest 5 ascending ({string.Join(",", seqs)}, last {store.LastSeq})");
+        var oldest = store.Query(0, 3).Select(e => (long?) e["seq"]).ToList();
+        Check(oldest.Count == 3 && oldest[0] == store.LastSeq - 99, $"since 0 = oldest kept ({string.Join(",", oldest)})");
+    }
+
+    private static void Ruler() {
+        var g = new AsciiGrid(30, 3, 0f, 12f, 1f);
+        var text = g.WithRuler(g.Rows());
+        var lines = text.Split('\n');
+        Check(lines[0].Contains("|0") && lines[0].Contains("|10") && lines[0].Contains("|20"), $"x ruler '{lines[0].Trim()}'");
+        Check(lines[0].IndexOf("|10", StringComparison.Ordinal) - 6 == 10, "x label at its column");
+        Check(lines[3].TrimStart().StartsWith("10 -"), $"y label on the row containing y=10: '{lines[3]}'");
     }
 }

@@ -69,6 +69,7 @@ public static class Program {
                 "validate" => Validate(args),
                 "flow" => await Flow(args),
                 "flows" => ListFlows(args),
+                "crashes" => Crashes(args),
                 "status" => await Status(args),
                 "selftest" => SelfTest.Run(),
                 "map" => await MapCommand(args),
@@ -459,6 +460,57 @@ public static class Program {
         return path;
     }
 
+    /// <summary>`harness crashes [latest|FILE] [--limit N]`: crash/log reports the plugins sent at startup.</summary>
+    private static int Crashes(Args a) {
+        var dir = Path.Combine(ReportDir(), "crashes");
+        var files = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.json").OrderByDescending(f => f).ToList() : [];
+        if (a.Positional.Count == 0) {
+            if (files.Count == 0) {
+                Console.WriteLine($"no crash reports in {dir}");
+                return 0;
+            }
+
+            var limit = int.TryParse(a.Option("limit"), out var l) ? l : 20;
+            foreach (var f in files.Take(limit)) {
+                try {
+                    var doc = JsonNode.Parse(File.ReadAllText(f))!;
+                    var crashes = (doc["data"]?["crashes"] as JsonArray)?.Count ?? 0;
+                    var logs = (doc["data"]?["logs"] as JsonArray ?? []).OfType<JsonObject>()
+                        .Select(o => $"{Path.GetFileName((string?) o["file"])}({(o["errors"] as JsonArray)?.Count ?? 0} err)");
+                    Console.WriteLine($"{Path.GetFileName(f)}  {doc["instance"]}  crashes {crashes}  logs {string.Join(" ", logs)}");
+                } catch (Exception e) when (e is JsonException or IOException) {
+                    Console.WriteLine($"{Path.GetFileName(f)}  (unreadable: {e.Message})");
+                }
+            }
+
+            Console.WriteLine($"({files.Count} report(s) in {dir}; `harness crashes latest` or `harness crashes FILE` for details)");
+            return 0;
+        }
+
+        var which = a.Positional[0];
+        var path = which == "latest" ? files.FirstOrDefault() : files.FirstOrDefault(f => Path.GetFileName(f).Contains(which)) ??
+                                                                (File.Exists(which) ? which : null);
+        if (path == null) throw new CliError($"No crash report '{which}' in {dir}");
+        var d = JsonNode.Parse(File.ReadAllText(path))!;
+        Console.WriteLine($"{Path.GetFileName(path)}: instance {d["instance"]} machine {d["machine"]} received {d["receivedAt"]}");
+        foreach (var c in (d["data"]?["crashes"] as JsonArray ?? []).OfType<JsonObject>()) {
+            Console.WriteLine($"CRASH {c["folder"]} at {c["time"]}: {string.Join(", ", (c["files"] as JsonArray ?? []).Select(x => (string?) x?["name"]))}");
+            if ((string?) c["errorLog"] is { } el) Console.WriteLine("  error.log:\n    " + el.Replace("\n", "\n    "));
+            PrintLog(c["playerLog"] as JsonObject);
+        }
+
+        foreach (var lg in (d["data"]?["logs"] as JsonArray ?? []).OfType<JsonObject>()) PrintLog(lg);
+        return 0;
+
+        static void PrintLog(JsonObject? lg) {
+            if (lg == null) return;
+            Console.WriteLine($"LOG {lg["file"]} modified {lg["modified"]} size {lg["size"]}{((string?) lg["note"] is { } n ? " - " + n : "")}");
+            var errors = (lg["errors"] as JsonArray ?? []).Select(x => (string?) x).ToList();
+            if (errors.Count > 0) Console.WriteLine("  errors:\n    " + string.Join("\n    ", errors));
+            Console.WriteLine("  last lines:\n    " + string.Join("\n    ", (lg["tail"] as JsonArray ?? []).Select(x => (string?) x)));
+        }
+    }
+
     private static int ListFlows(Args a) {
         var dir = FlowsDir();
         if (!Directory.Exists(dir)) throw new CliError($"No flows directory ({dir}); set HARNESS_FLOWS");
@@ -590,12 +642,14 @@ public static class Program {
         var json = a.Flag("json");
         var args = new JsonObject { ["format"] = json ? "json" : "grid" };
         if (a.Flag("rle")) args["rle"] = true;
-        foreach (var key in new[] { "cell", "width", "height", "radius" }) {
+        if (a.Flag("no-rle")) args["rle"] = false;
+        if (a.Flag("full")) args["full"] = true;
+        foreach (var key in new[] { "cell", "width", "height", "radius", "scale" }) {
             if (a.Option(key) is { } v && double.TryParse(v, System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture, out var d)) args[key] = d;
         }
 
-        var resp = await backend.Call(name, "scene/map", args, 30000);
+        var resp = await backend.Call(name, "scene/map", args, 60000);
         if ((bool?) resp["ok"] != true) {
             Console.Error.WriteLine($"error: {resp["error"]?.ToJsonString(Json.Compact)}");
             return 1;
@@ -622,6 +676,20 @@ public static class Program {
         var hero = r["hero"];
         sb.AppendLine($"scene {r["scene"]}  bounds {r["bounds"]?.ToJsonString(Json.Compact)}  hero {hero?["pos"]?.ToJsonString(Json.Compact)} " +
                       $"{hero?["state"]?.ToJsonString(Json.Compact)}  cell {r["cell"]}  origin(left,top) {r["origin"]?["left"]},{r["origin"]?["top"]}");
+        if ((bool?) r["full"] == true) {
+            // Whole room: grid with ruler, numbered gates / lettered enemies listed, then standable floors.
+            sb.Append((string?) r["gridText"]);
+            sb.AppendLine($"legend: {r["legend"]}; full map, scale {r["scale"]} units/cell, x = column*scale, y labels on the left" +
+                          ((bool?) r["rle"] == true ? " (rows are run-length encoded: decode runs before counting columns; --no-rle for raw)" : ""));
+            foreach (var m in (r["marks"] as JsonArray ?? [])) sb.AppendLine((string?) m);
+            if (r["standable"] is JsonArray st && st.Count > 0) {
+                sb.AppendLine("standable (x1..x2 @ y; hero/set {x, y, snapToFloor:true}):");
+                sb.AppendLine("  " + string.Join("  ", st.OfType<JsonObject>().Select(o => $"{o["x1"]}..{o["x2"]}@{o["y"]}")));
+            }
+
+            return sb.ToString();
+        }
+
         foreach (var row in (r["rows"] as JsonArray ?? [])) sb.AppendLine((string?) row);
         sb.AppendLine($"legend: {r["legend"]}");
         foreach (var t in (r["transitions"] as JsonArray ?? []).OfType<JsonObject>()) {
@@ -678,7 +746,12 @@ public static class Program {
             var hp = hero["health"] != null ? $" hp {hero["health"]}/{hero["maxHealth"]}" : "";
             parts.Add($"hero ({Num(pos?["x"])},{Num(pos?["y"])}){hp}{((bool?) hero["dead"] == true ? " DEAD" : "")}" +
                       $"{((bool?) hero["atBench"] == true ? " atBench" : "")}" +
-                      $"{((bool?) hero["acceptingInput"] == false && (bool?) hero["atBench"] != true ? " noInput" : "")}");
+                      $"{((bool?) hero["acceptingInput"] == false && (bool?) hero["atBench"] != true ? " noInput" : "")}" +
+                      $"{((bool?) r["harness"]?["god"] == true ? " god" : "")}");
+        }
+
+        if (r["harness"] is JsonObject hs && (hs["eventsSuppressed"] is { } sup && (long?) sup > 0 || (long?) hs["eventsDropped"] > 0)) {
+            parts.Add($"events suppressed {hs["eventsSuppressed"]} dropped {hs["eventsDropped"]}");
         }
 
         if (r["ssmp"] is JsonObject ssmp) {
@@ -708,7 +781,8 @@ public static class Program {
 
     private static async Task<int> Events(Args a) {
         await using var backend = await Backend(a, allowInProcess: false);
-        var since = long.TryParse(a.Option("since"), out var s) ? s : 0;
+        // Without --since: the newest {limit} events (tail); --follow then continues from there.
+        var since = long.TryParse(a.Option("since"), out var s) ? s : -1;
         var limit = int.TryParse(a.Option("limit"), out var l) ? l : 200;
         var follow = a.Flag("follow");
         do {
@@ -818,7 +892,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 
