@@ -223,7 +223,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         var connected = Hx.Ok(ssmp) && (bool?) Hx.R(ssmp)?["connected"] == true;
         row["ssmpConnected"] = connected;
         row["sceneHost"] = Hx.Ok(ssmp) ? Hx.R(ssmp)?["isSceneHost"]?.DeepClone() : null;
-        var ents = await Hx.Call(backend, instance, "entities", new JsonObject { ["details"] = true, ["includeInactive"] = true, ["includeDead"] = true }, 30000);
+        var ents = await Hx.Call(backend, instance, "entities", new JsonObject { ["details"] = true, ["spawns"] = true, ["includeInactive"] = true, ["includeDead"] = true }, 30000);
         if (!Hx.Ok(ents)) {
             row["status"] = "error";
             row["error"] = "entities: " + Hx.Err(ents);
@@ -241,7 +241,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
                 ["name"] = name, ["baseName"] = bn, ["path"] = (string?) e["path"], ["hp"] = e["hp"]?.DeepClone(), ["initHp"] = e["initHp"]?.DeepClone(),
                 ["active"] = e["active"]?.DeepClone(), ["isDead"] = e["isDead"]?.DeepClone(), ["position"] = e["position"]?.DeepClone(),
                 ["enemyType"] = (string?) e["enemyType"], ["isBossGuess"] = e["isBossGuess"]?.DeepClone(),
-                ["components"] = e["components"]?.DeepClone(), ["fsms"] = e["fsms"]?.DeepClone(),
+                ["components"] = e["components"]?.DeepClone(), ["fsms"] = e["fsms"]?.DeepClone(), ["spawns"] = e["spawns"] is JsonArray { Count: > 0 } sp ? sp.DeepClone() : null,
                 ["ssmpId"] = e["ssmpId"]?.DeepClone(), ["ssmpType"] = ssmpType, ["registered"] = e["ssmpId"] != null,
                 ["registryType"] = regType, ["type"] = ssmpType ?? regType ?? "?" + bn,
                 ["state"] = EntityState(isActive, name)
@@ -282,6 +282,9 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         int ents = 0, reg = 0, items = 0, itemsWorld = 0, itemsPersonal = 0, ok = 0, anySsmp = 0, entsActive = 0, entsInactive = 0, entsPooled = 0;
         var failed = new JsonArray();
         var unloadable = new JsonArray();
+        // summoners: type -> (prefab|mechanism|action|fsm|state) -> {count, scenes}; baseName -> type for resolving spawned prefabs.
+        var summ = new SortedDictionary<string, Dictionary<string, JsonObject>>(StringComparer.Ordinal);
+        var typeOfBase = new Dictionary<string, string>(StringComparer.Ordinal);
         var perInst = new SortedDictionary<string, (int scenes, double sum, int n, double min)>(StringComparer.Ordinal);
         foreach (var (name, node) in scenes) {
             if (node is not JsonObject r) continue;
@@ -310,6 +313,16 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
                 var isActive = state == "active";
                 if (isActive) entsActive++; else if (state == "pooled") { entsPooled++; entsInactive++; } else entsInactive++;
                 var type = (string?) e["type"] ?? "?";
+                if ((string?) e["baseName"] is { } bnm && !typeOfBase.ContainsKey(bnm)) typeOfBase[bnm] = type;
+                foreach (var sp in (e["spawns"] as JsonArray ?? []).OfType<JsonObject>()) {
+                    if (!summ.TryGetValue(type, out var m)) summ[type] = m = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+                    var key = $"{sp["prefab"]}|{sp["mechanism"]}|{sp["action"]}|{sp["fsm"]}|{sp["state"]}";
+                    if (!m.TryGetValue(key, out var rec))
+                        m[key] = rec = new JsonObject { ["prefab"] = (string?) sp["prefab"], ["mechanism"] = (string?) sp["mechanism"], ["action"] = (string?) sp["action"], ["fsm"] = (string?) sp["fsm"], ["state"] = (string?) sp["state"], ["from"] = (string?) sp["from"], ["entities"] = 0, ["scenes"] = new JsonArray() };
+                    rec["entities"] = (int) rec["entities"]! + 1;
+                    if (!((JsonArray) rec["scenes"]!).Any(x => (string?) x == name)) ((JsonArray) rec["scenes"]!).Add(name);
+                }
+
                 if (!types.TryGetValue(type, out var t)) {
                     t = new JsonObject { ["type"] = type, ["known"] = !type.StartsWith('?'), ["count"] = 0, ["registeredCount"] = 0, ["unregisteredCount"] = 0, ["scenes"] = new JsonArray(), ["names"] = new JsonArray(), ["bossGuess"] = false, ["registryKnown"] = false,
                         ["activeCount"] = 0, ["inactiveCount"] = 0, ["pooledCount"] = 0, ["activeScenes"] = new JsonArray() };
@@ -349,6 +362,21 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             t["activeSceneCount"] = ((JsonArray) t["activeScenes"]!).Count;
         }
 
+        var summoners = new JsonArray();
+        foreach (var (stype, m) in summ) {
+            var spawned = new JsonArray();
+            foreach (var rec in m.Values.OrderBy(r => (string?) r["prefab"], StringComparer.Ordinal).ThenBy(r => (string?) r["action"], StringComparer.Ordinal)) {
+                var pf = (string?) rec["prefab"] ?? "";
+                var pb = Hx.BaseName(pf.TrimStart('$')) ?? pf;
+                var node = (JsonObject) rec.DeepClone();
+                node["spawnedType"] = pf.Length > 0 && !pf.StartsWith('$') && typeOfBase.TryGetValue(pb, out var tt) ? tt : null;
+                spawned.Add(node);
+            }
+
+            var mechs = new JsonArray(m.Values.Select(r => (string?) r["mechanism"]).Where(x => x != null).Distinct().OrderBy(x => x, StringComparer.Ordinal).Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+            summoners.Add(new JsonObject { ["type"] = stype, ["mechanisms"] = mechs, ["spawns"] = spawned });
+        }
+
         var ordered = types.Values.OrderByDescending(t => (int) t["activeSceneCount"]!).ThenByDescending(t => (int) t["sceneCount"]!).ThenByDescending(t => (int) t["count"]!).ThenBy(t => (string?) t["type"], StringComparer.Ordinal).ToList();
         var unreg = ordered.Where(t => (int) t["unregisteredCount"]! > 0).ToList();
         return new JsonObject {
@@ -366,6 +394,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             }))),
             ["types"] = new JsonArray(ordered.Select(t => (JsonNode) t).ToArray()),
             ["unregisteredTypes"] = new JsonArray(unreg.Select(t => (JsonNode) t.DeepClone()).ToArray()),
+            ["summoners"] = summoners,
             ["failedScenes"] = failed, ["unloadableScenes"] = unloadable
         };
     }
@@ -433,6 +462,16 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             sb.AppendLine($"| {Hx.Md((string?) x["type"])} | {x["inactiveCount"]} ({x["pooledCount"]}) | {x["registered"]} | {x["sceneCount"]}: {Hx.Md(string.Join(", ", ((JsonArray) x["scenes"]!).Take(5).Select(s => (string?) s)))} | {Hx.Md(string.Join(", ", ((JsonArray) x["names"]!).Select(s => (string?) s)))} |");
         }
 
+        if (agg["summoners"] is JsonArray sm && sm.Count > 0) {
+            sb.AppendLine();
+            sb.AppendLine("## Summoners (entity types with FSM/component spawn actions; `harness summoner-table` exports CSV)");
+            sb.AppendLine();
+            foreach (var x in sm.OfType<JsonObject>()) {
+                sb.AppendLine($"- **{Hx.Md((string?) x["type"])}** [{string.Join(",", (x["mechanisms"] as JsonArray ?? []).Select(m => (string?) m))}]: " +
+                              string.Join("; ", (x["spawns"] as JsonArray ?? []).OfType<JsonObject>().Take(10).Select(r => $"{(string.IsNullOrEmpty((string?) r["prefab"]) ? "?" : (string?) r["prefab"])}{((string?) r["spawnedType"] is { } stt ? " (" + stt + ")" : "")} via {r["action"]}")));
+            }
+        }
+
         sb.AppendLine();
         sb.AppendLine("## Unloadable scenes (load watchdog)");
         sb.AppendLine();
@@ -455,7 +494,7 @@ internal static class SceneList {
         var file = Hx.Var(vars, "sceneFile", "all-scenes.txt");
         if (inline.Length > 0) lines.AddRange(inline.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         else if (file == "live") {
-            var r = await Hx.Call(backend, instance, "scenes/list", new JsonObject { ["includeExcluded"] = includeExcluded }, 20000);
+            var r = await Hx.Call(backend, instance, "scenes/list", new JsonObject { ["includeExcluded"] = includeExcluded, ["source"] = "addressables" }, 20000);
             if (!Hx.Ok(r)) throw new CliError($"scenes/list on {instance}: {Hx.Err(r)} (the plugin needs the version with scenes/list; use sceneFile=all-scenes.txt)");
             foreach (var s in (Hx.R(r)?["scenes"] as JsonArray ?? []).OfType<JsonObject>()) lines.Add(((bool?) s["excluded"] == true ? "!" : "") + (string?) s["name"]);
         } else lines.AddRange(File.ReadAllLines(CoverageSweep.ResolveSceneFile(file)));

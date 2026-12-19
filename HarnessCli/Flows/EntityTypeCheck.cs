@@ -216,6 +216,9 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             return (checks, info);
         }
 
+        // Spawn parity window: from here to the end of the kill step.
+        SpawnParity? parity = Hx.BoolVar(vars, "spawnParity", true) ? new SpawnParity(backend, [Host, Client], censusPath: V("census").Length > 0 ? V("census") : null) : null;
+        if (parity != null) await parity.Start();
         // Observe: hp / position / animation / FSM state.
         var observeMs = Hx.IntVar(vars, "observeMs", 10000);
         var sampleMs = Math.Max(500, Hx.IntVar(vars, "sampleMs", 1000));
@@ -309,6 +312,12 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
                 var revived = !IsDead(Find(await Ents(Host, name), id, path)) || !IsDead(Find(await Ents(Client, name), id, path));
                 checks.Add(new Check("no-repeat-death", repeats == 0 && !revived, $"{repeats} entity_repeated_death event(s){(revived ? ", entity alive again" : "")}"));
             }
+        }
+
+        if (parity != null) {
+            var pr = await parity.Stop(Host, Client);
+            info["spawnParity"] = pr;
+            checks.Add(new Check("spawn-parity", (bool?) pr["ok"] == true, SpawnParity.Summary(pr)));
         }
 
         var errs = await Hx.NewErrors(backend, Host, seq, 4);

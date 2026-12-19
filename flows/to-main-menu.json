@@ -48,7 +48,7 @@
     { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP menu again",
       "if": [ { "path": "${param._}fin.result.game.mainMenuBroken", "value": true }, { "path": "${param._}st.result.ssmp.present", "value": true } ], "timeoutMs": 15000, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin2", "name": "${param.on}: re-check menu buttons" },
-    { "do": "assert", "name": "${param.on}: menu_broken - main menu has no buttons even after reloading Menu_Title; restart the game instance",
+    { "do": "assert", "name": "${param.on}: menu_broken - main menu has no buttons even after reloading Menu_Title; restart the game instance (game/force-menu restartNeeded)",
       "that": [ { "path": "${param._}fin2.result.game.mainMenuBroken", "op": "ne", "value": true } ] }
   ]
 }

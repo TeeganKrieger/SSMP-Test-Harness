@@ -64,6 +64,9 @@ internal static class PlanGen {
         string User(int i) => i < names.Count ? names[i] : "";
         var steps = new List<JsonObject>();
         var rebring = new JsonObject();
+        // Unique SSMP usernames first: a copied settings file gives every instance the host's name and the connect times out silently.
+        steps.Add(FlowStep("up-usernames", "unique SSMP usernames", "ensure-usernames",
+            new JsonObject { ["instances"] = string.Join(",", all), ["names"] = string.Join(",", Enumerable.Range(0, all.Count).Select(User)) }, null, 60000));
         var hostStep = FlowStep("up-" + all[0], $"host {all[0]} slot {Slot(0)}", "host", new JsonObject { ["slot"] = Slot(0), ["username"] = User(0), ["fullSync"] = "true" }, all[0], 420000);
         steps.Add(hostStep);
         rebring[all[0]] = new JsonArray(hostStep.DeepClone());

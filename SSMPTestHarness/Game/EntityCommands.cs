@@ -19,7 +19,7 @@ internal sealed class EntityCommands {
     public void Register(CommandDispatcher d) {
         d.RegisterSync("entities",
             "List HealthManager entities in loaded scenes. Args: includeInactive=false, includeDead=true, name? (substring filter), " +
-            "details=false (components, fsms, parent, baseName per entity).",
+            "details=false (components, fsms, parent, baseName per entity), spawns=false (with details: what the entity can summon: FSM spawn/fling/create actions with fsm, state, action, prefab, mechanism).",
             List);
         d.RegisterSync("entities/damage",
             "Hit an entity. Target: instanceId | ssmpId | path | name (substring, first match). " +
@@ -108,7 +108,7 @@ internal sealed class EntityCommands {
 
     /// <summary>details=true: the object's own component types (minus common Unity/rendering ones), its FSM names and
     /// the nearest named ancestor, to guess what kind of enemy an unsynced HealthManager is.</summary>
-    private static void AddDetails(HealthManager hm, JObject d) {
+    private static void AddDetails(HealthManager hm, JObject d, bool spawns) {
         var go = hm.gameObject;
         var comps = new JArray();
         foreach (var c in go.GetComponents<Component>()) {
@@ -119,6 +119,7 @@ internal sealed class EntityCommands {
 
         d["components"] = comps;
         d["fsms"] = new JArray(go.GetComponents<PlayMakerFSM>().Where(f => f != null).Select(f => f.FsmName).Distinct());
+        if (spawns) d["spawns"] = SpawnScan.Scan(go);
         d["parent"] = go.transform.parent != null ? go.transform.parent.name : null;
         d["baseName"] = BaseName(go.name);
         // Animation sample (tk2d clip or Animator state hash) to compare across instances.
@@ -186,7 +187,7 @@ internal sealed class EntityCommands {
 
             var d = Describe(hm, ssmp);
             d["bossLike"] = (bool?) d["isBossGuess"] == true || hm.initHp >= bossMinHp;
-            if (details) AddDetails(hm, d);
+            if (details) AddDetails(hm, d, req.Bool("spawns") ?? false);
             Remember(d);
             list.Add(d);
         }

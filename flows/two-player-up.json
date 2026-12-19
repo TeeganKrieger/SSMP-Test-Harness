@@ -18,6 +18,7 @@
     "joinNewGame": false, "adoptStory": ""
   },
   "steps": [
+    { "do": "uniqueUsernames", "on": ["${param.host}", "${param.client}"], "names": ["${param.hostUsername}", "${param.clientUsername}"], "name": "unique SSMP usernames" },
     { "include": "host.json", "with": { "on": "${param.host}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}",
                                          "port": "${param.port}", "fullSync": true, "importAnswer": "${param.importAnswer}" } },
     { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",

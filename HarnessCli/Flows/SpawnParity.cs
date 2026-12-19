@@ -1,0 +1,124 @@
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+
+namespace HarnessCli.Flows;
+
+/// <summary>
+/// Spawn parity: over a test window, record every HealthManager object that APPEARS on each instance (a new object, or a
+/// pooled inactive one switched on) by base name with its time since the start, then compare host and client: per base name the
+/// counts must agree; host-only / client-only spawns are reported with the spawning type and mechanism when the census
+/// "summoners" table knows the prefab (e.g. "Bellhart -> Bell Hatchling via SpawnObjectFromGlobalPool").
+/// </summary>
+internal sealed class SpawnParity {
+    private sealed record Seen(string Name, double AtS, string Path);
+    private readonly IHarnessBackend _backend;
+    private readonly List<string> _instances;
+    private readonly Dictionary<string, Dictionary<long, bool>> _state = new();
+    private readonly Dictionary<string, List<Seen>> _appeared = new();
+    private readonly int _pollMs;
+    private readonly System.Diagnostics.Stopwatch _sw = new();
+    private CancellationTokenSource? _cts;
+    private Task? _loop;
+    private readonly string? _censusPath;
+    private readonly HashSet<string> _ignore;
+
+    public SpawnParity(IHarnessBackend backend, IEnumerable<string> instances, int pollMs = 500, string? censusPath = null, IEnumerable<string>? ignoreNames = null) {
+        _backend = backend;
+        _instances = instances.ToList();
+        _pollMs = Math.Max(250, pollMs);
+        _censusPath = censusPath;
+        _ignore = new HashSet<string>(ignoreNames ?? [], StringComparer.OrdinalIgnoreCase);
+        foreach (var i in _instances) { _state[i] = new(); _appeared[i] = new(); }
+    }
+
+    private async Task<List<JsonObject>> List(string instance) {
+        var r = await Hx.Call(_backend, instance, "entities", new JsonObject { ["includeInactive"] = true, ["includeDead"] = true }, 20000);
+        return Hx.Ok(r) ? (Hx.R(r)?["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList() : [];
+    }
+
+    private async Task Poll(bool baseline) {
+        foreach (var i in _instances) {
+            var seen = _state[i];
+            foreach (var e in await List(i)) {
+                var id = Hx.Long(e["instanceId"]);
+                if (id == null) continue;
+                var active = (bool?) e["active"] != false && (bool?) e["isDead"] != true;
+                var known = seen.TryGetValue(id.Value, out var was);
+                seen[id.Value] = active;
+                if (baseline || !active) continue;
+                if (!known || !was) {
+                    if (known && !was && (string?) e["name"] is { } nm && !nm.Contains("(Clone)", StringComparison.Ordinal)) continue; // a scripted enemy waking up is not a spawn
+                    _appeared[i].Add(new Seen(Hx.BaseName((string?) e["name"]) ?? "?", _sw.Elapsed.TotalSeconds, (string?) e["path"] ?? ""));
+                }
+            }
+        }
+    }
+
+    public async Task Start() {
+        await Poll(baseline: true);
+        _sw.Restart();
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(FlowContext.Ct);
+        _loop = Task.Run(async () => {
+            while (!_cts.IsCancellationRequested) {
+                try { await Poll(false); await Task.Delay(_pollMs, _cts.Token); } catch (OperationCanceledException) { break; } catch (Exception) { /* a call failed; keep going */ }
+            }
+        });
+    }
+
+    /// <summary>Stops the window and returns the report: ok, hostOnly[], clientOnly[], matched[], timing.</summary>
+    public async Task<JsonObject> Stop(string host, string client) {
+        if (_cts != null) { _cts.Cancel(); try { await _loop!; } catch { /* stopped */ } }
+        try { await Poll(false); } catch { /* final sample best effort */ }
+        var summoners = LoadSummoners();
+        var h = _appeared[host].Where(s => !_ignore.Contains(s.Name)).ToList();
+        var c = _appeared[client].Where(s => !_ignore.Contains(s.Name)).ToList();
+        var names = h.Select(s => s.Name).Concat(c.Select(s => s.Name)).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var hostOnly = new JsonArray();
+        var clientOnly = new JsonArray();
+        var matched = new JsonArray();
+        foreach (var n in names) {
+            var hs = h.Where(s => s.Name == n).OrderBy(s => s.AtS).ToList();
+            var cs = c.Where(s => s.Name == n).OrderBy(s => s.AtS).ToList();
+            var by = Spawner(summoners, n);
+            var row = new JsonObject { ["name"] = n, ["host"] = hs.Count, ["client"] = cs.Count, ["spawnedBy"] = by };
+            if (hs.Count > 0) row["hostFirstS"] = Math.Round(hs[0].AtS, 1);
+            if (cs.Count > 0) row["clientFirstS"] = Math.Round(cs[0].AtS, 1);
+            var k = Math.Min(hs.Count, cs.Count);
+            if (k > 0) row["meanLagS"] = Math.Round(Enumerable.Range(0, k).Average(x => cs[x].AtS - hs[x].AtS), 2);
+            if (hs.Count > cs.Count) { row["missingOnClient"] = hs.Count - cs.Count; hostOnly.Add(row); }
+            else if (cs.Count > hs.Count) { row["missingOnHost"] = cs.Count - hs.Count; clientOnly.Add(row); }
+            else matched.Add(row);
+        }
+
+        return new JsonObject {
+            ["ok"] = hostOnly.Count == 0 && clientOnly.Count == 0, ["windowS"] = Math.Round(_sw.Elapsed.TotalSeconds, 1), ["host"] = host, ["client"] = client,
+            ["hostSpawns"] = h.Count, ["clientSpawns"] = c.Count, ["hostOnly"] = hostOnly, ["clientOnly"] = clientOnly, ["matched"] = matched
+        };
+    }
+
+    public static string Summary(JsonObject r) {
+        string Part(JsonArray a, string miss) => string.Join(", ", a.OfType<JsonObject>().Select(x => $"{x["name"]} x{x[miss]}{((string?) x["spawnedBy"] is { } s ? " (" + s + ")" : "")}"));
+        return (bool?) r["ok"] == true
+            ? $"spawn parity ok: {r["hostSpawns"]} host / {r["clientSpawns"]} client spawns in {r["windowS"]} s"
+            : $"spawn parity: host-only [{Part((JsonArray) r["hostOnly"]!, "missingOnClient")}] client-only [{Part((JsonArray) r["clientOnly"]!, "missingOnHost")}] in {r["windowS"]} s";
+    }
+
+    // prefab base name -> "SummonerType via Action (mechanism)"
+    private Dictionary<string, string> LoadSummoners() {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try {
+            var path = _censusPath ?? Path.Combine(Program.ReportDir(), "census", "census.json");
+            if (!File.Exists(path)) return d;
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject doc) return d;
+            foreach (var t in (doc["summoners"] as JsonArray ?? []).OfType<JsonObject>())
+                foreach (var s in (t["spawns"] as JsonArray ?? []).OfType<JsonObject>())
+                    if ((string?) s["prefab"] is { Length: > 0 } p && !p.StartsWith('$')) d.TryAdd(Hx.BaseName(p)!, $"{t["type"]} via {s["action"]} ({s["mechanism"]})");
+        } catch (Exception) {
+            // no census: the spawner is unknown
+        }
+
+        return d;
+    }
+
+    private static string? Spawner(Dictionary<string, string> m, string name) => m.TryGetValue(name, out var v) ? v : null;
+}

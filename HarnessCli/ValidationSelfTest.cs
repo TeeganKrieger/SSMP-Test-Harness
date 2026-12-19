@@ -6,6 +6,7 @@ namespace HarnessCli;
 
 /// <summary>Selftests of the comprehensive-validation tooling against a simulated game (no game, no daemon needed).</summary>
 internal static class ValidationSelfTest {
+    private static string SpawnMech(string a) => a.Contains("GlobalPool") ? "pool" : "create";
     private static int _failures;
     private static void Check(bool ok, string what) { Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}"); if (!ok) _failures++; }
 
@@ -250,8 +251,25 @@ internal static class ValidationSelfTest {
             Check((md["unplanned"] as JsonArray)!.Count == 2, "entity-matrix: inactive-only types listed as unplanned");
         }
 
+        // 9. loadable scene list / census todo, default usernames, summoner aggregation + CSV
+        {
+            var g = ScenesGen.Build([("A_01", false), ("Menu_Title", true), ("A_02_boss", false), ("B_01", false)], new Dictionary<string, string> { ["B_01"] = "right1" },
+                new Dictionary<string, string> { ["A_01"] = "ok", ["Bay_01_Main"] = "ok" });
+            Check(g.all.Contains("!Menu_Title") && g.all.Contains("B_01 right1") && !g.all.Contains("A_02_boss") && g.unloadable.Contains("A_02_boss"), "scenes-gen: exclusions kept, loader hangers separated, gates kept");
+            Check(g.todo.Contains("B_01 right1") && !g.todo.Contains("\nA_01") && g.todo.Contains("stale: Bay_01_Main") && g.todoCount == 1 && g.stale == 1, "scenes-gen: census todo = loadable and not in census; stale census scenes listed");
+            Check(Usernames.Default("pc-a-4", 3) == "Player4" && Usernames.Default("pc-a", 0) == "Player1" && Usernames.Default("box", 2) == "Player3", "usernames: Player<n> defaults");
+            JsonObject Ent2(string n, string type, params (string prefab, string action)[] sp) => new() { ["name"] = n, ["baseName"] = n, ["type"] = type, ["active"] = true, ["isDead"] = false, ["registered"] = true, ["path"] = n,
+                ["spawns"] = sp.Length == 0 ? null : new JsonArray(sp.Select(x => (JsonNode) new JsonObject { ["fsm"] = "Control", ["state"] = "Spawn", ["action"] = x.action, ["prefab"] = x.prefab, ["mechanism"] = SpawnMech(x.action), ["from"] = "self" }).ToArray()) };
+            var scS = new JsonObject { ["S_01"] = new JsonObject { ["scene"] = "S_01", ["status"] = "ok", ["entities"] = new JsonArray(Ent2("Queen", "Queen", ("Minion", "SpawnObjectFromGlobalPool"), ("Minion", "SpawnObjectFromGlobalPool")), Ent2("Minion", "MinionT")), ["items"] = new JsonArray() } };
+            var ag = Census.Aggregate(scS, ["pc-a"], DateTime.UtcNow, true);
+            var sm = ((JsonArray) ag["summoners"]!).OfType<JsonObject>().ToList();
+            Check(sm.Count == 1 && (string?) sm[0]["type"] == "Queen" && (int) sm[0]["spawns"]![0]!["entities"]! == 2 && (string?) sm[0]["spawns"]![0]!["spawnedType"] == "MinionT", "census summoners: type -> prefab (spawned type resolved), count");
+            var csv = SummonerTable.Render(ag, "csv");
+            Check(csv.StartsWith("type,prefab,spawnedType,mechanism") && csv.Contains("Queen,Minion,MinionT,pool,SpawnObjectFromGlobalPool,Control,Spawn,self,2,S_01"), "summoner-table: CSV row");
+        }
+
         // validate the shipped flows
-        foreach (var f in new[] { "census", "entity-type-check", "world-flag-batch" }) {
+        foreach (var f in new[] { "census", "entity-type-check", "world-flag-batch", "ensure-usernames", "four-player-up" }) {
             Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "flows", f + ".json")), $"flow {f}.json shipped");
         }
     }

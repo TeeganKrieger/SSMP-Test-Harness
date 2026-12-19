@@ -7,6 +7,9 @@
 // killer=scenehost (default) | nonhost: who deals the killing hit (entities/damage {damage} ignoring invulnerability,
 // up to {hits} times until the boss is dead or gone). A boss with phases/a scripted death may need more hits or
 // the game's own sequence; the flow then fails at the defeat event.
+// spawnParity=true (default; false skips): from before the kill until the boss is dead, HealthManager objects that appear on the host vs the client
+// (summons/adds, by base name and count) are compared; host-only / client-only spawns fail the step with the spawning type/mechanism from the census summoners
+// (spawnParityReport=true only reports).
 // restoreAfter=true (default): at the end PlayerData of both players is put back to the "boss-start" snapshot (restoreSnapshot) for
 // blackThreadWorld and {defeatedFlag} (playerdata/restore, in memory + undo log; a snapshot that does not exist on an instance is skipped), so a
 // host that ran boss-start world=normal + serverReset does not stay at blackThreadWorld=false / defeated=false. The server's per-player
@@ -17,9 +20,9 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}",
-              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}" },
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "20", "timeoutMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start" },
+            "damage": "200", "hits": "20", "timeoutMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ] },
@@ -37,6 +40,8 @@
       "if": { "any": [ { "all": [ { "left": "${param.killer}", "value": "scenehost" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "value": true } ] },
                        { "all": [ { "left": "${param.killer}", "value": "nonhost" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "op": "ne", "value": true } ] } ] } },
     { "do": "log", "message": "scene host: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.client}=${${param._}sh.${param.client}.result.isSceneHost}; killer (${param.killer}) = ${${param._}k}" },
+    // Spawn parity window (summons/adds): HealthManager objects that appear on the host vs the client until the boss is dead.
+    { "do": "spawnParity", "action": "start", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: start", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
     { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "args": { "name": "${param.bossName}" },
       "print": "result.entities" },
     { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead (${param.damage} per hit)",
@@ -45,6 +50,7 @@
       "meanwhile": [ { "when": { "path": "result.entities[?isDead=false]", "op": "exists" }, "command": "entities/damage", "maxRuns": "${=${param.hits}}",
                        "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
       "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
+    { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${=${param.spawnParityReport}}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
       "print": "data", "timeoutMs": "${=${param.timeoutMs}}" },

@@ -55,7 +55,7 @@ internal sealed class GameCommands {
             "stalls Unity's async scene queue, so Quit_To_Menu never loads), end pending ScenePreloader operations, start " +
             "GameManager.ReturnToMainMenu(save, forceMainMenu: true). Stage 2 (0.4*escalateMs): StopAllCoroutines on the GameManager, " +
             "drop sceneLoad (release its handle), clear isLoading/IsInSceneTransition/didEmergencyQuit, hero transition state, start " +
-            "ReturnToMainMenu again. Stage 3 (escalateMs): DoEmergencyQuit. Stage 4 (1.8*escalateMs): reset + GameManager.LoadScene(\"Menu_Title\"). reload=true: also when already at a broken main menu (no buttons), reload Menu_Title. " +
+            "ReturnToMainMenu again. Stage 3 (escalateMs): DoEmergencyQuit. Past 2.5*escalateMs, or without a GameManager for 8 s: gives up with restartNeeded=true (no direct scene loads, nothing destroyed). reload=true: also when already at a broken main menu (no buttons), reload Menu_Title ONCE; if the menu is still broken or UIManager.GoToMainMenu throws an NRE: restartNeeded=true. Duplicate EventSystems are only disabled; UIManagers are never destroyed. " +
             "Result: before (diagnostics), steps, stage reached. Args: save=false, escalateMs=20000. Set timeoutMs on the call (e.g. 60000).",
             ForceMenu);
         d.RegisterSync("game/quit",
@@ -202,6 +202,7 @@ internal sealed class GameCommands {
         var wait = req.Bool("wait") ?? true;
         var method = (req.Str("method") ?? "transition").ToLowerInvariant();
 
+        SceneListCommands.RequireLoadable(scene);
         var gm = RequireGm();
         RequireHero();
         if (gm.IsInSceneTransition) throw new HarnessException("busy", "A scene transition is already in progress");
@@ -699,15 +700,17 @@ internal sealed class GameCommands {
         return buttons == 0 || (EventSystemCount() ?? 0) > 1 || (UiManagerCount() ?? 0) > 1;
     }
 
-    /// <summary>Destroys duplicate EventSystems and UIManagers (keeps the UIManager singleton and its EventSystem). Returns what was removed.</summary>
+    /// <summary>
+    /// Conservative: duplicate EventSystems are only DISABLED (never destroyed) and UIManagers are never touched (destroying
+    /// the persistent one breaks UIManager.GoToMainMenu); extra UIManagers are only reported. Returns what was done.
+    /// </summary>
     internal static JArray DedupeUi() {
         var removed = new JArray();
         try {
             var keepUi = UIManager._instance;
             foreach (var ui in UnityEngine.Object.FindObjectsByType<UIManager>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
                 if (ui == null || ui == keepUi || keepUi == null) continue;
-                removed.Add($"UIManager {ui.gameObject.name} ({ui.gameObject.scene.name})");
-                UnityEngine.Object.Destroy(ui.gameObject);
+                removed.Add($"NOT touched: extra UIManager {ui.gameObject.name} ({ui.gameObject.scene.name})");
             }
 
             var all = UnityEngine.Object.FindObjectsByType<UnityEngine.EventSystems.EventSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
@@ -715,10 +718,9 @@ internal sealed class GameCommands {
                 var keep = (keepUi != null ? keepUi.GetComponentInChildren<UnityEngine.EventSystems.EventSystem>(true) : null)
                            ?? UnityEngine.EventSystems.EventSystem.current ?? all[0];
                 foreach (var es in all) {
-                    if (es == null || es == keep) continue;
-                    removed.Add($"EventSystem {es.gameObject.name} ({es.gameObject.scene.name})");
+                    if (es == null || es == keep || !es.enabled) continue;
+                    removed.Add($"disabled EventSystem {es.gameObject.name} ({es.gameObject.scene.name})");
                     es.enabled = false;
-                    UnityEngine.Object.Destroy(es);
                 }
             }
         } catch (Exception e) {
@@ -729,6 +731,8 @@ internal sealed class GameCommands {
     }
 
     /// <summary>Back out of SSMP's menus (slot selection, multiplayer menu) and, if the main menu screen is still empty, UIManager.UIGoToMainMenu. Waits up to 5 s for buttons.</summary>
+    private bool _menuNre;
+
     private IEnumerator RepairMenu(JArray steps) {
         var ui = UIManager._instance;
         if (ui == null) { steps.Add("repair: no UIManager"); yield break; }
@@ -744,7 +748,10 @@ internal sealed class GameCommands {
         var t0 = Time.realtimeSinceStartup;
         while (Time.realtimeSinceStartup - t0 < 1.5f && (MainMenuButtonCount() ?? 0) == 0) yield return null;
         if ((MainMenuButtonCount() ?? 0) == 0) {
-            try { ui.UIGoToMainMenu(); steps.Add($"repair: UIGoToMainMenu (menuState was {ui.menuState})"); } catch (Exception e) { steps.Add("repair: UIGoToMainMenu failed: " + e.Message); }
+            try { ui.UIGoToMainMenu(); steps.Add($"repair: UIGoToMainMenu (menuState was {ui.menuState})"); } catch (Exception e) {
+                steps.Add("repair: UIGoToMainMenu failed: " + e.GetType().Name + ": " + e.Message);
+                if (e is NullReferenceException) { _menuNre = true; steps.Add("repair: NRE in UIManager (broken UI state, not repairable in place): restart needed"); yield break; }
+            }
             t0 = Time.realtimeSinceStartup;
             while (Time.realtimeSinceStartup - t0 < 5f && (MainMenuButtonCount() ?? 0) == 0) yield return null;
         }
@@ -768,6 +775,11 @@ internal sealed class GameCommands {
             InputInjector.Clear();
             // First the cheap repair: leave SSMP's menus / slot selection and go back to the main menu screen.
             yield return RepairMenu(rs);
+            if (_menuNre) {
+                req.Result = new JObject { ["restartNeeded"] = true, ["reason"] = "UIManager.GoToMainMenu throws NullReferenceException", ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["before"] = before };
+                yield break;
+            }
+
             if (!(req.Bool("reload") ?? false) && MenuBroken() != true) {
                 req.Result = new JObject { ["repaired"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount(), ["uiManagers"] = UiManagerCount(), ["before"] = before };
                 yield break;
@@ -783,7 +795,9 @@ internal sealed class GameCommands {
             foreach (var x in removed) rs.Add("removed duplicate " + x);
             if (removed.Count > 0) _plugin.Log.LogWarning($"[game/force-menu] reload: {string.Join("; ", removed.Select(x => (string?) x))}");
             if ((MainMenuButtonCount() ?? 0) == 0) yield return RepairMenu(rs); // the reload can leave the persistent UIManager in a sub-menu state
-            req.Result = new JObject { ["reloaded"] = true, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount(), ["uiManagers"] = UiManagerCount(), ["removedDuplicates"] = removed, ["before"] = before };
+            var stillBroken = MenuBroken() == true;
+            if (stillBroken) rs.Add("menu still broken after one Menu_Title reload: restart needed (no further repairs attempted)");
+            req.Result = new JObject { ["reloaded"] = true, ["restartNeeded"] = stillBroken, ["steps"] = rs, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount(), ["uiManagers"] = UiManagerCount(), ["removedDuplicates"] = removed, ["before"] = before };
             yield break;
         }
 
@@ -803,6 +817,8 @@ internal sealed class GameCommands {
         gm.StartCoroutine(gm.ReturnToMainMenu(save, null, false, true));
         steps.Add("ReturnToMainMenu(forceMainMenu)");
         var stage = 1;
+        var restartNeeded = false;
+        float? noGm = null;
         while (!req.Cancelled) {
             var g = GM.UnsafeInstance;
             if (g != null && g.GameState == GameState.MAIN_MENU) break;
@@ -824,16 +840,23 @@ internal sealed class GameCommands {
                 } catch (Exception e) {
                     steps.Add("DoEmergencyQuit failed: " + e.Message);
                 }
-            } else if (g != null && stage == 3 && t > escalate * 1.8f) {
-                // Stage 4: load the title scene directly through GameManager.LoadScene (Addressables "Scenes/Menu_Title").
-                stage = 4;
-                try {
-                    ResetTransitionState(g, steps);
-                    g.LoadScene("Menu_Title");
-                    steps.Add("GameManager.LoadScene(Menu_Title)");
-                } catch (Exception e) {
-                    steps.Add("LoadScene(Menu_Title) failed: " + e.Message);
+            } else if (stage == 3 && t > escalate * 2.5f) {
+                // Not escalating further (no direct scene loads, no object destruction): the instance needs a restart.
+                restartNeeded = true;
+                steps.Add("still not at the main menu after the emergency return: restart needed");
+                break;
+            }
+
+            // No GameManager (stuck in Quit_To_Menu without one): nothing here can recover it.
+            if (g == null) {
+                noGm ??= Time.realtimeSinceStartup;
+                if (Time.realtimeSinceStartup - noGm > 8f) {
+                    restartNeeded = true;
+                    steps.Add($"no GameManager for 8 s (active scene {SceneManager.GetActiveScene().name}): restart needed");
+                    break;
                 }
+            } else {
+                noGm = null;
             }
 
             yield return null;
@@ -843,7 +866,7 @@ internal sealed class GameCommands {
         foreach (var x in DedupeUi()) steps.Add("removed duplicate " + x);
         _plugin.Log.LogWarning($"[game/force-menu] from {before.ToString(Newtonsoft.Json.Formatting.None)}: {string.Join(", ", steps.Select(x => (string?) x))}");
         req.Result = new JObject {
-            ["before"] = before, ["steps"] = steps, ["stage"] = stage, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
+            ["before"] = before, ["steps"] = steps, ["stage"] = stage, ["restartNeeded"] = restartNeeded, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
             ["seconds"] = Math.Round(Time.realtimeSinceStartup - start, 1)
         };
     }

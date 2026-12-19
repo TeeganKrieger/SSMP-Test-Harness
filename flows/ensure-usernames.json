@@ -1,0 +1,12 @@
+// Built-in flow (HarnessCli/Flows/Usernames.cs): unique SSMP usernames per instance.
+// Copied settings give every instance the host's username, and a duplicate name makes the connect time out silently.
+// For each instance (in order): an explicit name from {names} wins; an empty name or one already used by an earlier
+// instance becomes Player<n> (n = trailing number of the instance name; pc-a-4 = Player4), saved via ssmp/username.
+//   harness flow ensure-usernames --var instances=pc-a,pc-a-2,pc-a-3,pc-a-4 [--var names=Host,,,]
+{
+  "name": "ensure-usernames",
+  "builtin": "ensure-usernames",
+  "multiInstance": true,
+  "description": "Make the SSMP settings usernames of the given instances unique (Player<n> defaults).",
+  "vars": { "instances": "pc-a,pc-a-2", "names": "" }
+}

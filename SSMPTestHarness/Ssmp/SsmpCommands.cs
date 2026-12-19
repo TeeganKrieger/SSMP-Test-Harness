@@ -20,6 +20,14 @@ internal sealed class SsmpCommands {
     public void Register(CommandDispatcher d) {
         d.RegisterSync("ssmp/status",
             "SSMP presence, connection, scene host, hosting, multiplayer menu and save folder state.", _ => Ssmp.Status());
+        d.RegisterSync("ssmp/username",
+            "SSMP settings username of this instance (ModSettings.Username). Args: set? (saves it via ModSettings.Save). Result: username, saved?.",
+            req => {
+                if (!Ssmp.Present) throw new HarnessException("ssmp_not_present", "SSMP is not installed");
+                var set = req.Str("set");
+                var saved = string.IsNullOrEmpty(set) ? (bool?) null : Ssmp.PersistUsername(set);
+                return new JObject { ["username"] = Ssmp.SettingsUsername(), ["saved"] = saved };
+            });
         d.RegisterSync("ssmp/players", "Remote players known to this client (local player excluded).", _ =>
             new JObject {
                 ["connected"] = Ssmp.Present && SafeConnected(),

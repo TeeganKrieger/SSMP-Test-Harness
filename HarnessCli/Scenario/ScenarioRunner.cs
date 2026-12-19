@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -508,6 +508,11 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             // "set": store an (interpolated) value under saveAs, e.g. to pick roles at runtime with "if".
             "set" => StepOutcome.Pass(step["value"]?.DeepClone()),
             "screenshot" => await ScreenshotStep(step),
+            // uniqueUsernames: on=[instances] (roles ok), names=[explicit name per instance, '' = settings/default]: makes the SSMP settings usernames unique.
+            "uniqueUsernames" => await UniqueUsernamesStep(step),
+            // spawnParity: action=start (on=[host, client]) records HealthManager objects appearing on each instance; action=stop compares them
+            // (host-only / client-only spawns, with the spawning type/mechanism from the census summoners). allowDiff=true only reports.
+            "spawnParity" => await SpawnParityStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
     }
@@ -528,6 +533,36 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         { } n => [(string) n!],
         _ => throw new ScenarioException("step needs 'on'")
     };
+
+    private readonly Dictionary<string, Flows.SpawnParity> _parities = new();
+
+    private async Task<StepOutcome> SpawnParityStep(JsonObject step) {
+        var inst = Targets(step).Select(ResolveInstance).ToList();
+        if (inst.Count != 2) return StepOutcome.Error("spawnParity needs on=[host, client]");
+        var key = (string?) step["key"] ?? "default";
+        if (((string?) step["action"] ?? "start") == "start") {
+            var p = new Flows.SpawnParity(backend, inst, (int?) step["pollMs"] ?? 500, (string?) step["census"], (step["ignore"] as JsonArray)?.Select(x => (string) x!));
+            await p.Start();
+            _parities[key] = p;
+            return StepOutcome.Pass(new JsonObject { ["started"] = true });
+        }
+
+        if (!_parities.Remove(key, out var running)) return StepOutcome.Error($"spawnParity stop: no running window '{key}'");
+        var r = await running.Stop(inst[0], inst[1]);
+        var msg = Flows.SpawnParity.Summary(r);
+        return (bool?) r["ok"] == true || (step["allowDiff"]?.ToString() ?? "").ToLowerInvariant() == "true" ? StepOutcome.Pass(r, null, msg) : StepOutcome.Fail(msg, null, r);
+    }
+
+    private async Task<StepOutcome> UniqueUsernamesStep(JsonObject step) {
+        var inst = Targets(step).Select(ResolveInstance).ToList();
+        var explicitNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (step["names"] is JsonArray na) {
+            for (var i = 0; i < na.Count && i < inst.Count; i++) if ((string?) na[i] is { Length: > 0 } nv) explicitNames[inst[i]] = nv;
+        }
+
+        var r = await Flows.Usernames.Ensure(backend, inst, explicitNames);
+        return (bool?) r["ok"] == true ? StepOutcome.Pass(r) : StepOutcome.Fail((string?) r["error"] ?? "usernames not unique", null, r);
+    }
 
     private async Task<StepOutcome> WaitInstances(JsonObject step) {
         var roles = step["on"] != null ? Targets(step) : ((JsonObject) _context["instances"]!).Select(kv => kv.Key).ToList();

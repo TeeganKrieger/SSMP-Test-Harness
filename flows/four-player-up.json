@@ -1,0 +1,41 @@
+// Reusable flow: four instances in one SSMP session (host + 3 clients; instances pc-a, pc-a-2, pc-a-3, pc-a-4 = slots 1-4),
+// verified from all sides. First makes the SSMP settings usernames unique (an instance copied from the host's settings
+// would otherwise connect with the host's name and silently time out): Player<n> defaults, saved in each instance's settings.
+//   harness flow four-player-up [--var fourthInstance=pc-a-4] [--var fourthSlot=4] [--var fourthUsername=NAME]
+{
+  "name": "four-player-up",
+  "description": "Host + three clients ({clientInstance}, {thirdInstance}, {fourthInstance}) in one session, unique usernames, everyone sees everyone.",
+  "multiInstance": true,
+  "params": {
+    "host": "${hostInstance}", "client": "${clientInstance}", "third": "${thirdInstance}", "fourth": "${fourthInstance}",
+    "hostSlot": "${hostSlot}", "clientSlot": "${clientSlot}", "thirdSlot": "${thirdSlot}", "fourthSlot": "${fourthSlot}",
+    "hostUsername": "${hostUsername}", "clientUsername": "${clientUsername}", "thirdUsername": "${thirdUsername}", "fourthUsername": "${fourthUsername}",
+    "port": "${port}", "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
+  },
+  "vars": {
+    "hostInstance": "pc-a", "clientInstance": "pc-a-2", "thirdInstance": "pc-a-3", "fourthInstance": "pc-a-4",
+    "hostSlot": 1, "clientSlot": 2, "thirdSlot": 3, "fourthSlot": 4,
+    "hostUsername": "", "clientUsername": "", "thirdUsername": "", "fourthUsername": "", "port": 26960, "importAnswer": "skip",
+    "joinNewGame": false, "adoptStory": ""
+  },
+  "steps": [
+    { "do": "uniqueUsernames", "on": [ "${param.host}", "${param.client}", "${param.third}", "${param.fourth}" ],
+      "names": [ "${param.hostUsername}", "${param.clientUsername}", "${param.thirdUsername}", "${param.fourthUsername}" ], "name": "unique SSMP usernames" },
+    { "include": "host.json", "with": { "on": "${param.host}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}",
+                                         "port": "${param.port}", "fullSync": true, "importAnswer": "${param.importAnswer}" } },
+    { "include": "join.json", "with": { "on": "${param.client}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.clientUsername}", "slot": "${param.clientSlot}",
+                                         "importAnswer": "${param.importAnswer}", "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
+    { "include": "join.json", "with": { "on": "${param.third}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.thirdUsername}", "slot": "${param.thirdSlot}",
+                                         "importAnswer": "${param.importAnswer}", "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
+    { "include": "join.json", "with": { "on": "${param.fourth}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.fourthUsername}", "slot": "${param.fourthSlot}",
+                                         "importAnswer": "${param.importAnswer}", "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
+    { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}", "third": "${param.third}",
+                                               "hostUsername": "${param.hostUsername}", "clientUsername": "${param.clientUsername}",
+                                               "thirdUsername": "${param.thirdUsername}" } },
+    { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.fourth}",
+                                               "hostUsername": "${param.hostUsername}", "clientUsername": "${param.fourthUsername}" } }
+  ]
+}

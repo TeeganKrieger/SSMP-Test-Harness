@@ -47,6 +47,11 @@ public static class Program {
               console output and a final .md/.json report. Exit 0 all passed, 1 failures, 3 default saves changed.
           harness gen-plan <entity-matrix|boss-matrix|world-matrix|bringup> [options]
               Generate session plans (see README "Comprehensive validation"); common: --pairs A:B,C:D --out FILE.
+          harness scenes-gen [instance] [--out DIR] [--census census.json]
+              Regenerate scenes/all-scenes.txt from the game's real loadable (Addressables) scenes and write
+              scenes/census-todo.txt (loadable scenes the census lacks). Needs a running game.
+          harness summoner-table [--census census.json] [--format csv|md] [--out FILE]
+              Print/export the census "summoners": entity type -> spawned prefabs/types and mechanism.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -82,6 +87,8 @@ public static class Program {
                 "token" => TokenCommand(args),
                 "session" => await Flows.Session.Command(args),
                 "gen-plan" => Flows.PlanGen.Command(args),
+                "scenes-gen" => await Flows.ScenesGen.Command(args),
+                "summoner-table" => Flows.SummonerTable.Command(args),
                 "--version" or "version" => PrintVersion(),
                 _ => throw new UsageException($"Unknown command '{argv[0]}'")
             };
@@ -116,6 +123,8 @@ public static class Program {
         a.Option("listen") ?? Environment.GetEnvironmentVariable("HARNESS_LISTEN") ?? DefaultListen;
 
     /// <summary>Daemon if reachable, else an in-process hub (plugins reconnect to it within their backoff).</summary>
+    internal static Task<IHarnessBackend> BackendFor(Args a) => Backend(a, allowInProcess: false);
+
     private static async Task<IHarnessBackend> Backend(Args a, bool allowInProcess) {
         var url = DaemonUrl(a);
         if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new HttpBackend(url);
@@ -724,6 +733,7 @@ public static class Program {
             "census" => await new Flows.Census(backend, vars, output).Run(),
             "entity-type-check" => await new Flows.EntityTypeCheck(backend, vars, output).Run(),
             "world-flag-batch" => await new Flows.WorldFlagBatch(backend, vars, output).Run(),
+            "ensure-usernames" => await Flows.Usernames.RunFlow(backend, vars, output),
             _ => null
         };
 
