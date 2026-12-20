@@ -131,7 +131,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             var ents = (r["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
             var match = ents.Where(e => Matches(e, type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false).ToList();
             if (match.Count == 0) continue;
-            var best = match.OrderByDescending(e => (bool?) e["registered"] == true).First();
+            var best = match.OrderByDescending(e => (bool?) e["registered"] == true).ThenBy(e => TargetPicker.Score(e, type, null)).First();
             // Few other entities = less noise; registered ones first (the check must pass there).
             res.Add((new Cand(sname, (string?) r["gate"] ?? "left1", (string?) best["path"] ?? "", (string?) best["name"] ?? "", ents.Count), (bool?) best["registered"] == true ? 0 : 1000 + ents.Count));
             res[^1] = (res[^1].c, res[^1].score + ents.Count);
@@ -218,8 +218,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
 
         // Target on the host: by path from the census, else the first live entity of the type.
         var hostEnts = await Ents(Host, null);
-        var target = (c.path.Length > 0 ? hostEnts.FirstOrDefault(e => (string?) e["path"] == c.path && (bool?) e["isDead"] != true) : null) ??
-                     hostEnts.FirstOrDefault(e => (Matches(e, type) || (V("entityName").Length > 0 && ((string?) e["name"])?.Contains(V("entityName"), StringComparison.OrdinalIgnoreCase) == true)) && (bool?) e["isDead"] != true && (bool?) e["active"] != false);
+        var target = TargetPicker.Pick(hostEnts, type, c.path.Length > 0 ? c.path : null, V("entityName"));
         if (target == null) {
             info["retry"] = true;
             info["reason"] = "entity not present/alive in the scene on arrival (already killed?)";
@@ -359,14 +358,11 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             var kill = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
             if (!Hx.Ok(kill)) checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
             else {
-                bool hd = false, cd = false;
-                for (var n = 0; n < 20 && !(hd && cd); n++) {
-                    hd = IsDead(Find(await Ents(Host, name), id, path));
-                    cd = IsDead(Find(await Ents(Client, name), id, path));
-                    if (!(hd && cd)) await Task.Delay(400, FlowContext.Ct);
-                }
-
-                checks.Add(new Check("kill", hd && cd, $"dead on host {hd}, on client {cd} (killed by {Client})"));
+                var killWait = Hx.IntVar(vars, "killWaitMs", 20000);
+                var hpAfterKill = Hx.Num(Hx.R(kill)?["hpAfter"]);
+                var outc = await KillJudge.Await(async () => (Find(await Ents(Host, name), id, path), Find(await Ents(Client, name), id, path)), Hx.Num(Hx.R(kill)?["hpBefore"]) ?? hp0, hpAfterKill, killWait, 400, FlowContext.Ct);
+                var killCheck = KillJudge.KillCheck(outc, Client);
+                checks.Add(killCheck);
                 // No repeated death / revival.
                 await Task.Delay(3000, FlowContext.Ct);
                 var repeats = 0;
@@ -375,8 +371,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
                     repeats += (ev["events"] as JsonArray ?? []).OfType<JsonObject>().Count(e => (string?) e["name"] == "entity_repeated_death");
                 }
 
-                var revived = !IsDead(Find(await Ents(Host, name), id, path)) || !IsDead(Find(await Ents(Client, name), id, path));
-                checks.Add(new Check("no-repeat-death", repeats == 0 && !revived, $"{repeats} entity_repeated_death event(s){(revived ? ", entity alive again" : "")}"));
+                checks.Add(KillJudge.RepeatCheck(outc, killCheck, repeats, Find(await Ents(Host, name), id, path), Find(await Ents(Client, name), id, path)));
             }
         }
 

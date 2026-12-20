@@ -265,7 +265,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
                 ["active"] = e["active"]?.DeepClone(), ["isDead"] = e["isDead"]?.DeepClone(), ["position"] = e["position"]?.DeepClone(),
                 ["enemyType"] = (string?) e["enemyType"], ["isBossGuess"] = e["isBossGuess"]?.DeepClone(),
                 ["components"] = e["components"]?.DeepClone(), ["fsms"] = e["fsms"]?.DeepClone(), ["spawns"] = e["spawns"] is JsonArray { Count: > 0 } sp ? sp.DeepClone() : null,
-                ["ssmpId"] = e["ssmpId"]?.DeepClone(), ["ssmpType"] = ssmpType, ["registered"] = e["ssmpId"] != null,
+                ["ssmpId"] = e["ssmpId"]?.DeepClone(), ["ssmpType"] = ssmpType, ["ssmpRoot"] = e["ssmpRoot"]?.DeepClone(), ["ssmpRole"] = e["ssmpRole"]?.DeepClone(), ["invincible"] = e["invincible"]?.DeepClone(), ["registered"] = e["ssmpId"] != null,
                 ["registryType"] = regType, ["type"] = ssmpType ?? regType ?? "?" + bn,
                 ["state"] = EntityState(isActive, name)
             });

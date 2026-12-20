@@ -29,7 +29,9 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         public string? HpDetail;
         public readonly List<string?> HostAnim = new(), ClientAnim = new();
         public JsonObject? Parity;
-        public int RepeatEvents;
+
+        public KillJudge.Outcome? Outcome;
+        public Check? KillCheck;
     }
 
     public async Task<int> Run() {
@@ -49,7 +51,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         var censusEnts = (censusScene?["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
         var states = types.Select((t, i) => new T(t, i < rowIds.Count ? rowIds[i] : "ent-" + t)).ToList();
         foreach (var t in states) {
-            var best = censusEnts.Where(e => EntityTypeCheck.Matches(e, t.Type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false).OrderByDescending(e => (bool?) e["registered"] == true).FirstOrDefault();
+            var best = censusEnts.Where(e => EntityTypeCheck.Matches(e, t.Type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false).OrderByDescending(e => (bool?) e["registered"] == true).ThenBy(e => TargetPicker.Score(e, t.Type, null)).FirstOrDefault();
             t.Path = (string?) best?["path"] ?? "";
             t.Name = (string?) best?["name"] ?? "";
             t.Scene = scene;
@@ -165,8 +167,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         var hostEnts = lists[0];
         var clientEnts = lists[1];
         foreach (var t in ts) {
-            var target = (t.Path.Length > 0 ? hostEnts.FirstOrDefault(e => (string?) e["path"] == t.Path && (bool?) e["isDead"] != true) : null) ??
-                         hostEnts.FirstOrDefault(e => EntityTypeCheck.Matches(e, t.Type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false);
+            var target = TargetPicker.Pick(hostEnts, t.Type, t.Path.Length > 0 ? t.Path : null);
             if (target == null) { t.Retry = true; t.RetryReason = "entity not present/alive in the scene on arrival (already killed?)"; t.Checks.Clear(); continue; }
             t.Name = (string?) target["name"] ?? "";
             t.Path = (string?) target["path"] ?? "";
@@ -317,16 +318,15 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             var kill = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = t.Id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
             if (!Hx.Ok(kill)) t.Checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
             else {
-                bool hd = false, cd = false;
-                for (var n = 0; n < 25 && !(hd && cd); n++) {
+                var killWait = Hx.IntVar(vars, "killWaitMs", 20000);
+                var hpAfterKill = Hx.Num(Hx.R(kill)?["hpAfter"]);
+                t.Outcome = await KillJudge.Await(async () => {
                     var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
-                    hd = EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[0], t.Id, t.Path));
-                    cd = EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[1], t.Id, t.Path));
-                    if (!(hd && cd)) await Task.Delay(300, FlowContext.Ct);
-                }
-
+                    return (EntityTypeCheck.Find(l[0], t.Id, t.Path), EntityTypeCheck.Find(l[1], t.Id, t.Path));
+                }, Hx.Num(Hx.R(kill)?["hpBefore"]) ?? hp0, hpAfterKill, killWait, 300, FlowContext.Ct);
                 t.Killed = true;
-                t.Checks.Add(new Check("kill", hd && cd, $"dead on host {hd}, on client {cd} (killed by {Client})"));
+                t.KillCheck = KillJudge.KillCheck(t.Outcome, Client);
+                t.Checks.Add(t.KillCheck);
             }
 
             // Spawns right after the kill (death effects, summons) belong to this type's window.
@@ -354,8 +354,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
             foreach (var t in killed) {
                 var repeats = events.Count(e => Obj(e) == t.Name) + unattributed;
-                var revived = !EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[0], t.Id, t.Path)) || !EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[1], t.Id, t.Path));
-                t.Checks.Add(new Check("no-repeat-death", repeats == 0 && !revived, $"{repeats} entity_repeated_death event(s){(revived ? ", entity alive again" : "")}"));
+                t.Checks.Add(KillJudge.RepeatCheck(t.Outcome!, t.KillCheck!, repeats, EntityTypeCheck.Find(l[0], t.Id, t.Path), EntityTypeCheck.Find(l[1], t.Id, t.Path)));
             }
         }
 
