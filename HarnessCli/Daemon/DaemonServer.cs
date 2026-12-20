@@ -149,7 +149,7 @@ public sealed class DaemonServer : IAsyncDisposable {
         switch (parts.Length > 1 ? parts[1] : "") {
             case "health":
                 return new JsonObject {
-                    ["ok"] = true, ["version"] = Program.Version, ["instances"] = _hub.Instances().Count,
+                    ["ok"] = true, ["version"] = Program.Version, ["commit"] = SSMPTestHarness.Shared.BuildInfo.Commit, ["instances"] = _hub.Instances().Count,
                     ["lastEventSeq"] = _hub.Events.LastSeq
                 };
             case "instances" when parts.Length == 2:

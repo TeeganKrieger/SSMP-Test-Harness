@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -542,6 +542,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             "spawnParity" => await SpawnParityStep(step),
             // recipe: on=[instances], name=RECIPE | scene=SCENE and/or boss=ID (all recipes matching, see README "Driver guide"). Fails if a recipe step failed.
             "recipe" => await RecipeStep(step),
+            // engage: on, bossName, [boss=id for the recipe name], [battleScene], [waitMs=60000], [writeRecipe=true], [walk=true], [events=true]. Starts a boss fight that did not
+            // start by itself (walk into the triggers, then send start-like FSM events that exist in the FSMs' current states) and verifies it; see Flows/Engage.cs.
+            "engage" => await EngageStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
     }
@@ -885,6 +888,24 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         }
 
         return failures.Count == 0 ? StepOutcome.Pass(lines) : StepOutcome.Fail(string.Join("; ", failures), null, lines);
+    }
+
+    private async Task<StepOutcome> EngageStep(JsonObject step) {
+        var name = (string?) step["bossName"] ?? throw new ScenarioException("engage needs bossName");
+        bool Flag(string k, bool d) => step[k] is null ? d : (step[k]?.ToString() ?? "").ToLowerInvariant() is not ("false" or "0" or "");
+        var results = new JsonArray();
+        var failed = new List<string>();
+        foreach (var t in Targets(step)) {
+            var inst = ResolveInstance(t);
+            var r = await Flows.Engage.Run(backend, inst, name, (string?) step["boss"], (string?) step["battleScene"], (int?) step["waitMs"] ?? 60000,
+                Flag("writeRecipe", true), Flag("walk", true), Flag("events", true), _ct);
+            foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > engage {inst}: {l}");
+            results.Add(r);
+            if ((bool?) r["engaged"] != true) failed.Add($"{inst}: not engaged");
+        }
+
+        var summary = string.Join("; ", results.OfType<JsonObject>().Select(r => $"engaged={r["engaged"]} ({r["method"]})"));
+        return failed.Count == 0 ? StepOutcome.Pass(results, null, summary) : StepOutcome.Fail($"fight not engaged ({string.Join("; ", failed)}); evidence above", null, results);
     }
 
     private async Task<StepOutcome> SleepStep(JsonObject step) {

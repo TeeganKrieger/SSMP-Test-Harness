@@ -11,7 +11,7 @@
 // Broken menu detection: status game.mainMenuButtons counts active interactable buttons of the main menu screen; 0 at
 // MAIN_MENU, or more than one active EventSystem / UIManager (game.eventSystems, game.uiManagers) = "menu_broken"
 // (black menu, no buttons, or a multiplayer menu that cannot open). Then game/force-menu reload=true (reloads Menu_Title), closes the SSMP
-// menu again and re-checks; still 0 -> the flow FAILS with "menu_broken: restart the game" (the driver must restart the instance).
+// menu again and re-checks; still 0 -> two more reloads (3 s / 5 s later); still 0 -> the flow FAILS with "menu_broken: restart the game" (the driver must restart the instance).
 {
   "name": "to-main-menu",
   "description": "Return to the main menu, leave any SSMP session (stopping a hosted server), default save folder.",
@@ -48,7 +48,19 @@
     { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP menu again",
       "if": [ { "path": "${param._}fin.result.game.mainMenuBroken", "value": true }, { "path": "${param._}st.result.ssmp.present", "value": true } ], "timeoutMs": 15000, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin2", "name": "${param.on}: re-check menu buttons" },
+    // Further attempts (the 2nd/3rd Menu_Title reload after a pause; a single reload often races with SSMP's UI fade/teardown): each only while the menu has no buttons.
+    { "do": "sleep", "ms": 3000, "if": { "path": "${param._}fin2.result.game.mainMenuBroken", "value": true } },
+    { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: menu still broken: reload Menu_Title (attempt 2)",
+      "if": { "path": "${param._}fin2.result.game.mainMenuBroken", "value": true }, "args": { "save": false, "reload": true }, "timeoutMs": 40000, "optional": true, "print": "result.steps" },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin3", "name": "${param.on}: re-check menu buttons (attempt 2)",
+      "if": { "path": "${param._}fin2.result.game.mainMenuBroken", "value": true } },
+    { "do": "sleep", "ms": 5000, "if": { "path": "${param._}fin3.result.game.mainMenuBroken", "value": true } },
+    { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: menu still broken: reload Menu_Title (attempt 3, last)",
+      "if": { "path": "${param._}fin3.result.game.mainMenuBroken", "value": true }, "args": { "save": false, "reload": true }, "timeoutMs": 40000, "optional": true, "print": "result.steps" },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin4", "name": "${param.on}: final menu check",
+      "if": { "path": "${param._}fin2.result.game.mainMenuBroken", "value": true } },
     { "do": "assert", "name": "${param.on}: menu_broken - main menu has no buttons even after reloading Menu_Title; restart the game instance (game/force-menu restartNeeded)",
-      "that": [ { "path": "${param._}fin2.result.game.mainMenuBroken", "op": "ne", "value": true } ] }
+      "if": { "path": "${param._}fin2.result.game.mainMenuBroken", "value": true },
+      "that": [ { "path": "${param._}fin4.result.game.mainMenuBroken", "op": "ne", "value": true } ] }
   ]
 }

@@ -37,6 +37,8 @@ internal sealed class CommandRequest {
         Id = id;
         Command = command;
         Args = args;
+        // glob=PATTERN is `match` read as a glob (see MatchPattern).
+        if (args.Count > 0 && args["glob"] is JValue { Type: JTokenType.String } g && args["match"] == null) args["match"] = Shared.MatchPattern.GlobToRegex((string) g!);
         TimeoutSeconds = timeoutSeconds;
         StartedRealtime = Time.realtimeSinceStartup;
     }

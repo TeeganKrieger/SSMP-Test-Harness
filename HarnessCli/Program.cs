@@ -123,7 +123,7 @@ public static class Program {
     }
 
     private static int PrintVersion() {
-        Console.WriteLine(Version);
+        Console.WriteLine($"{Version}+{SSMPTestHarness.Shared.BuildInfo.Commit}");
         return 0;
     }
 
@@ -900,6 +900,27 @@ public static class Program {
 
         var exit = 0;
         long chars = 0;
+        // Build commits: this CLI, the daemon, and each plugin (hello); a mismatch means a stale install (package-test-kit.sh deploys both).
+        var cli = SSMPTestHarness.Shared.BuildInfo.Commit;
+        string? daemonCommit = null;
+        if (backend is HttpBackend hb) {
+            try { daemonCommit = (string?) (await hb.Health())["commit"] ?? "unknown (old daemon)"; } catch (Exception e) when (e is HubException or HttpRequestException) { }
+        }
+
+        var insts = await backend.Instances();
+        Console.WriteLine($"build: cli {cli}, daemon {daemonCommit ?? "in-process"}");
+        var bases = new HashSet<string>();
+        foreach (var n in names) {
+            var plug = (string?) insts.OfType<JsonObject>().FirstOrDefault(i => (string?) i["instance"] == n)?["hello"]?["harnessCommit"] ?? "unknown (old plugin)";
+            bases.Add(SSMPTestHarness.Shared.BuildInfo.Base(plug));
+            Console.WriteLine($"  {n}: plugin {plug}");
+        }
+
+        bases.Add(SSMPTestHarness.Shared.BuildInfo.Base(daemonCommit ?? cli));
+        if (bases.Count > 1 || bases.Any(b => b.StartsWith("unknown"))) {
+            Console.WriteLine("WARNING: harness build mismatch between daemon and plugin(s): redeploy (package-test-kit.sh deploys the CLI/daemon too) and restart the games");
+        }
+
         foreach (var name in names) {
             var resp = await backend.Call(name, "status", null, 15000);
             if ((bool?) resp["ok"] != true) {
@@ -967,11 +988,21 @@ public static class Program {
         await using var backend = await Backend(a, allowInProcess: false);
         // Without --since: the newest {limit} events (tail); --follow then continues from there.
         var since = long.TryParse(a.Option("since"), out var s) ? s : -1;
-        var limit = int.TryParse(a.Option("limit"), out var l) ? l : 200;
+        // Default: the newest 40 events, each line cut at 240 chars, plus a one-line summary (counts by kind/name) on stderr.
+        // --limit N, --all (limit 5000), --full (no cut), --summary (only the summary), --kind K (filter), --json (raw).
+        var limit = int.TryParse(a.Option("limit"), out var l) ? l : a.Flag("all") ? 5000 : 40;
         var follow = a.Flag("follow");
+        var full = a.Flag("full") || a.Flag("json");
         do {
             var resp = await backend.Events(a.Option("source"), since, limit, a.Option("kind"), a.Flag("all-processes"));
-            foreach (var e in ((JsonArray) resp["events"]!).OfType<JsonObject>()) {
+            var evs = ((JsonArray) resp["events"]!).OfType<JsonObject>().ToList();
+            if (!follow || a.Flag("summary")) {
+                var top = evs.GroupBy(e => $"{e["kind"]}{((string?) e["name"] is { } nn ? " " + nn : "")}").OrderByDescending(g => g.Count()).Take(8).Select(g => $"{g.Key} x{g.Count()}");
+                Console.Error.WriteLine($"({evs.Count} event(s), seq {evs.FirstOrDefault()?["seq"]}..{evs.LastOrDefault()?["seq"]}; {string.Join(", ", top)}{(evs.Count >= limit ? $"; limit {limit} reached: older ones omitted, use --limit N / --all / --since SEQ / --kind K" : "")})");
+            }
+
+            if (a.Flag("summary")) { since = (long?) resp["lastSeq"] ?? since; if (follow) await Task.Delay(500); continue; }
+            foreach (var e in evs) {
                 if (a.Flag("json")) {
                     Console.WriteLine(e.ToJsonString(Json.Compact));
                     continue;
@@ -983,7 +1014,8 @@ public static class Program {
                            ((string?) e["name"] is { } n ? " " + n : "");
                 var rest = (JsonObject) e.DeepClone();
                 foreach (var k in new[] { "seq", "source", "processId", "kind", "name", "receivedAt", "sourceTime" }) rest.Remove(k);
-                Console.WriteLine($"{head}  {rest.ToJsonString(Json.Compact)}");
+                var line = $"{head}  {rest.ToJsonString(Json.Compact)}";
+                Console.WriteLine(!full && line.Length > 240 ? line[..237] + "..." : line);
             }
 
             if (!follow && (string?) resp["processId"] is { } current && a.Option("source") != null) {

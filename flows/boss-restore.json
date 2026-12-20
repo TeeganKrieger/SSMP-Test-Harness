@@ -2,22 +2,24 @@
 // reverts every playerdata/set and scenedata/set made since then via the plugin's undo log (playerdata/undo;
 // changes made by the game itself are only printed, not reverted) and turns god mode off; the same on
 // {otherInstance} if given. Server side (SSMP admin /worlddata; boss-start serverReset printed the previous values):
-// {serverScene}+{serverId}={serverValue} and {defeatedFlag}={defeatedValue} for {on}'s and {otherInstance}'s
-// players, each only if set. Reload the scene (or go to the menu) to make scene objects re-read the restored values.
+// {serverScene}+{serverId} and {defeatedFlag} for {on}'s and {otherInstance}'s players, each only if set, are put back to
+// their ORIGINAL values: restoreFromSnapshot=true (default) reads them from boss-start's snapshot (taken before anything changed; nothing is
+// hardcoded, a flag that was true stays true) and also puts every PlayerData/SceneData value that differs from the snapshot back (playerdata/restore,
+// scenedata/restore). restoreFromSnapshot=false uses {serverValue}/{defeatedValue} as given. Reload the scene (or go to the menu) to make scene objects re-read the restored values.
 // The restores are in memory only: if the game quits without saving they are lost. save=true: afterwards
 // {otherInstance} and {on} return to the main menu (saving) and come back: {on} hosts again on {hostSlot} as
 // {hostUsername}, {otherInstance} joins on {clientSlot} as {clientUsername}.
 //   harness flow boss-restore [--var snapshot=boss-start] [--var on=pc-a] [--var otherInstance=pc-a-2]
-//     [--var serverScene=Tut_03 --var serverValue=true] [--var defeatedFlag=defeatedMossMother --var defeatedValue=true]
+//     [--var serverScene=Tut_03 --var serverId="Battle Scene"] [--var defeatedFlag=defeatedMossMother]
 {
   "name": "boss-restore",
   "description": "Print PlayerData/SceneData changes since {snapshot}, revert harness-made changes (playerdata/undo), god mode off; optional server-side restore.",
   "params": { "on": "game", "snapshot": "${snapshot}", "otherInstance": "${otherInstance}", "serverScene": "${serverScene}", "serverId": "${serverId}",
-              "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}",
+              "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}", "restoreFromSnapshot": "${restoreFromSnapshot}",
               "save": "${save}", "hostSlot": "${hostSlot}", "hostUsername": "${hostUsername}", "clientSlot": "${clientSlot}", "clientUsername": "${clientUsername}",
               "port": "${port}" },
-  "vars": { "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "true",
-            "defeatedFlag": "", "defeatedValue": "true",
+  "vars": { "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "", "restoreFromSnapshot": "true",
+            "defeatedFlag": "", "defeatedValue": "",
             "save": "false", "hostSlot": 1, "hostUsername": "", "clientSlot": 2, "clientUsername": "", "port": 26960 },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData changes since '${param.snapshot}'",
@@ -30,16 +32,44 @@
       "if": "${param.otherInstance}", "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "fsm/undo", "name": "${param.on}: undo FSM resets made by boss-start", "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "fsm/undo", "name": "${param.otherInstance}: undo FSM resets", "if": "${param.otherInstance}", "print": "result.lines", "optional": true },
-    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set ${param.serverScene} \"${param.serverId}\" ${param.serverValue}",
-      "if": "${param.serverScene}", "args": { "text": "/worlddata set ${param.serverScene} \"${param.serverId}\" ${param.serverValue}" } },
+    // Restore to the ORIGINAL values: boss-start's snapshot (taken before anything was changed, on {on} and {otherInstance}) holds them; nothing is hardcoded.
+    // restoreFromSnapshot=true (default): the values come from the snapshot (diff=values). false: {serverValue}/{defeatedValue} are used as given.
+    { "do": "call", "on": "${param.on}", "command": "playerdata/restore", "name": "${param.on}: PlayerData back to the '${param.snapshot}' snapshot values (everything the test or the game changed; counters/position noise ignored)",
+      "if": { "left": "${param.restoreFromSnapshot}", "value": "true" }, "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/restore", "name": "${param.otherInstance}: PlayerData back to the '${param.snapshot}' snapshot values",
+      "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "snapshot": "${param.snapshot}" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "scenedata/restore", "name": "${param.on}: SceneData (all scenes) back to the '${param.snapshot}' snapshot values",
+      "if": { "left": "${param.restoreFromSnapshot}", "value": "true" }, "args": { "snapshot": "${param.snapshot}", "scene": "*" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "scenedata/restore", "name": "${param.otherInstance}: SceneData (all scenes) back to the '${param.snapshot}' snapshot values",
+      "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "snapshot": "${param.snapshot}", "scene": "*" }, "print": "result.lines", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "scenedata/get", "name": "${param.on}: original ${param.serverScene}|${param.serverId} from the snapshot",
+      "if": [ { "left": "${param.serverScene}", "op": "truthy" }, { "left": "${param.restoreFromSnapshot}", "value": "true" } ],
+      "args": { "diff": "values", "snapshot": "${param.snapshot}", "scene": "${param.serverScene}", "match": "^${param.serverId}$", "type": "bool" }, "saveAs": "${param._}osd", "optional": true },
+    { "do": "set", "saveAs": "${param._}sval", "value": "${param.serverValue}", "if": { "left": "${param.restoreFromSnapshot}", "op": "ne", "value": "true" } },
+    { "do": "set", "saveAs": "${param._}sval", "value": "${${param._}osd.result.value}",
+      "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "path": "${param._}osd.result.value", "op": "exists" } ] },
+    { "do": "log", "if": [ { "left": "${param.serverScene}", "op": "truthy" }, { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "path": "${param._}osd.result.value", "op": "notExists" } ],
+      "message": "no original value of ${param.serverScene}|${param.serverId} in the snapshot: the server value is NOT restored (never guessed)" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set ${param.serverScene} \"${param.serverId}\" ${${param._}sval} (original)",
+      "if": [ { "left": "${param.serverScene}", "op": "truthy" }, { "path": "${param._}sval", "op": "exists" } ], "args": { "text": "/worlddata set ${param.serverScene} \"${param.serverId}\" ${${param._}sval}" }, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: player name", "if": "${param.defeatedFlag}", "saveAs": "${param._}me" },
     { "do": "call", "on": "${param.otherInstance}", "command": "ssmp/status", "name": "${param.otherInstance}: player name",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "saveAs": "${param._}other" },
-    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}me.result.username}",
-      "if": "${param.defeatedFlag}", "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}me.result.username}" } },
-    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}other.result.username}",
-      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
-      "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${param.defeatedValue} ${${param._}other.result.username}" } },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: original ${param.defeatedFlag} from the snapshot",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.restoreFromSnapshot}", "value": "true" } ],
+      "args": { "diff": "values", "snapshot": "${param.snapshot}", "match": "^${param.defeatedFlag}$" }, "saveAs": "${param._}o1", "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/get", "name": "${param.otherInstance}: original ${param.defeatedFlag} from the snapshot",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "diff": "values", "snapshot": "${param.snapshot}", "match": "^${param.defeatedFlag}$" }, "saveAs": "${param._}o2", "optional": true },
+    { "do": "set", "saveAs": "${param._}d1", "value": "${param.defeatedValue}", "if": { "left": "${param.restoreFromSnapshot}", "op": "ne", "value": "true" } },
+    { "do": "set", "saveAs": "${param._}d1", "value": "${${param._}o1.result.value}", "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "path": "${param._}o1.result.value", "op": "exists" } ] },
+    { "do": "set", "saveAs": "${param._}d2", "value": "${param.defeatedValue}", "if": { "left": "${param.restoreFromSnapshot}", "op": "ne", "value": "true" } },
+    { "do": "set", "saveAs": "${param._}d2", "value": "${${param._}o2.result.value}", "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "path": "${param._}o2.result.value", "op": "exists" } ] },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${${param._}d1} ${${param._}me.result.username} (original)",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "path": "${param._}d1", "op": "exists" } ], "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${${param._}d1} ${${param._}me.result.username}" }, "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${${param._}d2} ${${param._}other.result.username} (original)",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" }, { "path": "${param._}d2", "op": "exists" } ],
+      "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${${param._}d2} ${${param._}other.result.username}" }, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "args": { "on": false }, "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode off", "if": "${param.otherInstance}",
       "args": { "on": false }, "optional": true },

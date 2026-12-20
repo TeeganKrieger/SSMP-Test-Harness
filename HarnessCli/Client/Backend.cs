@@ -51,6 +51,8 @@ public sealed class HttpBackend(string baseUrl) : IHarnessBackend {
         return json;
     }
 
+    public Task<JsonObject> Health() => Send(HttpMethod.Get, "api/health");
+
     public async Task<JsonArray> Instances() =>
         (JsonArray) (await Send(HttpMethod.Get, "api/instances"))["instances"]!.DeepClone();
 

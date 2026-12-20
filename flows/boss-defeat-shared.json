@@ -32,6 +32,8 @@
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both in ${param.scene}",
       "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ],
       "timeoutMs": 10000 },
+    // Both players must survive the fight (lostlace: a player died without god mode, left the scene, and "boss dead" then passed on an empty scene).
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "hero/godmode", "name": "god mode on for both players", "args": { "on": true }, "saveAs": "${param._}god" },
     { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} before", "if": { "left": "${param.defeatedFlag}", "op": "truthy" },
       "args": { "names": [ "${param.defeatedFlag}" ] }, "print": "result.values" },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host determined", "saveAs": "${param._}sh",
@@ -45,24 +47,28 @@
     { "do": "log", "message": "scene host: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.client}=${${param._}sh.${param.client}.result.isSceneHost}; killer (${param.killer}) = ${${param._}k}" },
     // Spawn parity window (summons/adds): HealthManager objects that appear on the host vs the client until the boss is dead.
     { "do": "spawnParity", "action": "start", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: start", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
-    { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "saveAs": "${param._}b0", "args": { "name": "${param.bossName}" },
+    { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "saveAs": "${param._}b0", "args": { "name": "${param.bossName}", "includeInactive": true },
       "print": "result.entities" },
     // Precondition: a living boss. If it is already dead/destroyed (flag true from an earlier kill) nothing is killed, no boss_defeat_shared is
     // logged in this run and the later waitEvent would fail misleadingly (session 14: the event of the previous run was found only there).
     { "do": "assert", "name": "precondition: ${param.bossName} alive on ${${param._}k} (else run boss-start / boss-restore first)",
       "that": [ { "path": "${param._}b0.result.entities[?isDead=false]", "op": "exists" } ] },
-    { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead (${param.damage} per hit)",
-      "args": { "name": "${param.bossName}" },
+    // hasSpecialDeath bosses: at hp<=0 they only get a ZERO HP FSM event and die later (isDead false meanwhile, entity "dying"=true; SSMP logs entity_die_deferred):
+    // stop hitting once dying, keep waiting for isDead/disappearance.
+    { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead (${param.damage} per hit; stops at hp<=0, then waits for the FSM death)",
+      "args": { "name": "${param.bossName}", "includeInactive": true },
       "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists" } ],
-      "meanwhile": [ { "when": { "path": "result.entities[?isDead=false]", "op": "exists" }, "command": "entities/damage", "maxRuns": "${=${param.hits}}",
+      "meanwhile": [ { "when": [ { "path": "result.entities[?isDead=false]", "op": "exists" }, { "path": "result.entities[?dying=true]", "op": "notExists" } ], "command": "entities/damage", "maxRuns": "${=${param.hits}}",
                        "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
-      "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
+      "timeoutMs": "${=${param.timeoutMs} * 2}", "intervalMs": 750 },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both players still in ${param.scene} after the kill (a player that left makes the death check meaningless)",
+      "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ], "timeoutMs": 3000 },
     { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${param.spawnParityReport}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
     // Death propagation: the boss is dead (or gone) on the player that did NOT kill it as well (needs a synced boss; deathOnOther=false for unregistered ones).
     { "do": "set", "saveAs": "${param._}o", "value": "${param.client}", "if": { "left": "${${param._}k}", "value": "${param.host}" } },
     { "do": "set", "saveAs": "${param._}o", "value": "${param.host}", "if": { "left": "${${param._}k}", "value": "${param.client}" } },
     { "do": "waitFor", "on": "${${param._}o}", "command": "entities", "name": "${${param._}o}: ${param.bossName} dead on the other player too",
-      "if": { "left": "${param.deathOnOther}", "op": "ne", "value": "false" }, "args": { "name": "${param.bossName}" },
+      "if": { "left": "${param.deathOnOther}", "op": "ne", "value": "false" }, "args": { "name": "${param.bossName}", "includeInactive": true },
       "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" } ],

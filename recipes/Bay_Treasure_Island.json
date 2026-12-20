@@ -1,0 +1,11 @@
+{
+  "description": "Hatchery Rock arrival: the hero enters through the submersible door_arrive FSM (stuck in Init / Silent Heal after a plain scene/load, hero noInput). Kick START ENTRY, then FINISH ENTRY, then wait until controllable.",
+  "scene": "Bay_Treasure_Island",
+  "settleMs": 1500,
+  "steps": [
+    { "command": "fsm/send", "name": "start entry", "args": { "path": "Scene States/Storm/Ocean Parent/submersible_outer/door_arrive", "fsm": "Control", "event": "START ENTRY" }, "optional": true },
+    { "sleepMs": 2000 },
+    { "command": "fsm/send", "name": "finish entry", "args": { "path": "Scene States/Storm/Ocean Parent/submersible_outer/door_arrive", "fsm": "Control", "event": "FINISH ENTRY" }, "optional": true },
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true }
+  ]
+}

@@ -93,3 +93,21 @@ These `_boss` scenes of the unloadable list are not explained by any entry (iden
 
 Not planned (listed under `unplanned` with the reason): scene unknown, slow scene (unless `slowVerified` or `--include-slow`), unloadable scene without a parent, `guess` confidence (unless `--include-guesses`).
 
+
+
+## Fight engagement, restore, slots (session 15 fixes)
+
+* `boss-start` runs an **engage** step (`{"do":"engage"}`, `HarnessCli/Flows/Engage.cs`) after entering: if the boss is still invincible / `fightActive=false`
+  it (A) teleports the hero into the trigger colliders of `Battle Scene` / `Boss Scene` / `*Trigger*` / `*Encounter*` objects near the boss (`go/find` now returns
+  `position` and `triggers`), then next to the boss, (B) reads the boss's and battle scene's FSMs (`fsm/list`: active state transitions and global events) and sends
+  start-like events that really exist there (`BATTLE START`, `START`, `WAKE`, `ENCOUNTER`, ...; never END/DIE/QUIT/RESET...) one at a time, re-reading the FSMs after
+  each, (C) verifies via `entities` (fightActive, or invincible -> not invincible). Every attempt is printed as evidence. When A/B worked, `recipes/<bossId>.json`
+  (override dir, `"auto": true`) is written so later starts are deterministic; hand-written recipes are never overwritten (`harness recipes export` -> repo).
+  Vars: `bossId`, `engage=false`, `engageMs`, `resetEntities` (server `/worlddata reset entities <scene>`).
+* `boss-restore` puts every flag back to its ORIGINAL value from `boss-start`'s snapshot (on both players, and the server's /worlddata values); `playerdata/get diff=values`.
+  Nothing is hardcoded (`restoreFromSnapshot=false` + `serverValue`/`defeatedValue` to override).
+* Slots: multiplayer folder slots 1-4 (default 1,2,3,4); the default single-player folder stays protected by SaveGuard.
+* `match` of playerdata/scenedata/fsm commands accepts globs (`*irate*`; or `glob=PATTERN`).
+* `harness events` shows the newest 40 events (240 chars per line) plus a summary on stderr; `--limit N`, `--all`, `--full`, `--summary`, `--kind K`.
+* `harness status` prints the CLI/daemon/plugin build commits and warns on a mismatch; `package-test-kit.sh` deploys the CLI too (`--no-deploy` to skip).
+* `to-main-menu`: a menu with no buttons gets up to three `Menu_Title` reloads (pauses 3 s / 5 s); if it is still empty the instance must be restarted (the UIManager state cannot be repaired from the plugin).

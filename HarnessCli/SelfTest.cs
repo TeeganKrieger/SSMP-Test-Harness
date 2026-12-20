@@ -352,6 +352,10 @@ public static class SelfTest {
                 ["steps"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["include"] = Path.GetFullPath(bossPath) })
             }, Path.GetFullPath(bossPath));
             var ctx = new System.Text.Json.Nodes.JsonObject { ["defeatedFlag"] = "defeatedMossMother", ["resetId"] = "Battle Scene", ["scene"] = "Tut_03" };
+            // saveAs variables of the flow (prefix + "ds" etc.) are filled in at run time: give every ${..._ds} reference a value here.
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(expanded.ToJsonString(), @"\$\{([A-Za-z0-9_]+_ds)\}")) ctx[m.Groups[1].Value] = "Tut_03";
+            Check(HarnessCli.Scenario.Interpolator.CoerceNumeric("timeoutMs", "60000")!.GetValueKind() == System.Text.Json.JsonValueKind.Number
+                  && HarnessCli.Scenario.Interpolator.CoerceNumeric("name", "60000")!.GetValueKind() == System.Text.Json.JsonValueKind.String, "numeric strings in numeric keys become numbers (timeoutMs), names stay strings");
             var setStep = ((System.Text.Json.Nodes.JsonArray) expanded["steps"]!).OfType<System.Text.Json.Nodes.JsonObject>()
                 .First(st => (string?) st["command"] == "playerdata/set" && st.ToJsonString().Contains("defeatedFlag"));
             var applied = HarnessCli.Scenario.Interpolator.Apply(setStep["args"], ctx)!.ToJsonString();
@@ -362,6 +366,13 @@ public static class SelfTest {
             Check(sdApplied.Contains("\"Battle Scene\":false"), $"boss-start resetId in a property name: {sdApplied}");
         } catch (Exception e) {
             Check(false, $"boss-start property-name params: {e.Message}");
+        }
+
+        {
+            var fsms = System.Text.Json.Nodes.JsonNode.Parse("""[{"path":"Boss Scene Control/Boss Scene/Bay Pirate Boss","fsmName":"Control","activeState":"Final Idle","active":true,"transitions":["BATTLE START -> Start","DIE -> Dead","FINISHED -> X"],"globalEvents":["QUIT -> Q","WAKE -> W"]},{"path":"Other","fsmName":"Mover","activeState":"S","active":true,"transitions":["MOVE -> M"]}]""")!.AsArray();
+            var cands = Flows.Engage.Candidates(fsms, "Bay Pirate Boss");
+            Check(cands.Count == 2 && cands[0].Event == "BATTLE START" && cands[1].Event == "WAKE", $"engage: start-like events only, best first, END/DIE/QUIT/other FSMs skipped ({string.Join(",", cands.Select(c => c.Event))})");
+            Check(SSMPTestHarness.Shared.MatchPattern.Make("*irate*").IsMatch("Bay Pirate Boss") && SSMPTestHarness.Shared.MatchPattern.Make("^defeated|x").IsMatch("defeatedA") && !SSMPTestHarness.Shared.MatchPattern.Make("defeated?").IsMatch("zzz"), "match: glob accepted when the pattern is not a valid regex, regex unchanged");
         }
 
         Check(HarnessCli.Scenario.Calc.Evaluate("max(1, min(4, 9), abs(-3)) % 3") == 1 && HarnessCli.Scenario.Calc.Evaluate("floor(2.7) + ceil(0.2)") == 3, "min/max/abs/floor/ceil/%");

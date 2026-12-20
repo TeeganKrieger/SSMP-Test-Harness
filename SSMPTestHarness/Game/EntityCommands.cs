@@ -68,6 +68,8 @@ internal sealed class EntityCommands {
             ["hp"] = hm.hp,
             ["initHp"] = hm.initHp,
             ["isDead"] = hm.isDead,
+            // hasSpecialDeath enemies reach hp<=0 first and die later through their FSM ("ZERO HP"): isDead stays false meanwhile. Stop hitting, wait for isDead/disappearance.
+            ["dying"] = !hm.isDead && hm.hp <= 0,
             ["invincible"] = SafeBool(() => hm.IsInvincible),
             ["enemyType"] = hm.enemyType.ToString(),
             // No reliable boss flag on HealthManager; heuristic only (name / boss scene object).

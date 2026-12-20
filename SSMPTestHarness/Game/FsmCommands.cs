@@ -125,7 +125,7 @@ internal sealed class FsmCommands {
         IEnumerable<PlayMakerFSM> fsms;
         var match = req.Str("match");
         if (match != null) {
-            var regex = new Regex(match, RegexOptions.IgnoreCase);
+            var regex = SSMPTestHarness.Shared.MatchPattern.Make(match);
             fsms = AllFsms(includeInactive).Where(f => regex.IsMatch(EntityCommands.PathOf(f.transform)));
             selection = $"match /{match}/";
         } else {
@@ -369,7 +369,7 @@ internal sealed class FsmCommands {
         if (!(req.Bool("dryRun") ?? false)) ReflectCommands.RequireMutation(_plugin, req);
         if (!_fullSnapshots.TryGetValue(name, out var snap)) throw new HarnessException("not_found", $"No fsm full snapshot '{name}' (fsm/full-snapshot first)");
         var scene = SceneOf(req);
-        var rx = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;
+        var rx = req.Str("match") is { } m ? SSMPTestHarness.Shared.MatchPattern.Make(m) : null;
         var dry = req.Bool("dryRun") ?? false;
         var lines = new JArray();
         int restored = 0, notRestored = 0;

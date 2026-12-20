@@ -64,6 +64,17 @@ public static class Recipes {
         }
     }
 
+    /// <summary>Boss ids whose bosses.json bossEntityName equals the given entity name (case-insensitive).</summary>
+    public static IEnumerable<string> BossIdsByEntityName(string entityName) {
+        var file = Overrides.Find("data", "bosses.json", [System.IO.Path.Combine(AppContext.BaseDirectory, "data"), "data"]);
+        if (file == null) yield break;
+        JsonNode? doc;
+        try { doc = JsonNode.Parse(File.ReadAllText(file), documentOptions: Opts); } catch (Exception e) when (e is JsonException or IOException) { yield break; }
+        foreach (var b in (doc?["bosses"] as JsonArray ?? []).OfType<JsonObject>()) {
+            if (string.Equals((string?) b["bossEntityName"], entityName, StringComparison.OrdinalIgnoreCase) && (string?) b["id"] is { } id) yield return id;
+        }
+    }
+
     public static List<Recipe> Matching(string? scene, string? boss) {
         var bosses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (boss != null) bosses.Add(boss);

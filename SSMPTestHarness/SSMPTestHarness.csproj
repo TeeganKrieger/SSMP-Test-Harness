@@ -47,4 +47,20 @@
 
         <Copy SourceFiles="@(Binaries)" DestinationFolder="%(OutputDirectory.Identity)/"/>
     </Target>
+
+    <!-- Build commit into the informational version ("0.1.0+abc1234[-dirty]"), reported by `harness status` / the plugin hello so server and plugin versions can be compared. -->
+    <Target Name="HarnessGitCommit" BeforeTargets="GetAssemblyVersion;GenerateAssemblyInfo;AddSourceRevisionToInformationalVersion">
+        <Exec Command="git -C &quot;$(MSBuildProjectDirectory)&quot; rev-parse --short HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+            <Output TaskParameter="ConsoleOutput" PropertyName="HarnessGitCommit"/>
+        </Exec>
+        <Exec Command="git -C &quot;$(MSBuildProjectDirectory)&quot; status --porcelain -- . ../flows ../recipes ../data ../SSMPTestHarness/Shared" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+            <Output TaskParameter="ConsoleOutput" PropertyName="HarnessGitDirty"/>
+        </Exec>
+        <PropertyGroup Condition="'$(HarnessGitCommit)' != ''">
+            <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+            <InformationalVersion Condition="'$(HarnessGitDirty)' == ''">$(Version)+$(HarnessGitCommit)</InformationalVersion>
+            <InformationalVersion Condition="'$(HarnessGitDirty)' != ''">$(Version)+$(HarnessGitCommit)-dirty</InformationalVersion>
+        </PropertyGroup>
+    </Target>
+
 </Project>

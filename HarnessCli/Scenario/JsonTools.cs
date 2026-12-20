@@ -191,7 +191,7 @@ public static partial class Interpolator {
                 foreach (var (k, v) in obj) {
                     // Property names are interpolated too ("values": {"${key}": false}).
                     var key = k.Contains("${", StringComparison.Ordinal) ? JsonPath.Stringify(ApplyString(k, context)) ?? k : k;
-                    copy[key] = Apply(v, context);
+                    copy[key] = CoerceNumeric(key, Apply(v, context));
                 }
 
                 return copy;
@@ -203,6 +203,22 @@ public static partial class Interpolator {
             default:
                 return node.DeepClone();
         }
+    }
+
+    // Keys whose value is always a number (durations, counts, coordinates): a numeric STRING (flow var defaults and --var values are
+    // strings) becomes a JSON number, so `(int?) step["timeoutMs"]` and command args like {"timeoutMs": "60000"} do not throw
+    // "String/Double cannot be converted to Int32". Other keys (names, values, ids) are left alone.
+    [GeneratedRegex(@"^(.*Ms|timeout|count|maxRuns|limit|tail|max|x|y|z|dx|dy|dz|radius|slot|port|seq|since|hp|damage|times|retries|attempts)$", RegexOptions.IgnoreCase)]
+    private static partial Regex NumericKey();
+
+    public static JsonNode? CoerceNumeric(string key, JsonNode? v) {
+        if (v is JsonValue jv && jv.TryGetValue<string>(out var s) && s.Length > 0 && s.Length < 20 && NumericKey().IsMatch(key)
+            && double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d)) {
+            if (Math.Abs(d - Math.Round(d)) < 1e-9 && Math.Abs(d) < int.MaxValue) return JsonValue.Create((int) Math.Round(d));
+            return JsonValue.Create(d);
+        }
+
+        return v;
     }
 
     public static JsonNode? ApplyString(string s, JsonObject context) {

@@ -25,6 +25,7 @@
 // server). The world_data events print the previous server values (for boss-restore's server* vars).
 // restore=true (default): repeatable starts, see the comment before the load step (PlayerData/SceneData/FSM fresh snapshot, per game
 // session; restoreFsmMatch = FSM paths that are put back, others are only listed; restore=false disables).
+// {bossId} (bosses.json id; recipe name) and engage=true|false/engageMs: the engage step after entering (see below).
 // Afterwards: `harness flow boss-restore` (and `harness call NAME hero/godmode '{"on":false}'`).
 // Poke FSMs: `harness call NAME fsm/send '{"match":"Battle Scene","fsm":"<fsm>","event":"<EVENT>"}'`.
 {
@@ -33,10 +34,12 @@
   "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
-              "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}" },
+              "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}",
+              "bossId": "${bossId}", "engage": "${engage}", "engageMs": "${engageMs}", "resetEntities": "${resetEntities}" },
   "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "false",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
-            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1" },
+            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1",
+            "bossId": "", "engage": "true", "engageMs": "60000", "resetEntities": "true" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: current scene", "saveAs": "${param._}st" },
     // dataScene: the scene whose SceneData holds the arena's Battle Scene bool (default = {scene}); differs for additive arenas ("X_boss" loaded with its parent {scene}).
@@ -46,6 +49,11 @@
       "args": { "diff": "snapshot", "snapshot": "boss-start" } },
     { "do": "call", "on": "${param.on}", "command": "scenedata/get", "name": "${param.on}: SceneData snapshot 'boss-start'",
       "args": { "diff": "snapshot", "snapshot": "boss-start" } },
+    // The same on {otherInstance} (boss-restore puts its flags back to these original values; independent of serverReset).
+    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/get", "name": "${param.otherInstance}: PlayerData snapshot 'boss-start' (original values, also the undo mark)",
+      "if": "${param.otherInstance}", "args": { "diff": "snapshot", "snapshot": "boss-start" } },
+    { "do": "call", "on": "${param.otherInstance}", "command": "scenedata/get", "name": "${param.otherInstance}: SceneData snapshot 'boss-start'",
+      "if": "${param.otherInstance}", "args": { "diff": "snapshot", "snapshot": "boss-start" } },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: blackThreadWorld before",
       "args": { "names": ["blackThreadWorld"] }, "print": "result.values", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: world = normal",
@@ -68,11 +76,12 @@
       "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
       "args": { "text": "/worlddata set pd ${param.defeatedFlag} false ${${param._}other.result.username}" } },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}reset", "name": "server: world_data set (previous values printed)",
-      "if": { "left": "${param.serverReset}", "value": "true" },
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "any": [ { "left": "${param.resetId}", "op": "truthy" }, { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.encounteredFlag}", "op": "truthy" } ] } ],
       "match": { "kind": "ssmp-test", "name": "world_data" }, "where": [ { "path": "data.action", "value": "set" } ], "print": "data", "timeoutMs": 3000 },
-    { "do": "call", "on": "${param.otherInstance}", "command": "playerdata/get", "name": "${param.otherInstance}: undo mark 'boss-start'",
-      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
-      "args": { "diff": "snapshot", "snapshot": "boss-start" } },
+    // Stored entity state of the arena (dead bosses/adds) for a re-fight: SSMP server command `/worlddata reset entities <scene>` (world_data action 'reset'; optional: older servers lack it).
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata reset entities ${${param._}ds}",
+      "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.resetEntities}", "op": "ne", "value": "false" } ],
+      "args": { "text": "/worlddata reset entities ${${param._}ds}" }, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "scenedata/set", "name": "${param.on}: ${${param._}ds}|${param.resetId} = false (local SceneData + the loaded item, so its scene-exit save does not write the old value back)",
       "if": [ { "left": "${param.serverReset}", "value": "true" }, { "left": "${param.resetId}", "op": "truthy" } ], "args": { "scene": "${${param._}ds}", "values": { "${param.resetId}": false } }, "print": "result.live", "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "scenedata/set", "name": "${param.otherInstance}: ${${param._}ds}|${param.resetId} = false (local)",
@@ -184,7 +193,14 @@
     { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: walk ${param.enterWalk} units in", "if": "${param.enterX}",
       "args": { "dx": "${=${param.enterWalk}}", "failIfNotReached": false }, "timeoutMs": 15000, "optional": true },
     // Recipes (live patches) run after scene/load automatically; this flow enters the arena by walking, so run the boss recipe explicitly.
-    { "do": "recipe", "on": "${param.on}", "boss": "${param.bossName}", "if": "${param.bossName}", "optional": true },
+    { "do": "recipe", "on": "${param.on}", "boss": "${param.bossId}", "if": "${param.bossId}", "optional": true },
+    { "do": "recipe", "on": "${param.on}", "boss": "${param.bossName}", "if": "${param.bossName}", "skip": "${param.bossId}", "optional": true },
+    // Engage: loading the arena does not always start the fight (boss stays invincible, fightActive=false). The engage step (Flows/Engage.cs) checks
+    // that, and if needed walks the hero into the arena/boss triggers, then sends start-like FSM events (BATTLE START, START, WAKE, ... read from the
+    // FSMs' current transitions) until the boss is engaged; evidence lines are printed, and a recipe recipes/<bossId>.json is written when it worked.
+    // engage=false skips it (and the fight-started check below then reports what happened without help).
+    { "do": "engage", "on": "${param.on}", "bossName": "${param.bossName}", "boss": "${param.bossId}", "battleScene": "${param.battleScene}", "waitMs": "${param.engageMs}",
+      "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.engage}", "value": "true" } ] },
     // Fight started? Poll until a battle-scene or boss FSM left its state at entry (up to waitMs).
     { "do": "waitFor", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: battle-scene FSMs react (up to ${param.waitMs} ms)",
       "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "until": [ { "path": "result.changedCount", "op": "gt", "value": 0 } ],

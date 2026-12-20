@@ -635,11 +635,22 @@ internal sealed class ReflectCommands {
         var arr = new JArray();
         var i = 0;
         foreach (var g in found.Take(limit)) {
-            arr.Add(new JObject {
+            var entry = new JObject {
                 ["index"] = i++, ["path"] = EntityCommands.PathOf(g.transform), ["scene"] = g.scene.name, ["activeSelf"] = g.activeSelf,
                 ["active"] = g.activeInHierarchy, ["instanceId"] = g.GetInstanceID(),
+                ["position"] = GameCommands.Vec(g.transform.position),
                 ["components"] = new JArray(g.GetComponents<Component>().Where(c => c != null).Select(c => c.GetType().Name))
-            });
+            };
+            // Trigger colliders (arena / boss triggers): world bounds center + size, for the harness' engage step (walk the hero into them).
+            var trig = new JArray();
+            foreach (var c in g.GetComponents<Collider2D>()) {
+                if (c == null || !c.isTrigger) continue;
+                var b = c.bounds;
+                trig.Add(new JObject { ["type"] = c.GetType().Name, ["enabled"] = c.enabled, ["center"] = GameCommands.Vec(b.center), ["size"] = GameCommands.Vec(b.size) });
+            }
+
+            if (trig.Count > 0) entry["triggers"] = trig;
+            arr.Add(entry);
         }
 
         return new JObject { ["count"] = found.Count, ["matches"] = arr };

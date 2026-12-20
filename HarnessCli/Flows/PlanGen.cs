@@ -189,31 +189,32 @@ internal static class PlanGen {
     }
 
     /// <summary>
-    /// Save slots of the boss matrix: ONLY 2-4 (copies in the multiplayer save folder), never slot 1 (the personal 100% save) and never the default saves.
-    /// Default: pair A host 2 / client 3; a second pair uses 4 / 3 (only three non-default slots exist: two instances then share the throw-away copy of slot 3).
+    /// Save slots of the boss matrix: 1-4 of the MULTIPLAYER save folder (slot 1 is a test copy of the owner's 100% save, used for tests
+    /// from the start; flags are restored afterwards from a snapshot), never the default single-player folder (SaveGuard refuses it in the plugin).
+    /// Default: 1,2,3,4 (two pairs: host 1 / client 2, host 3 / client 4).
     /// </summary>
     internal static (string csv, List<string> warnings) BossSlots(Args a, int instances) {
         var warnings = new List<string>();
-        string[] defaults = ["2", "3", "4", "3"];
+        string[] defaults = ["1", "2", "3", "4"];
         var given = (a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         var slots = new List<string>();
         for (var i = 0; i < instances; i++) slots.Add(i < given.Count ? given[i] : defaults[i % defaults.Length]);
         foreach (var s in slots) {
-            if (!int.TryParse(s, out var n) || n < 2 || n > 4) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 2-4 (multiplayer copies) may be used, never slot 1 (the personal 100% save) and never the default saves");
+            if (!int.TryParse(s, out var n) || n < 1 || n > 4) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 1-4 of the multiplayer save folder may be used, never the default single-player saves");
         }
 
         for (var p = 0; p + 1 < instances; p += 2) {
             if (slots[p] == slots[p + 1]) throw new CliError($"boss-matrix: host and client of a pair must use different slots ({slots[p]})");
         }
 
-        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (slots 2-4 are the only non-default ones); the instances that share a slot load the same throw-away copy.");
+        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (the multiplayer folder has 4 slots); the instances that share a slot load the same throw-away copy.");
         return (string.Join(",", slots), warnings);
     }
 
     private static bool AreaMatches(string? area, string filter) => area != null && filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(f => area.Contains(f, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on slots 2-4 only.
+    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-4.
     /// Options: --pairs, --slots, --killers nonhost,scenehost, --bosses-only id,id, --area A,B (substring of the area), --dlc-only, --no-dlc, --no-minibosses,
     /// --include-slow, --include-guesses, --reset-encountered, --start-at ID, --order area|file, --bosses FILE.
     /// </summary>
@@ -269,7 +270,7 @@ internal static class PlanGen {
             foreach (var killer in killers) {
                 var g = $"boss-{id}-{killer}";
                 var start = new JsonObject {
-                    ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["world"] = world, ["god"] = "true", ["serverReset"] = "true",
+                    ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["bossId"] = id, ["world"] = world, ["god"] = "true", ["serverReset"] = (resetId.Length > 0 || !string.IsNullOrEmpty(flag) || enc.Length > 0) ? "true" : "false",
                     ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
                     ["controllableTimeoutMs"] = waitMs.ToString()
                 };
@@ -278,14 +279,15 @@ internal static class PlanGen {
                 if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
                 var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000 + waitMs, "pairs");
                 var s2 = FlowStep($"{g}-hp", $"{id} hp sync", "boss-hp-sync", new JsonObject {
-                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
+                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
                 }, null, 90000, "pairs");
                 var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag ?? "",
                     ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost", ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false"
                 }, null, 180000, "pairs");
-                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["defeatedValue"] = "false" };
-                if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; restoreVars["serverValue"] = "false"; }
+                // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
+                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true" };
+                if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
                 var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
                 foreach (var s in new[] { s1, s2, s3, s4 }) {
                     s["group"] = g;

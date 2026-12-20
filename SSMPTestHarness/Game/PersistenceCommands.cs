@@ -54,10 +54,10 @@ internal sealed class PersistenceCommands {
 
     public void Register(CommandDispatcher d) {
         d.RegisterSync("playerdata/get",
-            "PlayerData field values. Args: names? [..] (exact), match? (regex, case-insensitive, e.g. \"^defeated|Defeated\"), " +
+            "PlayerData field values. Args: names? [..] (exact), match? (regex, case-insensitive, e.g. \"^defeated|Defeated\"; a pattern with * or ? that is not a valid regex, e.g. \"*irate*\", is read as a glob) or glob=PATTERN, " +
             "type? bool|int|float|string. Lists/complex values are summarised. Without names/match: all bool/int/float/string fields. " +
             "diff=snapshot stores all simple fields (name: snapshot=default); diff=changes lists fields changed since then " +
-            "({name: {before, after}}, match/type filter apply).",
+            "({name: {before, after}}, match/type filter apply); diff=values returns the snapshot ORIGINAL values (values; value when one field matches).",
             PlayerDataGet);
         d.RegisterSync("playerdata/set",
             "Set PlayerData fields in memory (bool/int/float/string via SetBool/SetInt/SetFloat/SetString). Args: values {name: value}, " +
@@ -111,7 +111,7 @@ internal sealed class PersistenceCommands {
         var name = req.RequireStr("snapshot");
         var dry = req.Bool("dryRun") ?? false;
         var ignore = new Regex(req.Str("ignore") ?? DefaultPdIgnore, RegexOptions.IgnoreCase);
-        var only = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;
+        var only = req.Str("match") is { } m ? SSMPTestHarness.Shared.MatchPattern.Make(m) : null;
         var diff = Diff(new CommandRequest(req.Id, "playerdata/get", new JObject { ["diff"] = "changes", ["snapshot"] = name }, req.TimeoutSeconds),
             PdSnapshots, () => SnapshotPlayerData(pd), k => only == null || only.IsMatch(k))!;
         var values = new JObject();
@@ -140,7 +140,7 @@ internal sealed class PersistenceCommands {
         var name = req.RequireStr("snapshot");
         var dry = req.Bool("dryRun") ?? false;
         var scene = SceneArg(req);
-        var idRx = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;
+        var idRx = req.Str("match") is { } m ? SSMPTestHarness.Shared.MatchPattern.Make(m) : null;
         var diff = Diff(new CommandRequest(req.Id, "scenedata/get", new JObject { ["diff"] = "changes", ["snapshot"] = name }, req.TimeoutSeconds),
             SdSnapshots, () => SnapshotSceneData(sd), k => {
                 var parts = k.Split('|');
@@ -305,9 +305,16 @@ internal sealed class PersistenceCommands {
             return new JObject { ["snapshot"] = name, ["stored"] = store[name].Count };
         }
 
-        if (mode != "changes") throw new HarnessException("bad_args", "diff must be snapshot or changes");
+        if (mode != "changes" && mode != "values") throw new HarnessException("bad_args", "diff must be snapshot, changes or values");
         if (!store.TryGetValue(name, out var before)) {
             throw new HarnessException("not_found", $"No snapshot '{name}'; call with diff=snapshot first");
+        }
+
+        if (mode == "values") {
+            // The ORIGINAL values stored in the snapshot (boss-restore puts server flags back to these); value = the only one when one key matches.
+            var vals = new JObject();
+            foreach (var k in before.Keys.OrderBy(k => k, StringComparer.Ordinal)) if (filter(k)) vals[k] = before[k];
+            return new JObject { ["snapshot"] = name, ["count"] = vals.Count, ["values"] = vals, ["value"] = vals.Count == 1 ? vals.Properties().First().Value : null };
         }
 
         var now = take();
@@ -326,7 +333,7 @@ internal sealed class PersistenceCommands {
         var pd = RequirePlayerData();
         {
             var dm = req.Str("match");
-            var dr = dm != null ? new Regex(dm, RegexOptions.IgnoreCase) : null;
+            var dr = dm != null ? SSMPTestHarness.Shared.MatchPattern.Make(dm) : null;
             var dtype = req.Str("type")?.ToLowerInvariant();
             var diff = Diff(req, PdSnapshots, () => SnapshotPlayerData(pd), k =>
                 (dr == null || dr.IsMatch(k)) &&
@@ -336,7 +343,7 @@ internal sealed class PersistenceCommands {
 
         var names = (req.Args["names"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
         var match = req.Str("match");
-        var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
+        var regex = match != null ? SSMPTestHarness.Shared.MatchPattern.Make(match) : null;
         var type = req.Str("type")?.ToLowerInvariant();
         var values = new JObject();
         var missing = new JArray();
@@ -422,7 +429,7 @@ internal sealed class PersistenceCommands {
         {
             var dscene = req.Str("scene");
             var dm = req.Str("match");
-            var dr = dm != null ? new Regex(dm, RegexOptions.IgnoreCase) : null;
+            var dr = dm != null ? SSMPTestHarness.Shared.MatchPattern.Make(dm) : null;
             var dtype = req.Str("type")?.ToLowerInvariant();
             var diff = Diff(req, SdSnapshots, () => SnapshotSceneData(sd), k => {
                 var parts = k.Split('|');
@@ -435,7 +442,7 @@ internal sealed class PersistenceCommands {
         var scene = SceneArg(req);
         var all = scene == "*";
         var match = req.Str("match");
-        var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
+        var regex = match != null ? SSMPTestHarness.Shared.MatchPattern.Make(match) : null;
         var type = req.Str("type")?.ToLowerInvariant();
         var exactId = req.Str("id");
         var items = new JArray();
@@ -609,7 +616,7 @@ internal sealed class PersistenceCommands {
     private JToken ListCandidates(CommandRequest req) {
         var sceneFilter = req.Str("scene");
         var match = req.Str("match");
-        var regex = match != null ? new Regex(match, RegexOptions.IgnoreCase) : null;
+        var regex = match != null ? SSMPTestHarness.Shared.MatchPattern.Make(match) : null;
         var sd = SceneData.instance;
         var list = new JArray();
 

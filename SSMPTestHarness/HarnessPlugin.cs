@@ -130,6 +130,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
 
     private JObject HelloInfo() => new() {
         ["harnessVersion"] = Version,
+        ["harnessCommit"] = SSMPTestHarness.Shared.BuildInfo.Commit,
         ["gameVersion"] = Application.version,
         ["unityVersion"] = Application.unityVersion,
         ["ssmpPresent"] = Ssmp.Present,
