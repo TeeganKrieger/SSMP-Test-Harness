@@ -526,11 +526,11 @@ internal static class PlanGen {
                 for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
                 if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
-                // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults raised for bosses: 60 s hit phase, 90 s death wait.
+                // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
                 var dc = b["defeatCriteria"] as JsonObject;
-                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "90000"), ("eventWaitMs", "45000"), ("flagWaitMs", "30000") })
+                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000") })
                     s3["vars"]![key] = dc?[key]?.ToString() ?? def;
-                s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 90000) + 60000;
+                s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 120000) + 2 * (int.TryParse(s3["vars"]!["eventWaitMs"]!.ToString(), out var ew) ? ew : 120000) + 60000;
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
                 var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }

@@ -31,7 +31,7 @@
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
               "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "60000", "eventWaitMs": "30000", "flagWaitMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__" },
+            "damage": "200", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
@@ -96,7 +96,7 @@
       "if": { "left": "${param.deathOnOther}", "op": "ne", "value": "false" }, "args": { "name": "${param.bossName}", "includeInactive": false },
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
                             { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" },
-                            { "path": "result.entities[?dying=${param.hpZeroOnOther}]", "op": "exists" } ] } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
+                            { "path": "result.entities[?dying=${param.hpZeroOnOther}]", "op": "exists" } ] } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 500 },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" } ],
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
