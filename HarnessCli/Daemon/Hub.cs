@@ -67,8 +67,12 @@ public sealed class Hub : IAsyncDisposable {
     public EventStore Events { get; } = new();
     public SsmpServerProcess SsmpServer { get; }
 
-    public Hub(string token) {
+    /// <summary>PC launcher registry, command queues and kit files (separate token; see <see cref="LauncherHub"/>).</summary>
+    public LauncherHub Launchers { get; }
+
+    public Hub(string token, Func<string?>? launcherToken = null, string? kitDir = null, string? scriptPath = null, Action<string>? log = null) {
         _token = Encoding.UTF8.GetBytes(token);
+        Launchers = new LauncherHub(launcherToken ?? LauncherTokenStore.Current, () => token, kitDir, scriptPath, log ?? (_ => { }));
         SsmpServer = new SsmpServerProcess(Events);
         _ = SweepLoop(_cts.Token);
     }

@@ -70,6 +70,13 @@ public static class Program {
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
               Print (creating if needed) the shared secret to put in the plugin config.
+          harness launcher-token [--regenerate]
+              Print (creating if needed) the SEPARATE secret of the PC launcher agent (pc/launcher.conf). Enables /agent/launcher/.
+          harness pc status|start|stop|kill|restart <instance|all> [--pc ID] [--grace S] [--stagger S]
+          harness pc deploy [KIT|latest] [--restart] [--pc ID] [--timeout S]   (stop all, install kit, start all, verify the plugins connect)
+          harness pc wait-connected [--commit C] [--timeout S] [--instances a,b]   |   harness pc kits   |   harness pc self-update
+              Drive the launcher agent running on the Windows PC (pc/ssmp-launcher.sh): start/stop game instances and install
+              test kits without touching the PC. stop = game/quit through the plugin first, the launcher kills only as fallback.
 
         Environment: HARNESS_TOKEN (overrides the token file), HARNESS_DAEMON (default http://127.0.0.1:27960),
                      HARNESS_LISTEN, SSMP_SERVER_PATH, HARNESS_FLOWS, HARNESS_REPORT_DIR (default
@@ -101,6 +108,8 @@ public static class Program {
                 "selftest" => SelfTest.Run(),
                 "map" => await MapCommand(args),
                 "token" => TokenCommand(args),
+                "launcher-token" => LauncherTokenCommand(args),
+                "pc" => await Flows.Pc.Command(args),
                 "session" => await Flows.Session.Command(args),
                 "gen-plan" => Flows.PlanGen.Command(args),
                 "ledger" => Flows.LedgerCommand.Command(args),
@@ -134,7 +143,7 @@ public static class Program {
         return 0;
     }
 
-    private static string DaemonUrl(Args a) =>
+    internal static string DaemonUrl(Args a) =>
         a.Option("daemon") ?? Environment.GetEnvironmentVariable("HARNESS_DAEMON") ?? $"http://{DefaultListen}";
 
     private static string Listen(Args a) =>
@@ -154,7 +163,7 @@ public static class Program {
 
     private static async Task<int> Serve(Args a) {
         var token = TokenStore.Get(a.Option("token"));
-        await using var hub = new Hub(token);
+        await using var hub = new Hub(token, log: msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"));
         await using var server = new DaemonServer(hub, Listen(a), msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"));
         server.Start();
         using var watchCts = new CancellationTokenSource();
@@ -1072,6 +1081,15 @@ public static class Program {
         return 0;
     }
 
+    private static int LauncherTokenCommand(Args a) {
+        var existed = File.Exists(LauncherTokenStore.FilePath);
+        Console.WriteLine(LauncherTokenStore.GetOrCreate(a.Flag("regenerate")));
+        Console.Error.WriteLine(existed && !a.Flag("regenerate")
+            ? $"(launcher token from {LauncherTokenStore.FilePath}; the daemon picks changes up within seconds)"
+            : $"(new launcher token written to {LauncherTokenStore.FilePath}; the daemon picks it up within seconds; put it into launcher.conf on the PC)");
+        return 0;
+    }
+
     private static int TokenCommand(Args a) {
         if (a.Flag("regenerate")) TokenStore.Regenerate();
         Console.WriteLine(TokenStore.Get(null));
@@ -1140,7 +1158,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "no-batch", "summary", "no-activation"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "no-batch", "summary", "no-activation", "restart", "refresh", "wait"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

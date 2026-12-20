@@ -30,6 +30,9 @@
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <None Include="../recipes/*.json" Link="recipes/%(Filename)%(Extension)"
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <!-- The PC launcher script, served to the launcher for self-update (pc/ssmp-launcher.sh is the only file ever served). -->
+        <None Include="../pc/ssmp-launcher.sh" Link="pc/ssmp-launcher.sh"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <None Include="../data/*.json" Link="data/%(Filename)%(Extension)"
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>

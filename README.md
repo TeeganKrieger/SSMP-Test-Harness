@@ -151,6 +151,30 @@ Start-Process ".\Hollow Knight Silksong.exe" -ArgumentList "--harness-instance=p
 Start-Process ".\Hollow Knight Silksong.exe" -ArgumentList "--harness-instance=pc-a-2"
 ```
 
+### PC launcher agent (start/stop games and install kits remotely)
+
+`pc/ssmp-launcher.sh` (Git Bash on the PC, setup in `pc/README.md`) long-polls `/agent/launcher/` with its own token and
+runs only allowlisted actions, so nobody has to start/kill games or unzip kits on the PC by hand. Server side:
+
+```sh
+harness launcher-token                     # create/print the launcher token (separate from `harness token`); enables /agent/launcher/
+harness pc status                          # launcher online? instances running/connected, installed kit per profile
+harness pc start all | pc stop pc-a | pc kill all | pc restart pc-a-3
+harness pc capture-launch                  # store the command line of a game that was started by hand (e.g. via Gale)
+harness pc deploy latest --restart         # stop all -> install the kit -> start all -> wait for the new plugin commit -> verify
+harness pc deploy latest --profile p2 --restart   # only the instances of mod profile p2
+harness pc wait-connected [--commit C] [--timeout S]
+```
+
+`pc stop` first sends `game/quit` through the plugin, then the launcher waits `--grace` seconds (45) and kills only if the process
+is still alive. Kits are read from `HARNESS_KIT_DIR` (default `/srv/workspace/repos/SSMP/dist`; only names matching
+`ssmp-test-kit-<hex>-<hex>.zip` or `latest`), the launcher script from `pc/` next to the binary. Local API (loopback only):
+`GET /api/launcher`, `POST /api/launcher/{pc}/command`, `GET /api/launcher/{pc}/command/{id}?wait=S`, `GET /api/launcher/kits`.
+Security model: launcher token separate from the plugin token (the daemon refuses an identical pair and keeps the launcher
+endpoints disabled until `harness launcher-token` exists), fixed action allowlist, validated names, kit sha256 + zip-entry
+validation (zip-slip safe) on the PC, kills only processes with the instance's own `--harness-instance=` argument, `/api`
+stays local-only. No nginx change is needed (`/agent/` already covers `/agent/launcher/`).
+
 ## Using the CLI (for agents)
 
 > **Agents: prefer flows + `harness status` over screenshots.** Screenshots cost many tokens and need

@@ -58,7 +58,11 @@ public sealed class DaemonServer : IAsyncDisposable {
         var path = req.Url?.AbsolutePath ?? "/";
         try {
             JsonNode? response;
-            if (path.StartsWith("/agent/", StringComparison.Ordinal)) {
+            if (path.StartsWith("/agent/launcher/", StringComparison.Ordinal)) {
+                // Own token (X-Launcher-Token); the plugin token is not accepted here and vice versa.
+                response = await HandleLauncher(ctx, path);
+                if (response == null) return; // streamed / text response already written
+            } else if (path.StartsWith("/agent/", StringComparison.Ordinal)) {
                 response = await HandleAgent(ctx, path);
             } else if (path.StartsWith("/api/", StringComparison.Ordinal) || path == "/api") {
                 if (!IsLocalDirect(req)) {
@@ -142,6 +146,97 @@ public sealed class DaemonServer : IAsyncDisposable {
         }
     }
 
+    private const int MaxLauncherBody = 256 * 1024;
+
+    private static async Task<JsonObject> ReadSmallBody(HttpListenerRequest req) {
+        if (req.ContentLength64 > MaxLauncherBody) throw new HubException(413, "too_large", "Request body too large");
+        using var reader = new StreamReader(req.InputStream, Encoding.UTF8);
+        var buf = new char[MaxLauncherBody + 1];
+        var n = await reader.ReadBlockAsync(buf, 0, buf.Length);
+        if (n > MaxLauncherBody) throw new HubException(413, "too_large", "Request body too large");
+        var text = new string(buf, 0, n);
+        if (string.IsNullOrWhiteSpace(text)) return new JsonObject();
+        return JsonNode.Parse(text) as JsonObject ?? throw new HubException(400, "bad_json", "Body must be a JSON object");
+    }
+
+    private static async Task WriteText(HttpListenerContext ctx, string text) {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = "text/plain; charset=utf-8";
+        ctx.Response.ContentLength64 = bytes.Length;
+        await ctx.Response.OutputStream.WriteAsync(bytes);
+        ctx.Response.Close();
+    }
+
+    private async Task WriteFile(HttpListenerContext ctx, string path, string sha, long size, string contentType) {
+        try {
+            await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = contentType;
+            ctx.Response.ContentLength64 = fs.Length;
+            ctx.Response.Headers["X-Sha256"] = sha;
+            ctx.Response.Headers["X-Size"] = size.ToString();
+            await fs.CopyToAsync(ctx.Response.OutputStream, _cts.Token);
+            ctx.Response.Close();
+        } catch (OperationCanceledException) {
+            ctx.Response.Abort();
+        } catch (HttpListenerException) {
+            ctx.Response.Abort(); // client went away
+        } catch (IOException) {
+            ctx.Response.Abort();
+        }
+    }
+
+    /// <summary>
+    ///   /agent/launcher/poll?pc=ID&amp;wait=S&amp;v=VERSION&amp;machine=M  (GET, text)  — long-poll for allowlisted commands
+    ///   /agent/launcher/result?pc=ID (POST json {id, ok, message, data, status?})
+    ///   /agent/launcher/status?pc=ID (POST json)
+    ///   /agent/launcher/kits (GET json)       /agent/launcher/kit/&lt;name&gt; (GET zip, name strictly validated)
+    ///   /agent/launcher/script (GET)          the launcher script itself (self-update)
+    /// </summary>
+    private async Task<JsonNode?> HandleLauncher(HttpListenerContext ctx, string path) {
+        var req = ctx.Request;
+        var launchers = _hub.Launchers;
+        launchers.RequireAuth(req.Headers["X-Launcher-Token"]);
+        if (path.StartsWith("/agent/launcher/kit/", StringComparison.Ordinal)) {
+            RequireMethod(req, "GET");
+            var name = path["/agent/launcher/kit/".Length..]; // no unescaping: the name must match the pattern literally
+            var kit = launchers.ResolveKit(name);
+            await WriteFile(ctx, kit.Path, kit.Sha256, kit.Size, "application/zip");
+            return null;
+        }
+
+        switch (path) {
+            case "/agent/launcher/script": {
+                RequireMethod(req, "GET");
+                var script = launchers.ScriptInfo() ?? throw new HubException(404, "no_script", "No launcher script on the server");
+                await WriteFile(ctx, script.path, script.sha, script.size, "text/x-shellscript");
+                return null;
+            }
+            case "/agent/launcher/kits":
+                RequireMethod(req, "GET");
+                return new JsonObject { ["kits"] = launchers.ListKits() };
+            case "/agent/launcher/poll": {
+                RequireMethod(req, "GET");
+                var pc = LauncherHub.ValidatePc(req.QueryString["pc"]);
+                var wait = int.TryParse(req.QueryString["wait"], out var w) ? TimeSpan.FromSeconds(Math.Clamp(w, 0, 30)) : MaxPoll;
+                var text = await launchers.Poll(pc, wait, req.QueryString["v"], req.QueryString["machine"], _cts.Token);
+                await WriteText(ctx, text);
+                return null;
+            }
+            case "/agent/launcher/result":
+                RequireMethod(req, "POST");
+                launchers.PostResult(LauncherHub.ValidatePc(req.QueryString["pc"]), await ReadSmallBody(req));
+                return new JsonObject { ["ok"] = true };
+            case "/agent/launcher/status":
+                RequireMethod(req, "POST");
+                launchers.PostStatus(LauncherHub.ValidatePc(req.QueryString["pc"]), await ReadSmallBody(req));
+                return new JsonObject { ["ok"] = true };
+            default:
+                throw new HubException(404, "not_found", "Unknown launcher endpoint");
+        }
+    }
+
     private async Task<JsonNode?> HandleApi(HttpListenerContext ctx, string path) {
         var req = ctx.Request;
         var parts = path.Trim('/').Split('/');
@@ -166,6 +261,23 @@ public sealed class DaemonServer : IAsyncDisposable {
                 var limit = int.TryParse(req.QueryString["limit"], out var l) ? Math.Clamp(l, 0, 20000) : 1000;
                 return _hub.QueryEvents(since, limit, req.QueryString["source"], req.QueryString["kind"],
                     req.QueryString["allProcesses"] is "true" or "1", req.QueryString["processId"]);
+            }
+            case "launcher": {
+                // GET /api/launcher; GET /api/launcher/kits; POST /api/launcher/{pc}/command; GET /api/launcher/{pc}/command/{id}?wait=S
+                var lh = _hub.Launchers;
+                if (parts.Length == 2) return lh.Describe();
+                if (parts.Length == 3 && parts[2] == "kits") return new JsonObject { ["kits"] = lh.ListKits() };
+                if (parts.Length == 4 && parts[3] == "command") {
+                    RequireMethod(req, "POST");
+                    return lh.Enqueue(Uri.UnescapeDataString(parts[2]), await ReadBody(req)).Describe();
+                }
+
+                if (parts.Length == 5 && parts[3] == "command") {
+                    var waitS = int.TryParse(req.QueryString["wait"], out var ws) ? Math.Clamp(ws, 0, 600) : 0;
+                    return (await lh.WaitFor(Uri.UnescapeDataString(parts[2]), parts[4], TimeSpan.FromSeconds(waitS))).Describe();
+                }
+
+                break;
             }
             case "ssmp-server": {
                 var action = parts.Length > 2 ? parts[2] : "status";
