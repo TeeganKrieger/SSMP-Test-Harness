@@ -166,22 +166,19 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
     }
 
     /// <summary>
-    /// What the rejoining player must show for a world flag, per SSMP's merge rule (WorldMerge / save-field-classes.json): or / bundle (and scene
-    /// item bools): own saved value || server value, so a flag the rejoining save already had True stays True whatever the server was set to;
-    /// setonce, session and anything else (host-authoritative): the server value. Personal flags keep their own saved value.
+    /// What the rejoining player must show LIVE after the join. By design SaveManager.ApplyHostWorld overwrites the live world values with the host's
+    /// (server) values, for world flags and scene items alike (merge or/bundle/union/max too); the own-save OR merge (WorldMerge.MergeItem / MergePlayerData)
+    /// only applies when the save is WRITTEN, see <see cref="SavedMergeNote"/>. Personal flags keep their own saved value.
     /// </summary>
     internal static (bool? expected, string rule) LateExpectation(string mode, string key, bool? saved, bool server, SaveClasses? classes) {
         if (mode == "personal") return (saved, "personal: own value");
         string? merge = mode == "items" ? "or" : classes != null && classes.PlayerData.TryGetValue(key, out var f) ? f.Merge : null;
-        switch (merge) {
-            case "or": case "bundle": case "union": case "max":
-                return (saved == true || server, $"merge {merge}: saved {(saved?.ToString() ?? "?")} || server {server}");
-            case "setonce":
-                return (server, "merge setonce: host value");
-            default:
-                return (server, $"merge {merge ?? "unknown"}: host/server value");
-        }
+        return (server, $"live value after join = host world (ApplyHostWorld); merge {merge ?? "unknown"} applies only when the save is written");
     }
+
+    /// <summary>The value the late joiner's SAVE must hold after it saved (or/bundle/union/max: own saved || server). Not checkable without reading the save file (no plugin command for it yet).</summary>
+    internal static bool? SavedMergeExpectation(string? merge, bool? saved, bool server) =>
+        merge is "or" or "bundle" or "union" or "max" ? saved == true || server : null;
 
     private static string SceneCmd(string key, bool value) {
         var p = key.Split('|', 2);

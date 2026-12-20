@@ -78,12 +78,13 @@ public static class SelfTest {
 
     private static void LateJoinTests() {
         var c = HarnessCli.Flows.SaveClasses.Load(null, null);
-        Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("items", "S|x", true, false, c).expected == true, "late join: item bool merges OR (saved True, server False -> True)");
+        Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("items", "S|x", true, false, c).expected == false, "late join: item bool live value = host world (OR merge applies on save only)");
+        Check(HarnessCli.Flows.WorldFlagBatch.SavedMergeExpectation("or", true, false) == true, "saved merge: or = saved || server");
         Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("personal", "k", true, false, c).expected == true, "late join: personal keeps its own value");
         Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", "unknownFlag", true, false, null).expected == false, "late join: unknown merge = host value");
         if (c.Loaded) {
             var orKey = c.PlayerData.Values.First(f => f.Merge == "or" && f.Type == "bool").Name;
-            Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", orKey, true, false, c).expected == true && HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", orKey, false, true, c).expected == true, "late join: OR flag expects saved || server");
+            Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", orKey, true, false, c).expected == false && HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", orKey, false, true, c).expected == true, "late join: OR flag live value = host world (merge on save only)");
             var sKey = c.PlayerData.Values.First(f => f.Merge == "session" && f.Type == "bool").Name;
             Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", sKey, true, false, c).expected == false, "late join: session flag expects the server value");
         }
