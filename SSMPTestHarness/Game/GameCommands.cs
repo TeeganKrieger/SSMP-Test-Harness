@@ -144,6 +144,7 @@ internal sealed class GameCommands {
                 ["uiState"] = UIManager._instance != null ? UIManager._instance.uiState.ToString() : null,
                 ["mainMenuButtons"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MainMenuButtonCount() : null,
                 ["mainMenuBroken"] = gm != null && gm.GameState == GameState.MAIN_MENU ? MenuBroken() : null,
+                ["menuReturn"] = MenuReturnStatus(gm),
                 ["eventSystems"] = EventSystemCount(),
                 ["uiManagers"] = UiManagerCount(),
                 ["activeScene"] = SceneManager.GetActiveScene().name,
@@ -161,6 +162,27 @@ internal sealed class GameCommands {
             ["ssmp"] = _plugin.Ssmp.Status()
         };
         return status;
+    }
+
+    /// <summary>True while SSMP's own ReturnToMainMenu (menu_return start ... main_menu_reached) is running and the game is not at the menu yet.</summary>
+    private bool MenuReturnInFlight(GM? gm) =>
+        gm != null && gm.GameState != GameState.MAIN_MENU && _plugin.Events.MenuReturnInFlight(45, out _, out _);
+
+    private JObject MenuReturnStatus(GM? gm) {
+        var inFlight = _plugin.Events.MenuReturnInFlight(45, out var stage, out var age);
+        return new JObject { ["lastStage"] = stage, ["ageSec"] = stage == null ? null : Math.Round(age, 1), ["inFlight"] = inFlight && gm != null && gm.GameState != GameState.MAIN_MENU };
+    }
+
+    /// <summary>Waits (up to maxSec) while a return to the menu started by SSMP / the game is in flight; true if the main menu was reached.</summary>
+    private IEnumerator WaitInFlightReturn(CommandRequest req, float maxSec, Action<bool> done) {
+        var t0 = Time.realtimeSinceStartup;
+        while (!req.Cancelled && Time.realtimeSinceStartup - t0 < maxSec) {
+            var g = GM.UnsafeInstance;
+            if (g != null && g.GameState == GameState.MAIN_MENU) { done(true); yield break; }
+            yield return null;
+        }
+
+        done(false);
     }
 
     public static JObject? HeroStatus() {
@@ -601,6 +623,14 @@ internal sealed class GameCommands {
         }
 
         InputInjector.Clear();
+        // SSMP's own return is already running (host left, disconnect): a second ReturnToMainMenu loads Quit_To_Menu twice and can hang the game. Just wait.
+        if (MenuReturnInFlight(gm)) {
+            var reached = false;
+            if (req.Bool("wait") ?? true) yield return WaitInFlightReturn(req, 30f, r => reached = r);
+            req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["saved"] = false, ["skippedDuplicate"] = true, ["reachedMenu"] = reached };
+            yield break;
+        }
+
         var saveRequested = req.Bool("save") ?? true;
         var save = saveRequested && GuardedSave(req);
         gm.StartCoroutine(gm.ReturnToMainMenu(save));
@@ -826,11 +856,21 @@ internal sealed class GameCommands {
 
     private IEnumerator ForceMenu(CommandRequest req) {
         var gm = RequireGm();
+        var skippedDuplicate = false;
+        if (MenuReturnInFlight(gm)) {
+            // Do not issue another ReturnToMainMenu while one is running (double Quit_To_Menu hang): wait for it first.
+            skippedDuplicate = true;
+            var reached = false;
+            yield return WaitInFlightReturn(req, 30f, r => reached = r);
+            gm = RequireGm();
+            _plugin.Log.LogWarning($"[game/force-menu] SSMP return already in flight: waited, reachedMenu={reached}");
+        }
+
         var before = TransitionDiagnostics(gm);
         // A main menu without buttons / left in a sub-menu (e.g. SSMP's slot selection after a failed host) is repaired here even without reload=true.
         var menuBroken = gm.GameState == GameState.MAIN_MENU && (MenuBroken() == true || (UIManager._instance != null && UIManager._instance.menuState != GlobalEnums.MainMenuState.MAIN_MENU));
         if (gm.GameState == GameState.MAIN_MENU && !(req.Bool("reload") ?? false) && !menuBroken) {
-            req.Result = new JObject { ["alreadyInMenu"] = true, ["before"] = before, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount() };
+            req.Result = new JObject { ["alreadyInMenu"] = true, ["skippedDuplicate"] = skippedDuplicate, ["before"] = before, ["mainMenuButtons"] = MainMenuButtonCount(), ["eventSystems"] = EventSystemCount() };
             yield break;
         }
 
@@ -931,7 +971,7 @@ internal sealed class GameCommands {
         foreach (var x in DedupeUi()) steps.Add("removed duplicate " + x);
         _plugin.Log.LogWarning($"[game/force-menu] from {before.ToString(Newtonsoft.Json.Formatting.None)}: {string.Join(", ", steps.Select(x => (string?) x))}");
         req.Result = new JObject {
-            ["before"] = before, ["steps"] = steps, ["stage"] = stage, ["restartNeeded"] = restartNeeded, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
+            ["before"] = before, ["steps"] = steps, ["stage"] = stage, ["skippedDuplicate"] = skippedDuplicate, ["restartNeeded"] = restartNeeded, ["gameState"] = GM.UnsafeInstance?.GameState.ToString(),
             ["seconds"] = Math.Round(Time.realtimeSinceStartup - start, 1)
         };
     }

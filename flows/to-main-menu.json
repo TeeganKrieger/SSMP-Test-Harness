@@ -8,6 +8,11 @@
 // Verified via status: MAIN_MENU, not connected, not hosting. The save folder is NOT checked: after ssmp/host or
 // ssmp/connect with path=direct SSMP's multiplayer_flow_ended swap back to the default folder does not happen and the
 // folder stays "multiplayer" (either is accepted; the next open-multiplayer/host handles both).
+// A return to the menu already in flight (SSMP's own GameManager.ReturnToMainMenu after the host left / a disconnect; status game.menuReturn.inFlight, from the
+// menu_return events start..main_menu_reached) is NOT repeated (a second call loads Quit_To_Menu twice and hangs the game): the flow waits up to 30 s for MAIN_MENU first.
+// menu/main and game/force-menu skip a duplicate themselves too (result skippedDuplicate=true, saved=false) and just wait for the menu.
+// Menu buttons are polled for up to 5 s after MAIN_MENU before the menu counts as broken (the menu is often still building); the report shows whether a
+// reload was needed (step "menu reload needed" / "menu ok without reload").
 // Broken menu detection: status game.mainMenuButtons counts active interactable buttons of the main menu screen; 0 at
 // MAIN_MENU, or more than one active EventSystem / UIManager (game.eventSystems, game.uiManagers) = "menu_broken"
 // Hung in Quit_To_Menu (s19): a second force-menu with reload=true; if the wait below still times out the session recovery reports it and, with `harness session --allow-pc-restart`, runs `harness pc restart <inst>` as the last resort.
@@ -20,6 +25,12 @@
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}st", "name": "${param.on}: read state" },
     { "do": "call", "on": "${param.on}", "command": "input/clear", "name": "${param.on}: release injected inputs" },
+    // A return to the menu is already running (SSMP's own, e.g. the host just left): do not start another one, wait for it.
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: SSMP/game return to the menu already in flight (${${param._}st.result.game.menuReturn.lastStage}): wait for MAIN_MENU, no second return",
+      "if": { "path": "${param._}st.result.game.menuReturn.inFlight", "value": true },
+      "until": [ { "path": "result.game.gameState", "value": "MAIN_MENU" } ], "timeoutMs": 30000, "intervalMs": 500, "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}st", "name": "${param.on}: re-read state (after in-flight return)",
+      "if": { "path": "${param._}st.result.game.menuReturn.inFlight", "value": true } },
     // Normal path only from a settled gameplay state (a save during a scene transition may never complete).
     { "do": "call", "on": "${param.on}", "command": "menu/main", "name": "${param.on}: return to the main menu",
       "if": [ { "path": "${param._}st.result.game.gameState", "op": "in", "value": [ "PLAYING", "PAUSED", "CUTSCENE" ] },
@@ -53,7 +64,14 @@
         { "path": "result.ssmp.hostingServer", "op": "ne", "value": true },
         { "path": "result.ssmp.multiplayerMenuOpen", "op": "ne", "value": true }
       ], "timeoutMs": "${param.timeoutMs}", "intervalMs": 500 },
+    // The menu may still be building right after MAIN_MENU (buttons 0): poll up to 5 s before treating it as broken.
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: wait for the main menu buttons (up to 5 s)",
+      "until": [ { "path": "result.game.mainMenuBroken", "value": false } ], "timeoutMs": 5000, "intervalMs": 250, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}fin", "name": "${param.on}: main menu usable (buttons)" },
+    { "do": "set", "saveAs": "${param._}reload", "name": "${param.on}: menu ok without reload (${${param._}fin.result.game.mainMenuButtons} buttons)", "value": { "reloadNeeded": false },
+      "if": { "path": "${param._}fin.result.game.mainMenuBroken", "op": "ne", "value": true } },
+    { "do": "set", "saveAs": "${param._}reload", "name": "${param.on}: menu reload needed (${${param._}fin.result.game.mainMenuButtons} buttons after 5 s)", "value": { "reloadNeeded": true },
+      "if": { "path": "${param._}fin.result.game.mainMenuBroken", "value": true } },
     { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: menu_broken (${${param._}fin.result.game.mainMenuButtons} buttons): reload Menu_Title",
       "if": { "path": "${param._}fin.result.game.mainMenuBroken", "value": true },
       "args": { "save": false, "reload": true }, "timeoutMs": 40000, "optional": true, "print": "result" },
