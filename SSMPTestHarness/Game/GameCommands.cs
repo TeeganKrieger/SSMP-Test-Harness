@@ -295,7 +295,7 @@ internal sealed class GameCommands {
 
     private static JObject PerfBrief() {
         var p = Perf.Snapshot();
-        return new JObject { ["fpsAvg"] = p["fpsAvg"], ["fpsMin"] = p["fpsMin"], ["frameMsP95"] = p["frameMsP95"], ["net"] = p["net"] };
+        return new JObject { ["fpsAvg"] = p["fpsAvg"], ["fpsMin"] = p["fpsMin"], ["frameMsP95"] = p["frameMsP95"], ["fpsCap"] = p["fpsCap"], ["net"] = p["net"] };
     }
 
     private JToken HeroSet(CommandRequest req) {

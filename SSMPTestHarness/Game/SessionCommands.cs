@@ -73,6 +73,9 @@ internal static class Perf {
             ["unityReservedMB"] = Try(() => Math.Round(UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong() / 1048576.0, 1))
         };
         o["timeScale"] = Time.timeScale;
+        o["fpsCap"] = FpsCap.Cap;
+        o["vSyncCount"] = QualitySettings.vSyncCount;
+        o["targetFrameRate"] = Application.targetFrameRate;
         if (_netStats != null) {
             o["net"] = _netStats.DeepClone();
             o["netAgeSeconds"] = Math.Round((DateTime.UtcNow - _netStatsAt).TotalSeconds, 1);
@@ -114,6 +117,16 @@ internal sealed class SessionCommands {
             "server's per-player view (hosting instance only). " +
             "Args: window=5.",
             req => Perf.Snapshot(Mathf.Clamp(req.Float("window") ?? 5f, 0.5f, 30f)));
+        d.RegisterSync("perf/fps-cap",
+            "Get/set the harness frame-rate cap (runtime only, not saved; the game's vsync/target fps are restored when set to 0). " +
+            "Args: value=<fps> (0 = off/uncapped; omit to read). Re-applied on scene load and every 2 s if the game changes it. " +
+            "Returns fpsCap, applied, vSyncCount, targetFrameRate, original values.",
+            req => {
+                var v = req.Int("value") ?? req.Int("fps") ?? req.Int("cap");
+                if (v == null) return FpsCap.Status();
+                if (v < 0 || v > 1000) throw new HarnessException("bad_args", "perf/fps-cap value must be 0 (off) or 1..1000");
+                return FpsCap.Set(v.Value, "command");
+            });
         d.Register("saves/hash",
             "Save files of a folder with size, mtime (UTC) and SHA-256, hashed off the main thread. Args: folder=default|" +
             "multiplayer (default: the game's unswapped save folder without SSMP's 'ssmp' subfolder; multiplayer: SSMP's " +

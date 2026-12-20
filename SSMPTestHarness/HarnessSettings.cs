@@ -35,6 +35,7 @@ internal sealed class HarnessSettings {
     public ConfigEntry<int> EventBufferSize { get; }
     public ConfigEntry<bool> KeepRunningInBackground { get; }
     public ConfigEntry<bool> AllowCheats { get; }
+    public ConfigEntry<int> FpsCap { get; }
 
     public HarnessSettings(ConfigFile config) {
         Enabled = config.Bind("General", "Enabled", false,
@@ -77,6 +78,11 @@ internal sealed class HarnessSettings {
         AllowCheats = config.Bind("General", "AllowCheats", true,
             "Allow state-changing test-setup commands (hero/set, hero/damage, entities/damage, scene/load, time). " +
             "Disable to restrict the harness to observation, input and SSMP commands.");
+
+        FpsCap = config.Bind("General", "FpsCap", 60,
+            "Frame-rate cap (fps) applied only while the harness is active (vSync off, Application.targetFrameRate), to free " +
+            "GPU/CPU when several test instances share a PC. 0 = off (game settings untouched). Runtime only, never written " +
+            "to the game's settings. Override with the environment variable SSMP_HARNESS_FPS_CAP or the 'perf/fps-cap' command.");
     }
 
     /// <summary>Resolves the instance name from command line, environment, config, machine name.</summary>

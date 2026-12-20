@@ -215,6 +215,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         var perfR = await Hx.Call(backend, instance, "perf", new JsonObject { ["window"] = window }, 10000);
         if (Hx.Ok(perfR) && Hx.R(perfR) is JsonObject perf) {
             row["fpsAvg"] = perf["fpsAvg"]?.DeepClone();
+            row["fpsCap"] = perf["fpsCap"]?.DeepClone();
             row["fpsMin"] = perf["fpsMin"]?.DeepClone();
             row["fpsWindowS"] = window;
         }

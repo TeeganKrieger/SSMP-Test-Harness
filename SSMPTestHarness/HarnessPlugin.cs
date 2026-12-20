@@ -77,6 +77,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new SessionCommands(this).Register(dispatcher);
             new ActCommands().Register(dispatcher);
             Perf.Attach(Events);
+            FpsCap.Start(Events, Settings.FpsCap.Value);
             dispatcher.RegisterSync("hero/godmode",
                 "God mode via the game's own CheatManager.Invincibility = FullInvincible (not saved). Args: on (bool; aliases enabled/enable/god; omit to " +
                 "read; any other args are rejected). Hits it swallows are logged as harness events 'damage_prevented'. Default off.",
@@ -140,6 +141,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             InputInjector.Update();
             GodMode.Tick();
             Perf.Sample();
+            FpsCap.Tick();
             if (Time.realtimeSinceStartup >= _nextStateCheck) {
                 _nextStateCheck = Time.realtimeSinceStartup + 0.25f;
                 ApplyBackgroundSettings();
