@@ -1,0 +1,26 @@
+{
+  "description": "Bone Flyer Giant (savagebeastfly, Ant_19): ENTER to the Boss Scene Control FSM starts the fight. The two Battle Gate Ant 'ACTIVATE' steps of the auto-generated recipe threw NullReferenceException (the gates' own FSMs close with the fight) and were dropped. If the boss Control FSM sits in 'Charge' (hp<0, never dies), the unstick step of boss-defeat-shared sends its non-denied events (WALL/END).",
+  "boss": "savagebeastfly",
+  "settleMs": 500,
+  "steps": [
+    {
+      "command": "wait/until",
+      "name": "hero controllable",
+      "args": {
+        "hero": "controllable",
+        "timeoutMs": 30000
+      },
+      "optional": true
+    },
+    {
+      "command": "fsm/send",
+      "name": "ENTER (Idle -> Start)",
+      "args": {
+        "path": "Boss Control/Boss Scene",
+        "fsm": "Control",
+        "event": "ENTER"
+      },
+      "optional": true
+    }
+  ]
+}
