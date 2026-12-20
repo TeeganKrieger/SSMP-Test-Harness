@@ -1,6 +1,7 @@
 // Reusable flow: walk out of the current scene through a transition gate and verify the scene change.
 //   harness flow goto-gate [--instance NAME] --var gate=right1
 // Uses hero/goto {gate} (greedy walker: jumps at walls/gaps; doors: press Up; top gates usually need abilities).
+// If the walk cannot leave (blocked gate, missing ability) hero/goto falls back to a scene transition and reports result.exitMethod (walk | scene-load-fallback).
 {
   "name": "goto-gate",
   "description": "Stand up, hero/goto through gate {gate}, assert the scene changed and the hero is controllable.",

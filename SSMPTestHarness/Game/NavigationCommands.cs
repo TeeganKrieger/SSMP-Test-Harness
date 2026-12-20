@@ -70,7 +70,9 @@ internal sealed class NavigationCommands {
             "wait for the scene change. Greedy: full-height jumps (Jump held to the computed apex); a jumpable wall/ledge " +
             "ahead is climbed by the ClimbPlanner (run-up jump from the right distance, double jump near the apex, " +
             "wall jump + double jump when clinging); result 'climbs' says which strategy cleared it. Reports " +
-            "stuck/timeout with the final position, the reason and the max jump height. No pathfinding or dashes.",
+            "stuck/timeout with the final position, the reason and the max jump height. No pathfinding or dashes. " +
+            "gate mode: when the walk does not leave the scene (blocked gate, missing ability) it falls back to a scene transition to the gate's target scene " +
+            "(fallback=false disables); result.exitMethod = walk | scene-load-fallback, fallbackNote says why.",
             Goto);
     }
 
@@ -732,9 +734,38 @@ internal sealed class NavigationCommands {
             yield return Settle(req, settled);
         }
 
+        // Walking out failed (wall, missing ability, gate blocked: Tut_03): fall back to a scene transition to the gate's target scene/entry gate and say so.
+        var exitMethod = "walk";
+        string? fallbackNote = null;
+        if (SceneMapCommands.ActiveSceneName() == startScene && !Leaving() && (req.Bool("fallback") ?? true)) {
+            var gm = GameManager.UnsafeInstance;
+            if (string.IsNullOrEmpty(gate.targetScene) || gm == null) {
+                fallbackNote = "no scene/load fallback: the gate has no known target scene";
+            } else if (!_plugin.Settings.AllowCheats.Value) {
+                fallbackNote = "no scene/load fallback: AllowCheats is disabled";
+            } else {
+                exitMethod = "scene-load-fallback";
+                fallbackNote = $"walk failed ({outcome.Reason}); transitioned to {gate.targetScene} via {gate.entryPoint}";
+                gm.BeginSceneTransition(new GameManager.SceneLoadInfo {
+                    SceneName = gate.targetScene, EntryGateName = gate.entryPoint ?? "", EntryDelay = 0f,
+                    Visualization = GameManager.SceneLoadVisualizations.Default, PreventCameraFadeOut = false,
+                    WaitForSceneTransitionCameraFade = true, AlwaysUnloadUnusedAssets = false, IsFirstLevelForPlayer = false
+                });
+                var fbDeadline = Time.realtimeSinceStartup + 60f;
+                yield return null;
+                while (!req.Cancelled && Time.realtimeSinceStartup < fbDeadline) {
+                    var h = HeroController.UnsafeInstance;
+                    if (SceneMapCommands.ActiveSceneName() == gate.targetScene && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene && h != null) break;
+                    yield return null;
+                }
+            }
+        }
+
         var scene = SceneMapCommands.ActiveSceneName();
         var hero2 = HeroController.UnsafeInstance;
         var result = new JObject {
+            ["exitMethod"] = exitMethod,
+            ["fallbackNote"] = fallbackNote,
             ["gate"] = gate.name,
             ["side"] = side.ToString(),
             ["fromScene"] = startScene,
