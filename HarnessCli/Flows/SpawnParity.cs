@@ -15,6 +15,9 @@ internal sealed class SpawnParity {
     private readonly List<string> _instances;
     private readonly Dictionary<string, Dictionary<long, bool>> _state = new();
     private readonly Dictionary<string, List<Seen>> _appeared = new();
+    // Activations that were over again ~0.25 s later (single-frame transients, e.g. a pooled object switched on and straight off): evidence, not a spawn.
+    private readonly Dictionary<string, List<Seen>> _transient = new();
+    internal const int TransientMs = 250;
     private readonly int _pollMs;
     private readonly System.Diagnostics.Stopwatch _sw = new();
     private CancellationTokenSource? _cts;
@@ -28,7 +31,7 @@ internal sealed class SpawnParity {
         _pollMs = Math.Max(250, pollMs);
         _censusPath = censusPath;
         _ignore = new HashSet<string>(ignoreNames ?? [], StringComparer.OrdinalIgnoreCase);
-        foreach (var i in _instances) { _state[i] = new(); _appeared[i] = new(); }
+        foreach (var i in _instances) { _state[i] = new(); _appeared[i] = new(); _transient[i] = new(); }
     }
 
     private async Task<List<JsonObject>> List(string instance) {
@@ -37,6 +40,7 @@ internal sealed class SpawnParity {
     }
 
     private async Task Poll(bool baseline) {
+        var pending = new List<(string inst, long id, Seen seen)>();
         foreach (var i in _instances) {
             var seen = _state[i];
             foreach (var e in await List(i)) {
@@ -48,8 +52,20 @@ internal sealed class SpawnParity {
                 if (baseline || !active) continue;
                 if (!known || !was) {
                     if (known && !was && (string?) e["name"] is { } nm && !nm.Contains("(Clone)", StringComparison.Ordinal)) continue; // a scripted enemy waking up is not a spawn
-                    _appeared[i].Add(new Seen(Hx.BaseName((string?) e["name"]) ?? "?", _sw.Elapsed.TotalSeconds, (string?) e["path"] ?? ""));
+                    pending.Add((i, id.Value, new Seen(Hx.BaseName((string?) e["name"]) ?? "?", _sw.Elapsed.TotalSeconds, (string?) e["path"] ?? "")));
                 }
+            }
+        }
+
+        if (pending.Count == 0) return;
+        // Confirm after ~0.25 s: an activation that is already over is a transient, not a spawn.
+        await Task.Delay(TransientMs);
+        foreach (var g in pending.GroupBy(p => p.inst)) {
+            var still = new HashSet<long>();
+            foreach (var e in await List(g.Key)) if (Hx.Long(e["instanceId"]) is { } id && (bool?) e["active"] != false && (bool?) e["isDead"] != true) still.Add(id);
+            foreach (var p in g) {
+                if (still.Contains(p.id)) _appeared[p.inst].Add(p.seen);
+                else { _transient[p.inst].Add(p.seen); _state[p.inst][p.id] = false; }
             }
         }
     }
@@ -92,15 +108,23 @@ internal sealed class SpawnParity {
 
         return new JsonObject {
             ["ok"] = hostOnly.Count == 0 && clientOnly.Count == 0, ["windowS"] = Math.Round(_sw.Elapsed.TotalSeconds, 1), ["host"] = host, ["client"] = client,
-            ["hostSpawns"] = h.Count, ["clientSpawns"] = c.Count, ["hostOnly"] = hostOnly, ["clientOnly"] = clientOnly, ["matched"] = matched
+            ["hostSpawns"] = h.Count, ["clientSpawns"] = c.Count, ["transients"] = Transients(host, client), ["hostOnly"] = hostOnly, ["clientOnly"] = clientOnly, ["matched"] = matched
         };
+    }
+
+    private JsonObject Transients(string host, string client) {
+        JsonArray Of(string i) => new(_transient[i].Where(s => !_ignore.Contains(s.Name)).Select(s => (JsonNode) new JsonObject { ["name"] = s.Name, ["atS"] = Math.Round(s.AtS, 1), ["path"] = s.Path, ["lastedUnderMs"] = TransientMs }).ToArray());
+        return new JsonObject { ["host"] = Of(host), ["client"] = Of(client), ["note"] = $"activations over again after {TransientMs} ms: ignored for parity, evidence only" };
     }
 
     public static string Summary(JsonObject r) {
         string Part(JsonArray a, string miss) => string.Join(", ", a.OfType<JsonObject>().Select(x => $"{x["name"]} x{x[miss]}{((string?) x["spawnedBy"] is { } s ? " (" + s + ")" : "")}"));
+        var tr = r["transients"] as JsonObject;
+        var tn = (tr?["host"] as JsonArray)?.Count + (tr?["client"] as JsonArray)?.Count;
+        var tx = tn > 0 ? $"; {tr!["host"]!.AsArray().Count} host / {tr["client"]!.AsArray().Count} client transient activation(s) (<{TransientMs} ms) ignored" : "";
         return (bool?) r["ok"] == true
-            ? $"spawn parity ok: {r["hostSpawns"]} host / {r["clientSpawns"]} client spawns in {r["windowS"]} s"
-            : $"spawn parity: host-only [{Part((JsonArray) r["hostOnly"]!, "missingOnClient")}] client-only [{Part((JsonArray) r["clientOnly"]!, "missingOnHost")}] in {r["windowS"]} s";
+            ? $"spawn parity ok: {r["hostSpawns"]} host / {r["clientSpawns"]} client spawns in {r["windowS"]} s{tx}"
+            : $"spawn parity: host-only [{Part((JsonArray) r["hostOnly"]!, "missingOnClient")}] client-only [{Part((JsonArray) r["clientOnly"]!, "missingOnHost")}] in {r["windowS"]} s{tx}";
     }
 
     // prefab base name -> "SummonerType via Action (mechanism)"
