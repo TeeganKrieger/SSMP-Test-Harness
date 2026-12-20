@@ -60,10 +60,15 @@ internal sealed class WorldModel {
                 var scene = (string?) e["Key"]?["sceneName"] ?? "";
                 var id = (string?) e["Key"]?["id"] ?? "";
                 var v = e["Value"] as JsonObject;
-                var key = $"{scene}|{id}";
+                var plain = $"{scene}|{id}";
+                var key = plain;
                 if ((bool?) v?["Sync"] != true) { m.Excluded.Add(new(arr, key, "Sync=false in save-data.json (not synced)")); continue; }
                 if (id.Contains('"') || id.Contains(',') || scene.Length == 0) { m.Excluded.Add(new(arr, key, "id contains a quote/comma or the scene is empty: cannot be passed through the flow/server command")); continue; }
-                if (!seenItems.Add(key)) { m.Excluded.Add(new(arr, key, "same scene|id is also a bool item (bool+int twin): reads/sets by id cannot tell them apart, the bool entry covers it")); continue; }
+                // bool+int twins (same scene|id, e.g. Under_18|Lava Box): the first type keeps the plain key, the twin is "Scene|id|int" (WorldFlagBatch.ItemParts); reads key on (scene, id, type)
+                if (!seenItems.Add(plain)) {
+                    key = $"{plain}|{t}";
+                    if (!seenItems.Add(key)) { m.Excluded.Add(new(arr, plain, "duplicate scene|id|type entry in the mapping")); continue; }
+                }
                 m.Keys.Add(new WorldKey((string?) v?["Class"] == "world" ? "items" : "pitems", key, t, scene));
             }
         }

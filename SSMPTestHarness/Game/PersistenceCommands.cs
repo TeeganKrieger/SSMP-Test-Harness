@@ -101,7 +101,7 @@ internal sealed class PersistenceCommands {
             "SaveDataUtility.DeserializeSaveData<SaveGameData>) and return values from it. Args: slot (required, 0..9), names? [PlayerData fields] (simple " +
             "fields as values; absent in the file = the game's default), match? (regex on PlayerData field names, simple fields), scenes? [scene names] and " +
             "ids? [item ids] (SceneData persistent bools/ints of those scenes; items missing from the file are listed in missingItems for ids given as 'Scene|id'). " +
-            "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value}, counts; at most 1500 entries (truncated=true).",
+            "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value; the last type wins}, itemsTyped {'Scene|id|bool' / 'Scene|id|int': value}, counts; at most 1500 entries (truncated=true).",
             SaveRead);
         d.RegisterSync("undo/mark", "Mark the current undo log position. Args: name.", req => {
             var name = req.RequireStr("name");
@@ -183,6 +183,7 @@ internal sealed class PersistenceCommands {
         }
 
         var items = new JObject();
+        var itemsTyped = new JObject();
         var scenes = (req.Args["scenes"] as JArray)?.Select(n => (string?) n).OfType<string>().ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>();
         var ids = (req.Args["ids"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
         // ids given as "Scene|id" also select their scene
@@ -196,6 +197,7 @@ internal sealed class PersistenceCommands {
             if (idSet != null && !idSet.Contains(item.ID ?? "")) return;
             if (total >= SaveReadMax) { truncated = true; return; }
             items[$"{item.SceneName}|{item.ID}"] = JToken.FromObject(item.Value!);
+            itemsTyped[$"{item.SceneName}|{item.ID}|{tn}"] = JToken.FromObject(item.Value!); // a scene can hold a bool and an int item of the same id
             total++;
         }
 
@@ -208,6 +210,7 @@ internal sealed class PersistenceCommands {
 
         result["values"] = values;
         result["items"] = items;
+        result["itemsTyped"] = itemsTyped;
         result["counts"] = counts;
         if (truncated) result["truncated"] = true;
         return result;

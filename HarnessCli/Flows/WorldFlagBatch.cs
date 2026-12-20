@@ -31,6 +31,17 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
     /// <summary>A different value of the same type: bool toggled, int +1 (-1 at the top of the item range), float +1.</summary>
     internal static object? Next(object? cur, string vtype) => cur switch { bool b => !b, double d when vtype == "int" => d >= 250 ? d - 1 : d + 1, double d => d + 1, _ => null };
 
+    /// <summary>Value type per key (bool | int | float), set from the plan's `types` (and the journal): scene item reads/writes key on (scene, id, type).</summary>
+    private readonly Dictionary<string, string> keyTypes = new(StringComparer.Ordinal);
+
+    /// <summary>Item key "Scene|id" or, for the int twin of a bool item with the same id, "Scene|id|int" (also "|bool"): (scene, id).</summary>
+    internal static (string scene, string id) ItemParts(string key) {
+        var p = key.Split('|', 2);
+        var id = p.Length > 1 ? p[1] : "";
+        foreach (var t in new[] { "|bool", "|int" }) if (id.EndsWith(t, StringComparison.Ordinal)) { id = id[..^t.Length]; break; }
+        return (p[0], id);
+    }
+
     private static string JournalPath(string host) => Path.Combine(Program.ReportDir(), "world-journal", host + ".json");
 
     private sealed class Entry {
@@ -49,6 +60,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var types = Hx.ListVar(vars, "types");
         string TypeOf(int i) => i < types.Count ? types[i] : "bool";
         var vtypes = keys.Select((k, i) => (k, t: TypeOf(i))).ToDictionary(x => x.k, x => x.t, StringComparer.Ordinal);
+        foreach (var (k, t) in vtypes) keyTypes[k] = t;
         var rejoin = Hx.BoolVar(vars, "rejoin", !IsLocal(mode));
         var res = FlowContext.Result;
         var batchSw = System.Diagnostics.Stopwatch.StartNew();
@@ -83,7 +95,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var notInScene = new List<string>();
         if (IsItems(mode)) {
             // The host's baseline is the before-value that must be restored: load the scene (once) where the host has no entry yet.
-            foreach (var g in keys.Where(k => baseline[host][k] == null).GroupBy(k => k.Split('|', 2)[0]).ToList()) {
+            foreach (var g in keys.Where(k => baseline[host][k] == null).GroupBy(k => ItemParts(k).scene).ToList()) {
                 if (!await LoadScene(host, g.Key, gate, loaded)) continue;
                 var again = await Read(host, mode, g.ToList());
                 foreach (var (k, v) in again) if (v != null) baseline[host][k] = v;
@@ -132,10 +144,10 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 var set = await Hx.Call(backend, host, "playerdata/set", new JsonObject { ["values"] = values }, 30000);
                 if (!Hx.Ok(set)) { Fail("host playerdata/set: " + Hx.Err(set)); target.Clear(); }
             } else if (mode == "pitems") {
-                foreach (var g in entries.GroupBy(e => e.Key.Split('|', 2)[0])) {
+                foreach (var g in entries.GroupBy(e => (scene: ItemParts(e.Key).scene, type: e.VType))) {
                     var values = new JsonObject();
-                    foreach (var e in g) values[e.Key.Split('|', 2)[1]] = ToJson(e.Target, e.VType);
-                    var set = await Hx.Call(backend, host, "scenedata/set", new JsonObject { ["scene"] = g.Key, ["values"] = values, ["live"] = false }, 30000);
+                    foreach (var e in g) values[ItemParts(e.Key).id] = ToJson(e.Target, e.VType);
+                    var set = await Hx.Call(backend, host, "scenedata/set", new JsonObject { ["scene"] = g.Key.scene, ["values"] = values, ["live"] = false }, 30000);
                     if (!Hx.Ok(set)) { foreach (var e in g) { Fail($"{e.Key}: host scenedata/set: {Hx.Err(set)}"); target.Remove(e.Key); } }
                 }
             } else {
@@ -161,7 +173,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             var now = await Read(c, mode, keys);
             if (mode == "items") {
                 // a client that has no SceneData entry for the item yet: load the scene once, then read again
-                foreach (var g in target.Keys.Where(k => now.GetValueOrDefault(k) == null).GroupBy(k => k.Split('|', 2)[0]).ToList()) {
+                foreach (var g in target.Keys.Where(k => now.GetValueOrDefault(k) == null).GroupBy(k => ItemParts(k).scene).ToList()) {
                     if (!await LoadScene(c, g.Key, gate, loaded)) continue;
                     foreach (var (k, v) in await Read(c, mode, g.ToList())) now[k] = v;
                 }
@@ -190,7 +202,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 await Task.Delay(2500, FlowContext.Ct);
                 var now = await Read(probe, mode, keys);
                 if (mode == "items") {
-                    foreach (var g in target.Keys.Where(k => now.GetValueOrDefault(k) == null).GroupBy(k => k.Split('|', 2)[0]).ToList()) {
+                    foreach (var g in target.Keys.Where(k => now.GetValueOrDefault(k) == null).GroupBy(k => ItemParts(k).scene).ToList()) {
                         loaded.Remove(probe + "|" + g.Key); // a new game session: the scene may be loaded again
                         if (!await LoadScene(probe, g.Key, gate, loaded)) continue;
                         foreach (var (k, v) in await Read(probe, mode, g.ToList())) now[k] = v;
@@ -345,16 +357,17 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var entries = (journal["entries"] as JsonArray ?? []).OfType<JsonObject>().Select(e => (key: (string) e["key"]!, type: (string?) e["type"] ?? "bool", before: e["before"] as JsonObject ?? new JsonObject())).ToList();
         var bad = new List<string>();
         if (entries.Count == 0) return bad;
+        foreach (var e in entries) keyTypes[e.key] = e.type;
         object? B(JsonObject before, string inst) => Cv(before[inst]);
         if (mode == "personal") {
             var values = new JsonObject();
             foreach (var e in entries) values[e.key] = e.before[host]?.DeepClone();
             await Hx.Call(backend, host, "playerdata/set", new JsonObject { ["values"] = values }, 30000);
         } else if (mode == "pitems") {
-            foreach (var g in entries.GroupBy(e => e.key.Split('|', 2)[0])) {
+            foreach (var g in entries.GroupBy(e => (scene: ItemParts(e.key).scene, type: e.type))) { // twins (bool+int, same id) go in separate calls
                 var values = new JsonObject();
-                foreach (var e in g) values[e.key.Split('|', 2)[1]] = e.before[host]?.DeepClone();
-                await Hx.Call(backend, host, "scenedata/set", new JsonObject { ["scene"] = g.Key, ["values"] = values, ["live"] = false }, 30000);
+                foreach (var e in g) values[ItemParts(e.key).id] = e.before[host]?.DeepClone();
+                await Hx.Call(backend, host, "scenedata/set", new JsonObject { ["scene"] = g.Key.scene, ["values"] = values, ["live"] = false }, 30000);
             }
         } else {
             foreach (var e in entries) {
@@ -417,14 +430,19 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         }
     }
 
+    private sealed class JsonStrEq : IEqualityComparer<JsonNode> {
+        public bool Equals(JsonNode? a, JsonNode? b) => (string?) a == (string?) b;
+        public int GetHashCode(JsonNode n) => ((string?) n)?.GetHashCode() ?? 0;
+    }
+
     private sealed record SaveSnap(Dictionary<string, object?> Values, string? Sha, string? Mtime);
 
     /// <summary>The joiner's slot file via the plugin's read-only save/read (multiplayer folder only). Null (and a note in the issues) when unreadable.</summary>
     private async Task<SaveSnap?> ReadSave(string instance, string slot, string mode, List<string> keys, string what) {
         var args = new JsonObject { ["slot"] = int.Parse(slot, CultureInfo.InvariantCulture) };
         if (IsItems(mode)) {
-            args["scenes"] = new JsonArray(keys.Select(k => k.Split('|', 2)[0]).Distinct().Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
-            args["ids"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray());
+            args["scenes"] = new JsonArray(keys.Select(k => ItemParts(k).scene).Distinct().Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+            args["ids"] = new JsonArray(keys.Select(k => { var (sc, id) = ItemParts(k); return (JsonNode) JsonValue.Create($"{sc}|{id}")!; }).Distinct(new JsonStrEq()).ToArray());
         } else args["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray());
         var r = await Hx.Call(backend, instance, "save/read", args, 60000);
         if (!Hx.Ok(r)) { FlowContext.Result.Issues.Add($"save/read ({what}) on {instance}: {Hx.Err(r)}"); return null; }
@@ -432,25 +450,30 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         if ((bool?) res?["exists"] != true) { FlowContext.Result.Issues.Add($"save/read ({what}): slot {slot} file does not exist on {instance}"); return null; }
         var d = new Dictionary<string, object?>(StringComparer.Ordinal);
         var src = (res?[IsItems(mode) ? "items" : "values"] as JsonObject) ?? new JsonObject();
-        foreach (var k in keys) d[k] = Cv(src[k]);
+        var typed = IsItems(mode) ? res?["itemsTyped"] as JsonObject : null; // older plugins: no typed map, the untyped one (last type wins)
+        foreach (var k in keys) {
+            if (typed != null) { var (sc, id) = ItemParts(k); d[k] = Cv(typed[$"{sc}|{id}|{keyTypes.GetValueOrDefault(k, "bool")}"]); }
+            else d[k] = Cv(src[k]);
+        }
         return new SaveSnap(d, (string?) res?["sha256"], (string?) res?["mtimeUtc"]);
     }
 
     private static string SceneCmd(string key, string value) {
-        var p = key.Split('|', 2);
-        return $"/worlddata set {p[0]} \"{p[1]}\" {value}";
+        var (scene, id) = ItemParts(key);
+        return $"/worlddata set {scene} \"{id}\" {value}";
     }
 
     private async Task<Dictionary<string, object?>> Read(string instance, string mode, List<string> keys) {
         var d = new Dictionary<string, object?>();
         if (IsItems(mode)) {
             // one call per scene (all its items), not one per key
-            foreach (var g in keys.GroupBy(k => k.Split('|', 2)[0])) {
+            foreach (var g in keys.GroupBy(k => ItemParts(k).scene)) {
                 var r = await Hx.Call(backend, instance, "scenedata/get", new JsonObject { ["scene"] = g.Key }, 30000);
-                var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+                // keyed on (id, type): a scene can hold a bool and an int item with the same id (Under_18 "Lava Box")
+                var map = new Dictionary<(string id, string type), object?>();
                 if (Hx.Ok(r) && Hx.R(r)?["items"] is JsonArray items)
-                    foreach (var it in items.OfType<JsonObject>()) map[(string?) it["id"] ?? ""] = Cv(it["value"]);
-                foreach (var k in g) d[k] = map.GetValueOrDefault(k.Split('|', 2)[1]);
+                    foreach (var it in items.OfType<JsonObject>()) map[((string?) it["id"] ?? "", (string?) it["type"] ?? "bool")] = Cv(it["value"]);
+                foreach (var k in g) d[k] = map.GetValueOrDefault((ItemParts(k).id, keyTypes.GetValueOrDefault(k, "bool")));
             }
 
             return d;

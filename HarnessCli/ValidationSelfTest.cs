@@ -270,9 +270,10 @@ internal static class ValidationSelfTest {
             var wm = WorldModel.Load(sd, null, false);
             var ch = wm.Chunks(WorldModel.Modes, 50, 200, 3);
             var planned = ch.SelectMany(c => c.Keys.Select(k => k.Unit)).ToList();
-            Check(wm.Keys.Count == 9 && planned.Count == 9 && planned.Distinct().Count() == 9, $"world model: every synced key (bool/int PlayerData, bool/int items) planned exactly once ({planned.Count})");
-            Check(wm.Excluded.All(e => e.Reason.Length > 0) && wm.Excluded.Any(e => e.Key == "C" && e.Reason.Contains("Sync=false")) && wm.Excluded.Any(e => e.Key == "D") && wm.Excluded.Any(e => e.Section == "geoRocks") && wm.Excluded.Any(e => e.Key == "S0|It 0" && e.Section == "persistentIntItems"),
-                "world model: Sync=false, non-scalar, geo rocks and bool/int twins are listed with a reason");
+            Check(wm.Keys.Count == 10 && planned.Count == 10 && planned.Distinct().Count() == 10 && wm.Keys.Any(k => k.Key == "S0|It 0|int" && k.VType == "int"), $"world model: every synced key (bool/int PlayerData, bool/int items, bool+int twins as Scene|id|int) planned exactly once ({planned.Count})");
+            Check(wm.Excluded.All(e => e.Reason.Length > 0) && wm.Excluded.Any(e => e.Key == "C" && e.Reason.Contains("Sync=false")) && wm.Excluded.Any(e => e.Key == "D") && wm.Excluded.Any(e => e.Section == "geoRocks"),
+                "world model: Sync=false, non-scalar and geo rocks are listed with a reason");
+            Check(WorldFlagBatch.ItemParts("S0|It 0|int") == ("S0", "It 0") && WorldFlagBatch.ItemParts("S0|It 0") == ("S0", "It 0") && WorldFlagBatch.ItemParts("Under_18|Lava Box|int") == ("Under_18", "Lava Box"), "world batch: item keys split into (scene, id), twin suffix stripped");
             Check(ch.Where(c => c.Mode == "items").All(c => c.Keys.Select(k => k.Scene).Distinct().Count() <= 2 && c.Keys.Count <= 3) && ch.Where(c => c.Mode == "items").SelectMany(c => c.Keys).GroupBy(k => k.Scene).All(g => true), "world model: item batches are grouped by scene within the batch cap");
             var sh = Enumerable.Range(1, 3).Select(i => ch.Where(c => c.Index % 3 == i - 1 && c.Mode == "items").SelectMany(c => c.Keys.Select(k => k.Unit)).ToList()).ToList();
             Check(sh.SelectMany(x => x).Distinct().Count() == sh.Sum(x => x.Count) && sh.Sum(x => x.Count) == wm.Keys.Count(k => k.Mode == "items"), "world plan: shards I/N are disjoint and together cover every item batch");
@@ -280,7 +281,7 @@ internal static class ValidationSelfTest {
             var wsp = Path.Combine(tmp, "world2.json");
             PlanGen.Command(new Args(["world-matrix", "--out", wsp, "--tier", "full", "--save-data", sd, "--item-batch", "3", "--shard", "1/2", "--no-bringup", "--ledger", Path.Combine(tmp, "no-ledger.json")]));
             var w2 = JsonNode.Parse(File.ReadAllText(wsp))!;
-            Check((w2["estimate"]?["perMode"]?["items"]?["synced"]?.GetValue<int>() ?? 0) == 4 && (w2["unplanned"] as JsonArray)!.OfType<JsonObject>().Any(u => u["excluded"] != null && ((string?) u["reason"])?.Length > 0), "world-matrix --save-data: full tier plans every synced key, unplanned lists exclusions with reasons");
+            Check((w2["estimate"]?["perMode"]?["items"]?["synced"]?.GetValue<int>() ?? 0) == 5 && (w2["unplanned"] as JsonArray)!.OfType<JsonObject>().Any(u => u["excluded"] != null && ((string?) u["reason"])?.Length > 0), "world-matrix --save-data: full tier plans every synced key, unplanned lists exclusions with reasons");
         }
 
         var bp = Path.Combine(tmp, "boss.json");
