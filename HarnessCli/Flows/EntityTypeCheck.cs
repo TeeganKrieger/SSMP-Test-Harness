@@ -145,9 +145,28 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return ordered;
     }
 
-    internal static bool Matches(JsonObject e, string type) =>
-        string.Equals((string?) e["type"], type, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["ssmpType"], type, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals((string?) e["baseName"], type, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["name"], type, StringComparison.OrdinalIgnoreCase);
+    /// <summary>"?Clam Air" (census name of an unregistered type) / "ClamAir" / "Clam Air (2) (Clone)" -> "clamair".</summary>
+    internal static string NormType(string? s) {
+        var n = BaseName(s).TrimStart('?');
+        n = System.Text.RegularExpressions.Regex.Replace(n, @"\s*\(\d+\)\s*$", "");
+        return new string(n.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+    }
+
+    /// <summary>True for census types of objects that have no entity-registry entry ("?" + object base name).</summary>
+    internal static bool IsUnregisteredName(string type) => type.StartsWith('?');
+
+    /// <summary>No live (any state) object of that name on the scene host: the type is simply not present, which for an unregistered type is not a SSMP fault.</summary>
+    private static bool NotRegisteredNoObject(List<JsonObject> ents, string type) => !ents.Any(e => Matches(e, type) && (string?) e["ssmpId"] != null);
+
+    internal static bool Matches(JsonObject e, string type) {
+        if (string.Equals((string?) e["type"], type, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["ssmpType"], type, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals((string?) e["baseName"], type, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["name"], type, StringComparison.OrdinalIgnoreCase)) return true;
+        // Unregistered types are census names with a "?" prefix; the live object is "Clam Air", "Clam Air (1)" or "Clam Air(Clone)", and once SSMP registers
+        // the type its ssmpType is "ClamAir". Compare normalised, but only when the requested type is such a name (a plain type must not match by prefix).
+        if (!IsUnregisteredName(type)) return false;
+        var t = NormType(type);
+        return t.Length > 0 && (NormType((string?) e["name"]) == t || NormType((string?) e["baseName"]) == t || NormType((string?) e["ssmpType"]) == t);
+    }
 
     private async Task<List<JsonObject>> Ents(string instance, string? name, bool dead = true) {
         var args = new JsonObject { ["details"] = true, ["includeInactive"] = true, ["includeDead"] = dead };
@@ -243,6 +262,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         // The REAL object: the original (role host) on the scene host, whichever instance that is. Never a "(Clone)" of the other side.
         var hostEnts = await Ents(sceneHost, null);
         var target = TargetPicker.Pick(hostEnts, type, c.path.Length > 0 ? c.path : null, V("entityName"), "host");
+        if (target == null && IsUnregisteredName(type) && NotRegisteredNoObject(hostEnts, type)) {
+            // Not registered with SSMP and no live object of that name in the room: classified, not a failure (no retry either).
+            info["notRegistered"] = true;
+            checks.Add(new Check("registered", true, $"not-registered: {type} has no entity-registry entry and no object of that name is live here (SSMP does not sync it)", Skipped: true));
+            return (checks, info);
+        }
+
         if (target == null) {
             info["retry"] = true;
             info["reason"] = "entity not present/alive in the scene on arrival (already killed?)";
@@ -268,6 +294,14 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         if (!regHost && NotSynced.Reason(V("type")) is { } nsr) {
             checks.Add(new Check("registered", true, "not synced by design: " + nsr, Skipped: true));
             info["notSynced"] = nsr;
+            await Restore(snap, c.scene);
+            return (checks, info);
+        }
+
+        if (!regHost && IsUnregisteredName(type)) {
+            // Census type "?Name" = the object has no entity-registry entry: not-registered, classified as a skip like not-synced-types.json (SSMP has nothing to sync).
+            checks.Add(new Check("registered", true, $"not-registered: {name} has no ssmpId (type {type} is not in the entity registry)", Skipped: true));
+            info["notRegistered"] = true;
             await Restore(snap, c.scene);
             return (checks, info);
         }

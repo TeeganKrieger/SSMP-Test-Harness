@@ -175,6 +175,12 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         var clientEnts = sceneHost == Host ? lists[1] : lists[0];
         foreach (var t in ts) {
             var target = TargetPicker.Pick(hostEnts, t.Type, t.Path.Length > 0 ? t.Path : null, null, "host");
+            if (target == null && EntityTypeCheck.IsUnregisteredName(t.Type) && !hostEnts.Any(e => EntityTypeCheck.Matches(e, t.Type) && e["ssmpId"] != null)) {
+                t.Info["notRegistered"] = true;
+                t.Checks.Add(new Check("registered", true, $"not-registered: {t.Type} has no entity-registry entry and no object of that name is live here (SSMP does not sync it)", Skipped: true));
+                t.Done = true; continue;
+            }
+
             if (target == null) { t.Retry = true; t.RetryReason = "entity not present/alive in the scene on arrival (already killed?)"; t.Checks.Clear(); continue; }
             t.Name = (string?) target["name"] ?? "";
             t.Path = (string?) target["path"] ?? "";
@@ -186,6 +192,12 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             var regHost = t.Id != null;
             var regClient = cTarget != null && Hx.Long(cTarget["ssmpId"]) != null;
             if (!regHost && NotSynced.Reason(t.Type) is { } nsr) { t.Checks.Add(new Check("registered", true, "not synced by design: " + nsr, Skipped: true)); t.Info["clientHas"] = cTarget != null; t.Done = true; continue; }
+            if (!regHost && EntityTypeCheck.IsUnregisteredName(t.Type)) {
+                t.Info["notRegistered"] = true;
+                t.Checks.Add(new Check("registered", true, $"not-registered: {t.Name} has no ssmpId (type {t.Type} is not in the entity registry)", Skipped: true));
+                t.Done = true; continue;
+            }
+
             t.Checks.Add(new Check("registered", regHost && regClient && Hx.Long(cTarget!["ssmpId"]) == t.Id,
                 regHost ? (cTarget == null ? "host has ssmpId but the client has no such entity" : $"host id {t.Id}, client id {cTarget["ssmpId"]}") : "no ssmpId on the host: entity type is not registered with SSMP"));
             if (!regHost || cTarget == null) { t.Info["clientHas"] = cTarget != null; t.Done = true; }
