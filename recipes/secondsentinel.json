@@ -1,0 +1,11 @@
+{
+  "description": "Second Sentinel (s17): 'Song Reed Scene/Chevalier' (parent of Song Knight) is inactive until the Song Reed Grand pair is dead; activating it leaves Song Knight in 'Enc Dormant' (invincible). Activate, then send WAKE to its Control FSM. Scene host only. (boss name 'Song Knight' in bosses.json is right; the earlier probe saw the Grand Reeds.)",
+  "boss": "secondsentinel",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "go/set-active", "name": "activate Chevalier", "args": { "go": "Song Reed Scene/Chevalier", "active": true }, "optional": true },
+    { "sleepMs": 1500 },
+    { "command": "fsm/send", "name": "wake Song Knight", "args": { "path": "Song Reed Scene/Chevalier/Song Knight", "fsm": "Control", "event": "WAKE" }, "optional": true }
+  ]
+}

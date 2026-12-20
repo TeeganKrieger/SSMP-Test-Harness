@@ -1946,7 +1946,7 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "\"Song Knight\" hp 800 in Hang_07 and Hang_17b (ambush dummies \"Song Knight BattleEncounter\" hp 99999 in Song_02/25/27)."
+   "notes": "\"Song Knight\" hp 800 in Hang_07 and Hang_17b (ambush dummies \"Song Knight BattleEncounter\" hp 99999 in Song_02/25/27). Needs recipes/secondsentinel.json (activates Song Reed Scene/Chevalier, then WAKE); match the entity by exact name \"Song Knight\", not the Grand Reeds."
   },
   {
    "id": "lace2",
