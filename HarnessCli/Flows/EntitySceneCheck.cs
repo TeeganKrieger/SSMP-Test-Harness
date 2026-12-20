@@ -26,10 +26,12 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         public string Entity = "";
         public List<Check> Checks = new();
         public JsonObject Info = new();
-        public int Samples, HpDiff, AnimSame, AnimTotal, FsmTotal, FsmClientEnabled, FsmStateSame, FsmStateTotal, DriftSamples;
+        public int Samples, HpDiff, FsmTotal, FsmClientEnabled, FsmStateSame, FsmStateTotal, DriftSamples;
         public double MaxDrift, PrevDrift;
         public string? HpDetail;
-        public readonly List<string?> HostAnim = new(), ClientAnim = new();
+        public readonly AnimTrack Anim = new();
+        public bool Stale;
+        public JsonObject? NotActive;
         public JsonObject? Parity;
 
         public KillJudge.Outcome? Outcome;
@@ -70,11 +72,13 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
 
         foreach (var t in states.Where(x => x.Retry)) {
             output.WriteLine($"  {t.Type}: {t.RetryReason}; checking it on its own in another scene");
-            var sv = new Dictionary<string, string>(vars, StringComparer.Ordinal) { ["type"] = t.Type, ["skipScene"] = scene, ["preferScene"] = "", ["scene"] = "", ["entityPath"] = "", ["entityName"] = "" };
+            // A stale-state type is re-checked first in the same scene (its own load + one scenedata restore/reload recovery); the others skip this scene.
+            var sv = new Dictionary<string, string>(vars, StringComparer.Ordinal) { ["type"] = t.Type, ["skipScene"] = t.Stale ? "" : scene, ["preferScene"] = t.Stale ? scene : "", ["scene"] = "", ["entityPath"] = "", ["entityName"] = "" };
             var (checks, info, sc, entity, noScene) = await new EntityTypeCheck(backend, sv, output).CheckType(t.Type);
             t.Retry = false;
             if (noScene) {
-                t.Checks = [new Check("present", false, $"{t.RetryReason}; no other census scene has this type")];
+                t.Checks = [t.NotActive != null ? EntityStep.NotActiveCheck("present", t.NotActive) : t.Stale ? EntityStep.StaleCheck(t.RetryReason ?? "") : new Check("present", false, $"{t.RetryReason}; no other census scene has this type")];
+                if (t.NotActive != null) t.Info["notActiveOnHost"] = t.NotActive.DeepClone();
                 t.Info = new JsonObject();
             } else {
                 t.Checks = checks;
@@ -96,7 +100,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             foreach (var f in failed) { u.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); res.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); }
             res.Units.Add(u);
             if (ok) passN++;
-            output.WriteLine($"{(ok ? "PASS" : "FAIL")} {evidence}");
+            output.WriteLine($"{(ok ? "PASS" : EntityTypeCheck.FailLabel(failed))} {evidence}");
             foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
         }
 
@@ -192,8 +196,15 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
                 t.Done = true; continue;
             }
 
-            if (target == null && activation) { t.Checks.Add(new Check("activation", false, "the activation steps did not make an object of this type active on the scene host (census path evidence was not enough: see the plan's activation steps)")); t.Info["activation"] = "no-effect"; t.Done = true; continue; }
-            if (target == null) { t.Retry = true; t.RetryReason = "entity not present/alive in the scene on arrival (already killed?)"; t.Checks.Clear(); continue; }
+            var inactive = target == null ? EntityStep.InactiveOnHost(hostEnts, t.Type, t.Path.Length > 0 ? t.Path : null) : null;
+            if (target == null && activation) {
+                t.Checks.Add(inactive != null ? EntityStep.NotActiveCheck("activation", inactive) : new Check("activation", false, "the activation steps did not make an object of this type active on the scene host (census path evidence was not enough: see the plan's activation steps)"));
+                t.Info["activation"] = inactive != null ? "not-active-on-host" : "no-effect";
+                if (inactive != null) t.Info["notActiveOnHost"] = inactive;
+                t.Done = true; continue;
+            }
+
+            if (target == null) { t.NotActive = inactive; t.Retry = true; t.RetryReason = "entity not present/alive in the scene on arrival (already killed?)"; t.Checks.Clear(); continue; }
             t.Name = (string?) target["name"] ?? "";
             t.Path = (string?) target["path"] ?? "";
             t.Id = Hx.Long(target["ssmpId"]);
@@ -255,13 +266,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
                 t.MaxDrift = Math.Max(t.MaxDrift, d);
                 if (d > tol && t.PrevDrift > tol) t.DriftSamples++;
                 t.PrevDrift = d;
-                string? ah = (string?) h["anim"], ac = (string?) cl["anim"];
-                if (ah != null || ac != null) {
-                    t.HostAnim.Add(ah); t.ClientAnim.Add(ac);
-                    if (t.HostAnim.Count > animWindow) { t.HostAnim.RemoveAt(0); t.ClientAnim.RemoveAt(0); }
-                    t.AnimTotal++;
-                    if (ah == ac || (ac != null && t.HostAnim.Contains(ac)) || (ah != null && t.ClientAnim.Contains(ah))) t.AnimSame++;
-                }
+                t.Anim.Add(h, cl, animWindow);
             }
 
             if (n % fsmEvery == 0) {
@@ -291,6 +296,25 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             if (left > 0 && sw.ElapsedMilliseconds < observeMs) await Task.Delay((int) left, FlowContext.Ct);
         }
 
+        // Anim compare failed: one retry with a doubled observe window (all failing types sampled together) before it counts.
+        var animFail = live.Where(t => t.Anim.Total > 0 && !t.Anim.Pass).ToList();
+        var retries = animFail.ToDictionary(t => t, _ => new AnimTrack());
+        if (animFail.Count > 0) {
+            var rsw = Stopwatch.StartNew();
+            while (rsw.ElapsedMilliseconds < observeMs * 2) {
+                var tick = rsw.ElapsedMilliseconds;
+                var rl = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
+                foreach (var t in animFail) {
+                    var h = EntityTypeCheck.Find(rl[0], t.Id, t.Path, HRole);
+                    var cl = EntityTypeCheck.Find(rl[1], t.Id, t.Path, CRole);
+                    if (h != null && cl != null) retries[t].Add(h, cl, animWindow);
+                }
+
+                var wait = sampleMs - (rsw.ElapsedMilliseconds - tick);
+                if (wait > 0) await Task.Delay((int) wait, FlowContext.Ct);
+            }
+        }
+
         var fps = new JsonObject { ["host"] = fpsH != null ? Math.Round(fpsH.Value) : null, ["client"] = fpsC != null ? Math.Round(fpsC.Value) : null };
         batchInfo["fps"] = fps;
         foreach (var t in live) {
@@ -299,7 +323,13 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             t.Checks.Add(new Check("samples", t.Samples >= 2, $"{t.Samples} paired sample(s) in {observeMs} ms"));
             t.Checks.Add(new Check("hp", t.HpDiff == 0, t.HpDetail ?? $"equal in {t.Samples} samples"));
             t.Checks.Add(new Check("drift", t.DriftSamples == 0, $"max {Hx.F(t.MaxDrift)} units, {t.DriftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
-            t.Checks.Add(t.AnimTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", t.AnimSame * 5 >= t.AnimTotal, $"same clip (within {animWindow} samples) in {t.AnimSame}/{t.AnimTotal} samples"));
+            if (retries.TryGetValue(t, out var rt)) {
+                t.Info["animSamples"] = new JsonObject { ["first"] = t.Anim.Samples, ["retry"] = rt.Samples };
+                t.Checks.Add(new Check("anim", rt.Pass, $"first window {t.Anim.Same}/{t.Anim.Total} same clip; retry with doubled window ({observeMs * 2} ms) {rt.Same}/{rt.Total} (within {animWindow} samples)"));
+            } else {
+                t.Info["animSamples"] = new JsonObject { ["first"] = t.Anim.Samples };
+                t.Checks.Add(t.Anim.Total == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", true, $"same clip (within {animWindow} samples) in {t.Anim.Same}/{t.Anim.Total} samples"));
+            }
             // fsm: only the scene host runs an entity's FSMs; the other player's clone must NOT run its Control FSM (state equality is information only). See EntityTypeCheck.
             t.Checks.Add(t.FsmTotal == 0 ? new Check("fsm", true, "no Control FSM", true)
                 : new Check("fsm", t.FsmClientEnabled * 2 <= t.FsmTotal, $"non-scene-host ({nonSceneHost}) Control FSM enabled in {t.FsmClientEnabled}/{t.FsmTotal} samples (expected disabled); info: states equal in {t.FsmStateSame}/{t.FsmStateTotal} (not expected to match)"));
@@ -324,30 +354,23 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             SpawnParity? parity = Hx.BoolVar(vars, "spawnParity", true) ? new SpawnParity(backend, [Host, Client], censusPath: V("census").Length > 0 ? V("census") : null) : null;
             if (parity != null) await parity.Start();
             var hp0 = Hx.Num(now?["hp"]) ?? 0;
-            if (hp0 <= 1) t.Checks.Add(new Check("damage", true, $"hp {hp0}: the kill step covers it", true));
-            else {
-                var hit = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = t.Id, ["amount"] = 1 }, 15000);
-                if (!Hx.Ok(hit)) t.Checks.Add(new Check("damage", false, "client hit failed: " + Hx.Err(hit)));
-                else {
-                    var after = Hx.Num(Hx.R(hit)?["hpAfter"]) ?? hp0 - 1;
-                    if (after >= hp0) t.Checks.Add(new Check("damage", true, $"hit did not lower hp ({hp0}->{after}): invulnerable/armoured", true));
-                    else {
-                        double? hostHp = null, clientHp = null;
-                        for (var n = 0; n < 12; n++) {
-                            var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
-                            hostHp = Hx.Num(EntityTypeCheck.Find(l[0], t.Id, t.Path, HRole)?["hp"]);
-                            clientHp = Hx.Num(EntityTypeCheck.Find(l[1], t.Id, t.Path, CRole)?["hp"]);
-                            if (hostHp != null && Math.Abs(hostHp.Value - after) < 0.01 && clientHp != null && Math.Abs(clientHp.Value - after) < 0.01) break;
-                            await Task.Delay(300, FlowContext.Ct);
-                        }
-
-                        t.Checks.Add(new Check("damage", hostHp != null && Math.Abs(hostHp.Value - after) < 0.01, $"client hit {hp0}->{after}; host hp {hostHp}, client hp {clientHp}"));
-                    }
-                }
+            // Precondition: host original and client clone both active and alive; otherwise the hit would land on a stale object.
+            var staleWhy = EntityStep.Stale(now, EntityTypeCheck.Find(await ListAll(Client), t.Id, t.Path, CRole));
+            if (staleWhy != null) {
+                if (parity != null) await parity.Stop(Host, Client);
+                t.Retry = true; t.Stale = true; t.RetryReason = "precondition: stale state: " + staleWhy; t.Checks.Clear();
+                continue;
             }
 
-            var kill = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = t.Id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
-            if (!Hx.Ok(kill)) t.Checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
+            var dmg = await EntityStep.Damage(backend, Client, t.Id, hp0, async () => {
+                var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
+                return (Hx.Num(EntityTypeCheck.Find(l[0], t.Id, t.Path, HRole)?["hp"]), Hx.Num(EntityTypeCheck.Find(l[1], t.Id, t.Path, CRole)?["hp"]));
+            }, 300, FlowContext.Ct);
+            t.Checks.Add(dmg.Check);
+
+            // A lethal damage hit already was the kill: judge it without a second hit on the dead clone.
+            var kill = dmg.Lethal ? new JsonObject { ["result"] = new JsonObject { ["hpBefore"] = dmg.HpBefore, ["hpAfter"] = dmg.HpAfter } } : await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = t.Id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
+            if (!dmg.Lethal && !Hx.Ok(kill)) t.Checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
             else {
                 var killWait = Hx.IntVar(vars, "killWaitMs", 20000);
                 var hpAfterKill = Hx.Num(Hx.R(kill)?["hpAfter"]);

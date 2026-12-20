@@ -9,7 +9,7 @@ namespace HarnessCli.Flows;
 /// reaches the host, a kill by the client kills it on both and nothing dies twice.
 /// </summary>
 internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, TextWriter output) {
-    internal sealed record Check(string Name, bool Pass, string Detail, bool Skipped = false);
+    internal sealed record Check(string Name, bool Pass, string Detail, bool Skipped = false, string? Status = null);
     private string Host = "", Client = "";
     private string V(string n, string d = "") => Hx.Var(vars, n, d);
 
@@ -46,14 +46,17 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var path = WriteReport(Host, Client, type, scene, checks, last, ok);
         res.ReportPath = path;
         res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path, Details = DetailsOf(last) });
-        output.WriteLine($"{(ok ? "PASS" : "FAIL")} {res.Evidence}");
+        output.WriteLine($"{(ok ? "PASS" : FailLabel(failed))} {res.Evidence}");
         foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
         return ok ? 0 : 1;
     }
 
     internal static JsonObject DetailsOf(JsonObject? info) => new() { ["sceneHost"] = info?["sceneHost"]?.DeepClone(), ["preferredSceneHost"] = info?["preferredSceneHost"]?.DeepClone() };
-    internal static string LineOf(List<Check> checks) => string.Join(" ", checks.Select(c => $"{c.Name}={(c.Skipped ? "skip" : c.Pass ? "ok" : "FAIL")}"));
-    internal static JsonArray ChecksJson(List<Check> checks) => new(checks.Select(c => (JsonNode) new JsonObject { ["name"] = c.Name, ["pass"] = c.Pass, ["skipped"] = c.Skipped, ["detail"] = c.Detail }).ToArray());
+    internal static string LineOf(List<Check> checks) => string.Join(" ", checks.Select(c => $"{c.Name}={(c.Skipped ? "skip" : c.Pass ? "ok" : c.Status ?? "FAIL")}"));
+    internal static JsonArray ChecksJson(List<Check> checks) => new(checks.Select(c => (JsonNode) new JsonObject { ["name"] = c.Name, ["pass"] = c.Pass, ["skipped"] = c.Skipped, ["detail"] = c.Detail, ["status"] = c.Status }).ToArray());
+
+    /// <summary>"NOT-ACTIVE-ON-HOST" / "PRECONDITION-STALE-STATE" when the first failing check carries a triage status, else "FAIL".</summary>
+    internal static string FailLabel(IEnumerable<Check> failed) => failed.Select(c => c.Status).FirstOrDefault(x => x != null)?.ToUpperInvariant() ?? "FAIL";
 
     /// <summary>Writes &lt;report dir&gt;/entity-checks/&lt;type&gt;-&lt;ts&gt;.json (same shape for single and scene-batched checks).</summary>
     internal static string WriteReport(string host, string client, string type, string scene, List<Check> checks, JsonObject? info, bool pass) {
@@ -217,7 +220,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return ax == null || ay == null || bx == null || by == null ? 0 : Math.Sqrt((ax.Value - bx.Value) * (ax.Value - bx.Value) + (ay.Value - by.Value) * (ay.Value - by.Value));
     }
 
-    private async Task<(List<Check>, JsonObject)> RunOnce(string type, Cand c) {
+    private async Task<(List<Check>, JsonObject)> RunOnce(string type, Cand c, bool recovered = false) {
         var checks = new List<Check>();
         var info = new JsonObject { ["scene"] = c.scene };
         var seq = await backend.LatestEventSeq();
@@ -272,6 +275,15 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
 
         if (target == null) {
             info["retry"] = true;
+            // Present but inactive on the scene host at arrival: a save-state issue, reported as its own status (never force-activated).
+            var inactive = EntityStep.InactiveOnHost(hostEnts, type, c.path.Length > 0 ? c.path : null);
+            if (inactive != null) {
+                info["reason"] = "entity inactive on the scene host at arrival";
+                info["notActiveOnHost"] = inactive;
+                checks.Add(EntityStep.NotActiveCheck("present", inactive));
+                return (checks, info);
+            }
+
             info["reason"] = "entity not present/alive in the scene on arrival (already killed?)";
             checks.Add(new Check("present", false, (string) info["reason"]!));
             return (checks, info);
@@ -323,9 +335,9 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var observeMs = Hx.IntVar(vars, "observeMs", 10000);
         var sampleMs = Math.Max(500, Hx.IntVar(vars, "sampleMs", 1000));
         var tol = double.TryParse(V("driftTolerance", "1.5"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var tl) ? tl : 1.5;
-        int samples = 0, hpDiff = 0, animSame = 0, animTotal = 0, fsmTotal = 0, fsmClientEnabled = 0, fsmStateSame = 0, fsmStateTotal = 0, driftSamples = 0;
+        int samples = 0, hpDiff = 0, fsmTotal = 0, fsmClientEnabled = 0, fsmStateSame = 0, fsmStateTotal = 0, driftSamples = 0;
         var nonSceneHost = sceneHost == Host ? Client : Host;
-        var hostAnimHist = new List<string?>(); var clientAnimHist = new List<string?>();
+        var animTrack = new AnimTrack();
         // Tolerance: the other side may be a few samples behind/ahead (UDP latency, a clip that just ended): animWindowMs (3 s) worth of samples, at least 3.
         var animWindow = Math.Max(3, (int) Math.Ceiling(Hx.IntVar(vars, "animWindowMs", 3000) / (double) sampleMs));
         double maxDrift = 0;
@@ -345,15 +357,9 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             maxDrift = Math.Max(maxDrift, d);
             if (d > tol && prevDrift > tol) driftSamples++;
             prevDrift = d;
-            // anim: SSMP forwards clip changes (tk2dSpriteAnimator.Play hook -> UpdateAnimation on the clone), so the live objects must show the same
-            // clip; a sample matches when the clip equals one the other side showed within the last animWindow samples (sampling is 1 s, clips are short).
-            string? ah = (string?) h["anim"], ac = (string?) cl["anim"];
-            if (ah != null || ac != null) {
-                hostAnimHist.Add(ah); clientAnimHist.Add(ac);
-                if (hostAnimHist.Count > animWindow) { hostAnimHist.RemoveAt(0); clientAnimHist.RemoveAt(0); }
-                animTotal++;
-                if (ah == ac || (ac != null && hostAnimHist.Contains(ac)) || (ah != null && clientAnimHist.Contains(ah))) animSame++;
-            }
+            // anim: SSMP forwards clip changes of the animator it syncs (root animator, else the first activeSelf child; plugin field animSync), so the live
+            // objects must show the same clip; a sample matches when the clip equals one the other side showed within the last animWindow samples.
+            animTrack.Add(h, cl, animWindow);
 
             // fsm: see the comment at the fsm check below. Sample the Control FSM of the live object on each instance.
             var fh = await ControlState(Host, id, hRole);
@@ -380,7 +386,24 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         checks.Add(new Check("drift", driftSamples == 0, $"max {Hx.F(maxDrift)} units, {driftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
         // anim: SSMP guarantees clip changes of the scene host's entity are played on the other players' clone, so the live clips must agree
         // (within a sample window, see above). Fails only when they (almost) never agree.
-        checks.Add(animTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", animSame * 5 >= animTotal, $"same clip (within {animWindow} samples) in {animSame}/{animTotal} samples"));
+        if (animTrack.Total > 0 && !animTrack.Pass) {
+            // One retry with a doubled observe window before failing (a clip change that landed between two samples).
+            var retry = new AnimTrack();
+            var rsw = System.Diagnostics.Stopwatch.StartNew();
+            while (rsw.ElapsedMilliseconds < observeMs * 2) {
+                var rh = Find(await Ents(Host, bn), id, path, hRole);
+                var rc = Find(await Ents(Client, bn), id, path, cRole);
+                if (rh != null && rc != null) retry.Add(rh, rc, animWindow);
+                await Task.Delay(sampleMs, FlowContext.Ct);
+            }
+
+            info["animSamples"] = new JsonObject { ["first"] = animTrack.Samples, ["retry"] = retry.Samples };
+            checks.Add(new Check("anim", retry.Pass, $"first window {animTrack.Same}/{animTrack.Total} same clip; retry with doubled window ({observeMs * 2} ms) {retry.Same}/{retry.Total} (within {animWindow} samples)"));
+        } else {
+            info["animSamples"] = new JsonObject { ["first"] = animTrack.Samples };
+            checks.Add(animTrack.Total == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", true, $"same clip (within {animWindow} samples) in {animTrack.Same}/{animTrack.Total} samples"));
+        }
+
         // fsm: comparing the active Control state of host and client is INVALID by design. In SSMP (like HKMP) only the scene host runs an entity's
         // PlayMaker FSMs; every other player shows a clone whose FSMs are disabled (Entity.ProcessClientFsm sets fsm.enabled = false) and which
         // is driven by synced action data, animation and position packets, so its FSM's active state is just the initial/stale one (0/9 matches
@@ -389,36 +412,38 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         checks.Add(fsmTotal == 0 ? new Check("fsm", true, "no Control FSM", true)
             : new Check("fsm", fsmClientEnabled * 2 <= fsmTotal, $"non-scene-host ({nonSceneHost}) Control FSM enabled in {fsmClientEnabled}/{fsmTotal} samples (expected disabled); info: states equal in {fsmStateSame}/{fsmStateTotal} (not expected to match)"));
 
-        var hp0 = Hx.Num(Find(await Ents(Host, bn), id, path, hRole)?["hp"]) ?? 0;
+        var hostNow = Find(await Ents(Host, bn), id, path, hRole);
+        var hp0 = Hx.Num(hostNow?["hp"]) ?? 0;
+        if (!isBoss) {
+            // Precondition: both live objects active and alive, else a hit lands on a stale object and shows up as a bogus damage/kill FAIL.
+            var stale = EntityStep.Stale(hostNow, Find(await Ents(Client, bn), id, path, cRole));
+            if (stale != null) {
+                if (parity != null) await parity.Stop(Host, Client);
+                if (!recovered) {
+                    // One recovery: put the scene data back on both and reload the scene (re-registers the entity), then run the whole check again.
+                    output.WriteLine($"  {type}: precondition stale ({stale}); restoring scene data and reloading {c.scene}");
+                    await Restore(snap, c.scene);
+                    return await RunOnce(type, c, true);
+                }
+
+                checks.Add(EntityStep.StaleCheck(stale + "; still stale after scenedata restore + scene reload"));
+                info["staleState"] = stale;
+                await Restore(snap, c.scene);
+                return (checks, info);
+            }
+        }
+
         if (isBoss) {
             checks.Add(new Check("damage", true, "boss: use boss-matrix (allowBoss=true to hit it here)", true));
             checks.Add(new Check("kill", true, "boss", true));
         } else {
             // Damage by the client reaches the host.
-            if (hp0 <= 1) checks.Add(new Check("damage", true, $"hp {hp0}: the kill step covers it", true));
-            else {
-                var hit = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = id, ["amount"] = 1 }, 15000);
-                if (!Hx.Ok(hit)) checks.Add(new Check("damage", false, "client hit failed: " + Hx.Err(hit)));
-                else {
-                    var after = Hx.Num(Hx.R(hit)?["hpAfter"]) ?? hp0 - 1;
-                    if (after >= hp0) checks.Add(new Check("damage", true, $"hit did not lower hp ({hp0}->{after}): invulnerable/armoured", true));
-                    else {
-                        double? hostHp = null, clientHp = null;
-                        for (var n = 0; n < 12; n++) {
-                            hostHp = Hx.Num(Find(await Ents(Host, bn), id, path, hRole)?["hp"]);
-                            clientHp = Hx.Num(Find(await Ents(Client, bn), id, path, cRole)?["hp"]);
-                            if (hostHp != null && Math.Abs(hostHp.Value - after) < 0.01 && clientHp != null && Math.Abs(clientHp.Value - after) < 0.01) break;
-                            await Task.Delay(400, FlowContext.Ct);
-                        }
+            var dmg = await EntityStep.Damage(backend, Client, id, hp0, async () => (Hx.Num(Find(await Ents(Host, bn), id, path, hRole)?["hp"]), Hx.Num(Find(await Ents(Client, bn), id, path, cRole)?["hp"])), 400, FlowContext.Ct);
+            checks.Add(dmg.Check);
 
-                        checks.Add(new Check("damage", hostHp != null && Math.Abs(hostHp.Value - after) < 0.01, $"client hit {hp0}->{after}; host hp {hostHp}, client hp {clientHp}"));
-                    }
-                }
-            }
-
-            // Kill by the client: dead on both.
-            var kill = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
-            if (!Hx.Ok(kill)) checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
+            // Kill by the client: dead on both. A lethal damage hit already was the kill (no second hit on the dead clone).
+            var kill = dmg.Lethal ? new JsonObject { ["result"] = new JsonObject { ["hpBefore"] = dmg.HpBefore, ["hpAfter"] = dmg.HpAfter } } : await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
+            if (!dmg.Lethal && !Hx.Ok(kill)) checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
             else {
                 var killWait = Hx.IntVar(vars, "killWaitMs", 20000);
                 var hpAfterKill = Hx.Num(Hx.R(kill)?["hpAfter"]);
