@@ -254,6 +254,22 @@ public sealed class LauncherHub {
         SetStatus(e, body);
     }
 
+    /// <summary>
+    /// Whether a launcher manages an instance of this exact name (it starts it with --harness-instance=name). Such names
+    /// are explicit and must not get the SSMP instance slot suffix.
+    /// </summary>
+    public bool IsLauncherInstance(string name) {
+        foreach (var e in _launchers.Values) {
+            if (e.Status?["instances"] is not JsonArray arr) continue;
+            foreach (var item in arr) {
+                var n = item is JsonObject o ? (string?) o["name"] : item is JsonValue ? (string?) item : null;
+                if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void SetStatus(LauncherEntry e, JsonObject status) {
         e.Status = (JsonObject) status.DeepClone();
         e.StatusAt = DateTime.UtcNow;

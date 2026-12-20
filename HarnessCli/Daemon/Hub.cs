@@ -274,6 +274,8 @@ public sealed class Hub : IAsyncDisposable {
         session.Slot = slot;
         var requested = ((string?) session.Hello["instance"])?.Trim();
         if (string.IsNullOrEmpty(requested) || slot < 0) return;
+        // Names given by the PC launcher are explicit (one per process): keep them as they are
+        if (Launchers.IsLauncherInstance(requested!)) return;
         var desired = slot == 0 ? requested! : $"{requested}-{slot + 1}";
         if (string.Equals(session.Instance, desired, StringComparison.OrdinalIgnoreCase)) return;
 
@@ -314,7 +316,7 @@ public sealed class Hub : IAsyncDisposable {
             var changed = false;
             foreach (var x in _sessions.Values.Where(v => !v.Closed && v.Slot.HasValue).ToList()) {
                 var requested = ((string?) x.Hello["instance"])?.Trim();
-                if (string.IsNullOrEmpty(requested)) continue;
+                if (string.IsNullOrEmpty(requested) || Launchers.IsLauncherInstance(requested!)) continue;
                 var desired = x.Slot == 0 ? requested! : $"{requested}-{x.Slot + 1}";
                 if (string.Equals(x.Instance, desired, StringComparison.OrdinalIgnoreCase)) continue;
                 if (_sessions.Values.Any(v => v != x && !v.Closed &&
