@@ -67,14 +67,14 @@ B(id='gurr', name='Gurr the Outcast', scene='Bone_East_18b', gate='left1', d=['d
 B(id='karmelita', name='Skarrsinger Karmelita', scene='Ant_Queen', gate='left1', d=['defeatedAntQueen'], type='SkarrsingerKarmelita', entity='Hunter Queen Boss',
   conf='inferred', fconf='inferred', notes='"Ant Queen" = Hunter Queen (registry entity "Hunter Queen Boss"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save).')
 B(id='karmelita-redmemory', name='Skarrsinger Karmelita (after Red Memory)', scene='Ant_Queen', gate='left1', d=['defeatedAntQueenAfterRedMemory'], type='SkarrsingerKarmelita', entity='Hunter Queen Boss',
-  conf='guess', fconf='inferred', pre=['CompletedRedMemory'], notes='rematch flag; scene assumed to be the same arena.')
+  conf='inferred', fconf='inferred', pre=['CompletedRedMemory'], notes='rematch flag; scene assumed to be the same arena. s20: promoted to inferred (slots 1-4 have CompletedRedMemory, so the plain karmelita entry leaves the arena empty).')
 B(id='lastclaw', name='Last Claw', scene='Memory_Ant_Queen', gate='left1', type='LastClaw', entity='Bone Hunter Fly Chief', conf='confirmed-by-census', fconf='unknown',
   notes='s18: entity "Bone Hunter Fly Chief" (LastClaw) found in Memory_Ant_Queen wave 4 (Boss Scene/Battle Scene/Wave 4); only active during the memory fight.')
 B(id='karmelita-memory', name='Skarrsinger Karmelita (Memory_Ant_Queen)', scene='Memory_Ant_Queen', gate='left1', type='SkarrsingerKarmelita', entity='Hunter Queen Boss',
   conf='verified-in-game', fconf='none', wait=60000,
   notes='s18: real fight scene found: Memory_Ant_Queen (boss "Hunter Queen Boss" starts in BG Dance; needs CHALLENGE event after hero controllable). Memory variant has no defeated flag. Also holds Bone Hunter Fly Chief = LastClaw.')
-B(id='forebrothers', name='Forebrothers Signis & Gron', scene='Dock_08', alt=['Dock_03c', 'Dock_09'], gate='left1', d=['defeatedDockForemen'], e=['encounteredDockForemen'],
-  battle=['Battle Scene'], type='ForebrothersSignisAndGron', entity='Dock Guard Thrower', conf='inferred', fconf='confirmed',
+B(id='forebrothers', name='Forebrothers Signis & Gron', scene='Dock_09', alt=['Dock_08', 'Dock_03c'], gate='left1', d=['defeatedDockForemen'], e=['encounteredDockForemen'],
+  battle=[], type='ForebrothersSignisAndGron', entity='Dock Guard Thrower', conf='inferred', fconf='confirmed',
   notes='Dock_08 and Dock_03c each own a Battle Scene item; Dock_09 holds ordinary Dock Guard Slasher/Thrower enemies of the same prefab (census), so the registry type is shared with them.')
 B(id='sistersplinter', name='Sister Splinter', scene='Shellwood_18', gate='left1', d=['defeatedSplinterQueen'], e=['encounteredSplinterQueen'], type='SisterSplinter', entity='Splinter Queen',
   conf='confirmed-by-census', fconf='confirmed', summons=['Splinter Queen Spike x14 (census HealthManagers, hp 12)'])

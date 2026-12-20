@@ -22,7 +22,7 @@ PATCH = {
     'lace1': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); likely the same scene-host-flag gating, not isolated (not yet re-run with a slot 3/4 host).'),
     'forebrothers': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save). An enterX=29.2/enterY=26 override (Battle Scene trigger box centre) did NOT help, so it is not used; '
                                'cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner).'),
-    'garmondzaza': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host.'),
+    'garmondzaza': dict(req={'garmondInLibrary': True, 'garmondLibrarySeen': True, 'garmondLibraryMet': True, 'garmondLibraryOffered': True}, notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host.'),
     'karmelita': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host.'),
     'voltvyrm': dict(defeat={'controlStates': ['Open Arena'],
                              'note': 's19: death completes through the FSM: the solo kill reached "Open Arena" and set defeatedZapCoreEnemy with isDead false.'}),

@@ -211,7 +211,7 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "additive arena; parent Bone_East_08 loads. | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. s19 matrix: not engaged with host pc-a (same prefab/flag as savagebeastfly); not yet re-run with a slot 3/4 host.",
+   "notes": "additive arena; parent Bone_East_08 loads. | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. s19 matrix: not engaged with host pc-a (same prefab/flag as savagebeastfly); not yet re-run with a slot 3/4 host. | s20 analysis (slot 3 host): Bone_East_08 loads the GOLEM arena (Boss Scene with Lava Plats/Song Golem Floor FSMs, GOLEM DEATH events) and no \"Bone Flyer Giant\" entity exists, i.e. the conditional additive loader (SceneAdditiveLoadConditional: PlayerDataTest + door white/black list on the ENTRY GATE) picked the alt/golem scene, not Bone_East_08_boss_beastfly (which is unloadable by name). Entry gate left1 may be the cause (doorWhiteList/doorBlackList); try other Bone_East_08 gates, or treat this arena as Fourth Chorus (fourthchorus/boneflyergiant-golemscene).",
    "preferSceneHost": [
     "slot:3",
     "slot:4"
@@ -311,7 +311,7 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "encounteredLace1Grotto / encounteredLaceBlastedBridge are earlier encounters (no fight). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); likely the same scene-host-flag gating, not isolated (not yet re-run with a slot 3/4 host)."
+   "notes": "encounteredLace1Grotto / encounteredLaceBlastedBridge are earlier encounters (no fight). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); likely the same scene-host-flag gating, not isolated (not yet re-run with a slot 3/4 host). | s20 analysis (slot 3 host): Bone_East_12 loads with the whole \"Boss Scene\" subtree (Lace Boss1, Battle Scene, Battle Gates, Silkflies) INACTIVE, so no trigger can start it. defeatedLace1 was reset (server+local); encounteredLace1/Grotto/BlastedBridge stay true and world flag blackThreadWorld was set false. Gating test of the Boss Scene root is not readable offline: inspect with `go/find` + `reflect/get` on the inactive Boss Scene root and its parent components (PlayerDataBoolTest/PlayerDataTest), or try --reset-encountered (resets encounteredLace1) and battleSceneIds=[Battle Scene] (Bone_East_12|Battle Scene exists in SceneData)."
   },
   {
    "id": "gurr",
@@ -977,7 +977,7 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "\"Ant Queen\" = Hunter Queen (registry entity \"Hunter Queen Boss\"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host."
+   "notes": "\"Ant Queen\" = Hunter Queen (registry entity \"Hunter Queen Boss\"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host. | s20 analysis: on slots 1-4 (CompletedRedMemory=true, defeatedAntQueenAfterRedMemory=true) resetting only defeatedAntQueen leaves the arena empty; use karmelita-redmemory there (see its notes)."
   },
   {
    "id": "karmelita-redmemory",
@@ -1020,14 +1020,12 @@
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [],
-   "confidence": "guess",
+   "confidence": "inferred",
    "flagConfidence": "inferred",
    "slowVerified": false,
-   "blockers": [
-    "scene is a guess (use --include-guesses to plan it)"
-   ],
+   "blockers": [],
    "ssmpGaps": [],
-   "notes": "rematch flag; scene assumed to be the same arena."
+   "notes": "rematch flag; scene assumed to be the same arena. | s20 analysis: slots 1-4 all have CompletedRedMemory=true, defeatedAntQueen=true AND defeatedAntQueenAfterRedMemory=true. The plain karmelita entry resets only defeatedAntQueen, Ant_Queen then loads with NO Boss Scene/Battle Scene objects and no \"Hunter Queen Boss\" entity (s20 bB2). Working hypothesis: with CompletedRedMemory the arena is keyed on defeatedAntQueenAfterRedMemory, so this entry is the one that can be started on these saves. Promoted from guess to inferred so gen-plan plans it; unverified."
   },
   {
    "id": "karmelita-memory",
@@ -1124,12 +1122,12 @@
    "dlc": false,
    "area": "Deep Docks",
    "areaOrder": 6,
-   "scene": "Dock_08",
+   "scene": "Dock_09",
    "additiveScene": null,
    "dataScene": null,
    "altScenes": [
-    "Dock_03c",
-    "Dock_09"
+    "Dock_08",
+    "Dock_03c"
    ],
    "gate": "left1",
    "enterX": null,
@@ -1142,9 +1140,7 @@
    "encounteredFlags": [
     "encounteredDockForemen"
    ],
-   "battleSceneIds": [
-    "Battle Scene"
-   ],
+   "battleSceneIds": [],
    "flagClass": "world",
    "flagMerge": "or",
    "flagInSaveData": true,
@@ -1170,7 +1166,7 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "Dock_08 and Dock_03c each own a Battle Scene item; Dock_09 holds ordinary Dock Guard Slasher/Thrower enemies of the same prefab (census), so the registry type is shared with them. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save). An enterX=29.2/enterY=26 override (Battle Scene trigger box centre) did NOT help, so it is not used; cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner)."
+   "notes": "Dock_08 and Dock_03c each own a Battle Scene item; Dock_09 holds ordinary Dock Guard Slasher/Thrower enemies of the same prefab (census), so the registry type is shared with them. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save). An enterX=29.2/enterY=26 override (Battle Scene trigger box centre) did NOT help, so it is not used; cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner). | s20 analysis: scene moved Dock_08 -> Dock_09. Dock_08 loads with no \"Dock Guard Thrower\" entity at all (engage: no boss entity named ...); its Battle Scene is a wave arena (Bone Flyer, Dock Worker, Pilgrim 02, Shield Dockworker; Dock_08|Heart Piece reward), not the Forebrothers. The census has the Dock Guard Thrower (hp 520) + Slasher (hp 720) pair, type ForebrothersSignisAndGron, only in Dock_09 (Dock_02b has the hp 9999 intro \"Enc1\" thrower). Unverified in game: if Dock_09 also fails, run boss-candidates on it."
   },
   {
    "id": "greymoor05jailer",
@@ -2150,7 +2146,13 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "no defeated flag (garmondLibraryDefeatedHornet means Garmond won). The fight runs without a flag check. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host."
+   "notes": "no defeated flag (garmondLibraryDefeatedHornet means Garmond won). The fight runs without a flag check. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host. | s20 analysis: Library_09 loads with the whole chain \"Black Thread States/Normal World/Scene Control/Garmond Scene/Garmond Fighter\" (+ Victory/Defeated/Citadel Library NPC) INACTIVE; no Battle/Boss Scene objects. The garmondLibrary* quest flags are personal and all false on slots 1-4 (garmondInLibrary only true on slot 1). requiredFlags sets garmondInLibrary/Seen/Met/Offered=true on the scene host (reverted by boss-restore); INFERRED from the flag names, unverified. The fight may also need the Offered dialogue accepted at the NPC (hero/act interact) instead of a walk-in.",
+   "requiredFlags": {
+    "garmondInLibrary": true,
+    "garmondLibrarySeen": true,
+    "garmondLibraryMet": true,
+    "garmondLibraryOffered": true
+   }
   },
   {
    "id": "tormentedtrobbio",
@@ -2252,7 +2254,7 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. Trobbio depends on variant flags of the scene host save (exact flags not isolated).",
+   "notes": "s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. Trobbio depends on variant flags of the scene host save (exact flags not isolated). | s20 analysis (slot 3 host, bB2): Library_13 loaded with \"Grand Stage Scene/Boss Scene Trobbio\" and all its FSM objects INACTIVE and only \"Boss Scene TormentedTrobbio\" active (Tormented Trobbio already in Trobbio Rise/Fly, i.e. the other variant is fighting by itself); the entity named Trobbio is inactive (Control \"Trobbio Ready 2\"). At 17:06 (pair A, pc-a) both subtrees were active and the walk engaged it. The activation test of Boss Scene Trobbio is not readable offline; locally defeatedTrobbio was already false before the reset on pair B, so the test is not that flag alone (candidates: defeatedTormentedTrobbio/encounteredTormentedTrobbio on the host, or the server world value OR-merged back). Cheap check: `reflect/get` the components of the inactive Boss Scene Trobbio root and its parent. Workaround to try: also reset defeatedTormentedTrobbio (run with --reset-encountered after adding it to encounteredFlags) or run trobbio on the pair-A host (slot 1/2) where it engaged.",
    "preferSceneHost": [
     "slot:3",
     "slot:4"
