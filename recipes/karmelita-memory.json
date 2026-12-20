@@ -1,0 +1,9 @@
+{
+  "description": "s18: Karmelita fight is in Memory_Ant_Queen: Hunter Queen Boss waits in 'BG Dance' for CHALLENGE (normally from the Challenge Region trigger). Run after the hero is controllable.",
+  "boss": "karmelita-memory",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "fsm/send", "name": "challenge", "args": { "path": "Boss Scene/Hunter Queen Boss", "fsm": "Control", "event": "CHALLENGE" }, "optional": true }
+  ]
+}

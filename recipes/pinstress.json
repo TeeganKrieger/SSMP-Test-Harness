@@ -1,0 +1,11 @@
+{
+  "description": "s18: Peak_07 'Pinstress Control/Control' is in 'No Pinstress' (PlayerData test); force its 'Pinstress' state to enable the Pinstress Scene, then START BATTLE (boss Control: Dormant --START BATTLE--> Intro Antic). Run after the hero is controllable, on every instance in the scene.",
+  "boss": "pinstress",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "fsm/set-state", "name": "force Pinstress state", "args": { "path": "Pinstress Control", "fsm": "Control", "state": "Pinstress" }, "optional": true },
+    { "sleepMs": 1500 },
+    { "command": "fsm/send", "name": "start battle", "args": { "path": "Pinstress Control/Pinstress Scene/Pinstress Boss", "fsm": "Control", "event": "START BATTLE" }, "optional": true }
+  ]
+}

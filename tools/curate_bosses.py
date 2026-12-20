@@ -52,8 +52,8 @@ B(id='lace1', name='Lace (first fight)', scene='Bone_East_12', gate='left1', d=[
   conf='confirmed-by-census', fconf='confirmed', notes='encounteredLace1Grotto / encounteredLaceBlastedBridge are earlier encounters (no fight).')
 B(id='skulltyrant', name='Skull Tyrant', scene='Bone_15', gate='left1', d=['skullKingDefeated'], e=['skullKingAwake'], type='SkullTyrant', entity='Skull King',
   conf='confirmed-by-census', fconf='inferred', notes='alt kill flag skullKingKilled. Census entity hp 450 (a "Pierce Dmg Receiver" child typed SkullTyrant has 9999999 hp: match by name "Skull King").')
-B(id='skulltyrant-bt', name='Skull Tyrant (Black Thread variant)', scene='Bone_15', gate='left1', d=['skullKingDefeatedBlackThreaded'], world='blackthread', type='SkullTyrant', entity='Skull King',
-  conf='inferred', fconf='confirmed', pre=['blackThreadWorld=true'], notes='Act 3 variant; the scene shows Black Thread objects.')
+B(id='skulltyrant-bt', name='Skull Tyrant (Black Thread variant)', scene='Bone_15', gate='left1', d=['skullKingDefeated'], world='blackthread', type='SkullTyrant', entity='Skull King',
+  conf='inferred', fconf='confirmed', pre=['blackThreadWorld=true'], notes='Act 3 variant; the scene shows Black Thread objects. | s18: Skull King object is deactivated by skullKingDefeated (not the BT flag) and defeating it in a BT world sets skullKingDefeated; reset/check that flag.')
 B(id='savagebeastfly', name='Savage Beastfly', scene='Ant_19', gate='left1', d=['defeatedBoneFlyerGiant'], type='SavageBeastfly', entity='Bone Flyer Giant',
   conf='confirmed-by-census', fconf='inferred', notes='census entity hp 550 in Ant_19; the additive Bone_East_08_boss_beastfly is a second arena for the same prefab (savagebeastfly-marrow).')
 B(id='savagebeastfly-marrow', name='Savage Beastfly (Bone_East_08 arena)', scene='Bone_East_08', additive='Bone_East_08_boss_beastfly', gate='left1', d=['defeatedBoneFlyerGiant'],
@@ -66,7 +66,11 @@ B(id='karmelita', name='Skarrsinger Karmelita', scene='Ant_Queen', gate='left1',
   conf='inferred', fconf='inferred', notes='"Ant Queen" = Hunter Queen (registry entity "Hunter Queen Boss"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save).')
 B(id='karmelita-redmemory', name='Skarrsinger Karmelita (after Red Memory)', scene='Ant_Queen', gate='left1', d=['defeatedAntQueenAfterRedMemory'], type='SkarrsingerKarmelita', entity='Hunter Queen Boss',
   conf='guess', fconf='inferred', pre=['CompletedRedMemory'], notes='rematch flag; scene assumed to be the same arena.')
-B(id='lastclaw', name='Last Claw', type='LastClaw', entity='Bone Hunter Fly Chief', conf='unknown', fconf='unknown', notes='Registry type only. No scene or flag found (not in census entities, no PlayerData flag by name). Find with boss-candidates.')
+B(id='lastclaw', name='Last Claw', scene='Memory_Ant_Queen', gate='left1', type='LastClaw', entity='Bone Hunter Fly Chief', conf='confirmed-by-census', fconf='unknown',
+  notes='s18: entity "Bone Hunter Fly Chief" (LastClaw) found in Memory_Ant_Queen wave 4 (Boss Scene/Battle Scene/Wave 4); only active during the memory fight.')
+B(id='karmelita-memory', name='Skarrsinger Karmelita (Memory_Ant_Queen)', scene='Memory_Ant_Queen', gate='left1', type='SkarrsingerKarmelita', entity='Hunter Queen Boss',
+  conf='verified-in-game', fconf='none', wait=60000,
+  notes='s18: real fight scene found: Memory_Ant_Queen (boss "Hunter Queen Boss" starts in BG Dance; needs CHALLENGE event after hero controllable). Memory variant has no defeated flag. Also holds Bone Hunter Fly Chief = LastClaw.')
 B(id='forebrothers', name='Forebrothers Signis & Gron', scene='Dock_08', alt=['Dock_03c', 'Dock_09'], gate='left1', d=['defeatedDockForemen'], e=['encounteredDockForemen'],
   battle=['Battle Scene'], type='ForebrothersSignisAndGron', entity='Dock Guard Thrower', conf='inferred', fconf='confirmed',
   notes='Dock_08 and Dock_03c each own a Battle Scene item; Dock_09 holds ordinary Dock Guard Slasher/Thrower enemies of the same prefab (census), so the registry type is shared with them.')
@@ -114,8 +118,8 @@ B(id='palestag', name='Palestag', scene='Clover_19', gate='left1', d=['defeatedW
 B(id='plasmifiedzango', name='Plasmified Zango', scene='Crawl_10', gate='left1', type='PlasmifiedZango', entity='Blue Assistant', conf='confirmed-by-census', fconf='none', notes='no defeated flag (BlueAssistantEnemyEncountered only).')
 B(id='gargantgloom', name='Gargant Gloom', scene='Abyss_02b', gate='left1', type='GargantGloom', entity='Gloom Beast', conf='confirmed-by-census', fconf='none', notes='no defeated flag.')
 B(id='summonedsaviour', name='Summoned Saviour', scene='Bone_Steel_Servant', gate='left1', e=['EncounteredSummonedSaviour'], type='SummonedSaviour', entity='Abyss Mass', conf='confirmed-by-census', fconf='none', notes='no defeated flag.')
-B(id='belleater', name='Bell Eater', scene='Bellway_Centipede_Arena', gate='left1', type='BellEater', entity='Giant Centipede Coil', conf='confirmed-by-census', fconf='none',
-  notes='session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000.')
+B(id='belleater', name='Bell Eater', scene='Bellway_Centipede_Arena', gate='left1', type='BellEater', entity='Giant Centipede Head', conf='confirmed-by-census', fconf='none',
+  notes='session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000. | s18: entity root is "Giant Centipede Head" (BellEater); "Giant Centipede Coil" is a body part that stays invincible -> engage never succeeds.')
 B(id='shakra', name='Shakra', type='Shakra', entity='Shakra', conf='unknown', fconf='none', notes='Registry type only (NPC/boss, shakraAidForumBattle / ShakraFinalQuestAppear flags). Scene unknown.')
 B(id='fourthchorus', name='Fourth Chorus', scene='Bone_East_08', additive='Bone_East_08_boss_golem', gate='left1', d=['defeatedSongGolem'], e=['encounteredSongGolem'], type='FourthChorus', entity='song_golem',
   conf='guess', fconf='confirmed', notes='"song_golem" prefab not in census; Bone_East_08_boss_golem(_rest) matches "golem" but that is only a name guess. destroyedSongGolemRock is the rock the golem breaks.')
@@ -180,6 +184,7 @@ AREAS = [('Tut', 'Moss Grotto'), ('Bone_East', 'Marrow / Bone East'), ('Bone', '
          ('Organ', 'Organ'), ('Ward', 'Whiteward'), ('Abyss', 'Abyss'), ('Cradle', 'Cradle'), ('Bay', 'Sea of Sorrow (DLC)')]
 def area_of(scene):
     if not scene: return ('Unknown', 999)
+    if scene == 'Memory_Ant_Queen': scene = 'Ant_Queen'  # memory arena sits with the Hunter's March bosses
     best = None
     for i, (p, n) in enumerate(AREAS):
         if scene == p or scene.startswith(p + '_'):
