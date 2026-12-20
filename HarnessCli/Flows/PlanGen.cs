@@ -525,95 +525,117 @@ internal static class PlanGen {
     }
 
     // --- world flag matrix -----------------------------------------------------------------------------------------
-    private static JsonObject WorldMatrix(Args a) {
+    /// <summary>Plan options shared by gen-plan and coverage: batch sizes and the kinds in the plan.</summary>
+    internal sealed record WorldOpts(int WorldBatch, int PersonalBatch, int ItemBatch, HashSet<string> Modes, bool IncludeSession, string SaveData, int? MaxItems, int? MaxPersonal) {
+        public static WorldOpts From(Args a, string? repo) {
+            var kinds = (a.Option("kinds") ?? "world,personal,items,pitems").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(k => k == "personal-items" ? "pitems" : k).ToHashSet();
+            return new WorldOpts(int.Parse(a.Option("batch") ?? "50"), int.Parse(a.Option("personal-batch") ?? "200"), int.Parse(a.Option("item-batch") ?? "150"), kinds,
+                a.Flag("include-session"), a.Option("save-data") ?? WorldModel.DefaultPath(repo), int.TryParse(a.Option("max-items"), out var mi) ? mi : null, int.TryParse(a.Option("max-personal"), out var mp) ? mp : null);
+        }
+    }
+
+    internal static WorldModel LoadWorldModel(Args a, WorldOpts o) {
+        if (!File.Exists(o.SaveData)) throw new CliError($"save-data.json not found ({o.SaveData}); pass --save-data FILE (SSMP/Resource/save-data.json)");
         var classes = SaveClasses.Load(a.Option("classes"), a.Option("registry"), m => Console.Error.WriteLine("warning: " + m));
-        if (!classes.Loaded) throw new CliError("save-field-classes.json not found (--classes FILE)");
+        var m = WorldModel.Load(o.SaveData, classes.Loaded ? classes : null, o.IncludeSession);
+        // Sampling is opt-in only (--max-items / --max-personal); the sampled-out keys are listed as exclusions, never dropped silently.
+        void Sample(string[] modes, int? max) {
+            if (max == null) return;
+            var keys = m.Keys.Where(k => modes.Contains(k.Mode)).ToList();
+            if (keys.Count <= max) return;
+            var stride = (int) Math.Ceiling(keys.Count / (double) max);
+            var drop = keys.Where((_, i) => i % stride != 0).ToList();
+            foreach (var k in drop) m.Excluded.Add(new("sampled", k.Unit, $"sampled out by an explicit cap (every {stride}.)"));
+            var set = drop.ToHashSet();
+            m.Keys.RemoveAll(set.Contains);
+        }
+
+        Sample(["items", "pitems"], o.MaxItems);
+        Sample(["personal"], o.MaxPersonal);
+        return m;
+    }
+
+    /// <summary>`--shard I/N`: this run takes the batches whose index mod N == I-1 (indexes are stable over tiers, so N sessions split a full run without overlap).</summary>
+    internal static (int i, int n) ParseShard(string? s) {
+        if (string.IsNullOrEmpty(s)) return (1, 1);
+        var p = s.Split('/');
+        if (p.Length != 2 || !int.TryParse(p[0], out var i) || !int.TryParse(p[1], out var n) || n < 1 || i < 1 || i > n) throw new UsageException("--shard needs I/N with 1 <= I <= N (e.g. 2/4)");
+        return (i, n);
+    }
+
+    private static JsonObject WorldMatrix(Args a) {
         var (pairs, all) = PairsOf(a);
         var host = all[0];
         var clients = all.Skip(1).ToList();
         var tier = TierCtx.Make(a);
+        var o = WorldOpts.From(a, tier.Src?.Repo);
+        var model = LoadWorldModel(a, o);
         var plan = Skeleton("world-matrix", a, pairs, all, false);
         plan["defaults"]!["checkpointEvery"] = int.Parse(a.Option("checkpoint-every") ?? "10");
         plan["notes"] = "Server-wide /worlddata sets reach every connected instance (all pairs): these batches run strictly one after the other, " +
-                        "and every assertion is scoped to the batch's own keys and the listed clients.";
+                        "and every assertion is scoped to the batch's own keys and the listed clients. To split a full run over several sessions use --shard I/N " +
+                        "(disjoint batches) and/or --resume (skip keys that passed on the current SSMP commit).";
         var steps = new JsonArray();
         Prelude(plan, steps, all, a, null, tier);
-        var batch = int.Parse(a.Option("batch") ?? "25");
         var rejoinSlot = RejoinSlot(a, all.Count);
         // Late-join check (to-main-menu + join) per batch is the slow part: every batch in full, every 3rd in normal, none in quick unless --rejoin-every says otherwise.
         var rejoinEvery = int.Parse(a.Option("rejoin-every") ?? tier.Cfg.RejoinEvery(tier.Tier).ToString());
-        var kinds = (a.Option("kinds") ?? "world,personal,items").Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
-        var includeSession = a.Flag("include-session");
-        var personalCats = new HashSet<string> { "ability", "collectible", "map", "npc", "shop", "story", "inventory" };
+        var (shardI, shardN) = ParseShard(a.Option("shard"));
         var unplanned = new JsonArray();
 
-        var groups = new List<(string mode, string label, List<string> keys)>();
-        void AddBatches(string mode, List<string> keys, string label) => groups.Add((mode, label, keys));
-        double batchSeconds = 0;
-        void Emit(string mode, List<string> keys, string label) {
-            for (var i = 0; i * batch < keys.Count; i++) {
-                var chunk = keys.Skip(i * batch).Take(batch).ToList();
-                var rejoin = rejoinEvery > 0 && (i % rejoinEvery == 0) ? "true" : "false";
-                steps.Add(FlowStep($"wf-{label}-{i + 1:000}", $"{label} {i + 1} ({chunk.Count})", "world-flag-batch", new JsonObject {
-                    ["mode"] = mode, ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["keys"] = string.Join(",", chunk), ["rejoin"] = rejoin,
-                    ["rejoinSlot"] = rejoinSlot
-                }, null, 900000));
-                batchSeconds += tier.Cfg.WorldBatchOverheadSeconds + chunk.Sum(k => tier.Seconds($"world:{mode}:{k}")) + (rejoin == "true" ? tier.Cfg.WorldRejoinSeconds : 0);
-            }
-        }
-
-        if (kinds.Contains("world")) {
-            var keys = classes.PlayerData.Values.Where(f => f.Class == "world" && f.Type == "bool" && f.InSaveData && (includeSession || f.Merge != "session")).Select(f => f.Name).OrderBy(x => x, StringComparer.Ordinal).ToList();
-            unplanned.Add(new JsonObject { ["info"] = $"world PlayerData bool flags planned: {keys.Count}; skipped merge=session: {(includeSession ? 0 : classes.PlayerData.Values.Count(f => f.Class == "world" && f.Merge == "session"))}" });
-            AddBatches("world", keys, "pd-world");
-        }
-
-        if (kinds.Contains("personal")) {
-            var max = int.Parse(a.Option("max-personal") ?? "150");
-            var all2 = classes.PlayerData.Values.Where(f => f.Class == "personal" && f.Type == "bool" && f.InSaveData && personalCats.Contains(f.Category)).Select(f => f.Name).OrderBy(x => x, StringComparer.Ordinal).ToList();
-            var stride = Math.Max(1, (int) Math.Ceiling(all2.Count / (double) max));
-            var keys = all2.Where((_, i) => i % stride == 0).Take(max).ToList();
-            AddBatches("personal", keys, "pd-personal");
-        }
-
-        if (kinds.Contains("items")) {
-            var census = CensusLocator.Resolve(a.Option("census"));
-            if (!File.Exists(census)) throw new CliError($"items need the census file ({census}); run the census first or use --kinds world,personal");
-            var doc = JsonNode.Parse(File.ReadAllText(census))!;
-            var keys = new List<string>();
-            foreach (var (scene, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
-                foreach (var it in (node?["items"] as JsonArray ?? []).OfType<JsonObject>()) {
-                    var id = (string?) it["id"] ?? "";
-                    if ((string?) it["class"] != "world" || !((string?) it["type"] ?? "").Contains("bool", StringComparison.OrdinalIgnoreCase) || id.Contains(',') || id.Contains('"') || id.Contains('|')) continue;
-                    keys.Add($"{scene}|{id}");
+        var chunks = model.Chunks(o.Modes, o.WorldBatch, o.PersonalBatch, o.ItemBatch);
+        var allUnits = chunks.SelectMany(c => c.Keys.Select(k => k.Unit)).ToList();
+        HashSet<string>? smoke = null;
+        if (tier.Tier == Tier.Quick) smoke = chunks.Where(c => c.Mode == "world").SelectMany(c => c.Keys.Select(k => k.Unit)).Take((int?) tier.Cfg.Quick["worldFlags"] ?? 5).ToHashSet(StringComparer.Ordinal);
+        var run = tier.Choose(allUnits, smoke);
+        // --resume: keys that already passed on the CURRENT SSMP commit are not repeated (any tier; with full this is what makes a full run restartable).
+        if (a.Flag("resume") && tier.Src?.Head is { } head) {
+            var done = 0;
+            for (var i = 0; i < tier.Choices.Count; i++) {
+                var c = tier.Choices[i];
+                if (!c.Run) continue;
+                var rec = tier.Ledger.Get(c.Unit);
+                if ((bool?) rec?["pass"] == true && (string?) (rec?["lastPass"] as JsonObject)?["ssmp"] is { } sv && (head.StartsWith(sv, StringComparison.Ordinal) || sv.StartsWith(head, StringComparison.Ordinal))) {
+                    tier.Choices[i] = new Choice(c.Unit, false, "passed on this SSMP commit (resume)");
+                    run.Remove(c.Unit);
+                    done++;
                 }
             }
 
-            var max = int.Parse(a.Option("max-items") ?? "400");
-            var stride = Math.Max(1, (int) Math.Ceiling(keys.Count / (double) max));
-            var picked = keys.Where((_, i) => i % stride == 0).Take(max).ToList();
-            unplanned.Add(new JsonObject { ["info"] = $"world bool scene items in census: {keys.Count}; planned {picked.Count} (every {stride}.)" });
-            AddBatches("items", picked, "items-world");
+            unplanned.Add(new JsonObject { ["info"] = $"--resume: {done} key(s) already passed on SSMP {head} are skipped" });
         }
 
-        // Tier: choose among every flag of every planned kind, then batch what runs.
-        var allUnits = groups.SelectMany(g => g.keys.Select(k => $"world:{g.mode}:{k}")).ToList();
-        HashSet<string>? smoke = null;
-        if (tier.Tier == Tier.Quick) {
-            var worldKeys = groups.Where(g => g.mode == "world").SelectMany(g => g.keys.Select(k => $"world:world:{k}")).Take((int?) tier.Cfg.Quick["worldFlags"] ?? 5);
-            smoke = worldKeys.ToHashSet(StringComparer.Ordinal);
+        double batchSeconds = 0;
+        var planned = new List<WorldChunk>();
+        foreach (var c in chunks) {
+            if (c.Index % shardN != shardI - 1) continue;
+            var ks = c.Keys.Where(k => run.Contains(k.Unit)).ToList();
+            if (ks.Count == 0) continue;
+            planned.Add(new WorldChunk(c.Mode, c.Label, c.Index, ks));
         }
 
-        var run = tier.Choose(allUnits, smoke);
-        foreach (var g in groups) Emit(g.mode, g.keys.Where(k => run.Contains($"world:{g.mode}:{k}")).ToList(), g.label);
+        foreach (var c in planned) {
+            var rejoin = rejoinEvery > 0 && (c.Index % rejoinEvery == 0) ? "true" : "false";
+            steps.Add(FlowStep($"wf-{c.Label}-{c.Index + 1:000}", $"{c.Label} {c.Index + 1} ({c.Keys.Count})", "world-flag-batch", new JsonObject {
+                ["mode"] = c.Mode, ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["keys"] = string.Join(",", c.Keys.Select(k => k.Key)),
+                ["types"] = string.Join(",", c.Keys.Select(k => k.VType)), ["rejoin"] = rejoin, ["rejoinSlot"] = rejoinSlot
+            }, null, c.Mode is "items" or "pitems" ? 1800000 : 900000));
+        }
+
+        batchSeconds = WorldModel.EstimateSeconds(planned, tier.Ledger, tier.Cfg, rejoinEvery, clients.Count);
         var bring = a.Flag("no-bringup") ? 0 : tier.Cfg.BringupSecondsPerInstance * all.Count;
         var estMin = (bring + batchSeconds) / 60.0; // server-wide sets: batches are strictly sequential
-        var fullSec = allUnits.Sum(u => tier.Seconds(u)) + groups.Sum(g => Math.Ceiling(g.keys.Count / (double) batch)) * (tier.Cfg.WorldBatchOverheadSeconds + tier.Cfg.WorldRejoinSeconds / Math.Max(1, tier.Cfg.RejoinEvery(Tier.Full)));
-        var fullMin = (bring + fullSec) / 60.0;
+        var fullMin = (bring + WorldModel.EstimateSeconds(chunks, tier.Ledger, tier.Cfg, tier.Cfg.RejoinEvery(Tier.Full), clients.Count)) / 60.0;
         var skippedMin = tier.Choices.Where(c => !c.Run).Sum(c => tier.Seconds(c.Unit)) / 60.0;
         plan["tier"] = tier.Meta(estMin, fullMin, skippedMin);
-        plan["estimate"] = new JsonObject { ["flags"] = run.Count, ["minutes"] = Math.Round(estMin), ["fullMinutes"] = Math.Round(fullMin) };
-        Console.WriteLine(tier.Describe("world-matrix", estMin, fullMin));
+        var perMode = new JsonObject();
+        foreach (var m in WorldModel.Modes) perMode[m] = new JsonObject { ["synced"] = model.Keys.Count(k => k.Mode == m), ["planned"] = planned.Where(c => c.Mode == m).Sum(c => c.Keys.Count), ["batches"] = planned.Count(c => c.Mode == m) };
+        plan["estimate"] = new JsonObject { ["flags"] = planned.Sum(c => c.Keys.Count), ["batches"] = planned.Count, ["minutes"] = Math.Round(estMin), ["fullMinutes"] = Math.Round(fullMin), ["shard"] = $"{shardI}/{shardN}", ["perMode"] = perMode };
+        Console.WriteLine(tier.Describe("world-matrix", estMin, fullMin) + $"; {planned.Sum(c => c.Keys.Count)} key(s) in {planned.Count} batch(es)" + (shardN > 1 ? $", shard {shardI}/{shardN}" : ""));
+        unplanned.Add(new JsonObject { ["info"] = $"synced keys in the plan model: {model.Keys.Count} (source {model.Source}); excluded: {model.Excluded.Count}" });
+        foreach (var g in model.Excluded.GroupBy(e => (e.Section, e.Reason)).OrderBy(g => g.Key.Section).ThenBy(g => g.Key.Reason, StringComparer.Ordinal))
+            unplanned.Add(new JsonObject { ["excluded"] = g.Key.Section, ["reason"] = g.Key.Reason, ["count"] = g.Count(), ["sample"] = string.Join(", ", g.Take(5).Select(e => e.Key)) });
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
         return plan;

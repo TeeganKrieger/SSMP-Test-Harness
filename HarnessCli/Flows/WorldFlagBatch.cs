@@ -1,17 +1,40 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using HarnessCli.Client;
 
 namespace HarnessCli.Flows;
 
 /// <summary>
-/// world-flag-batch: a batch of flags in one step. mode=world: bool PlayerData flags of class "world": set on the server
-/// (host's /worlddata set pd) to the opposite of the first client's value, assert on every client and on a late joiner
-/// (the first client leaves and rejoins), then put them back. mode=personal: personal flags changed locally on the host must NOT
-/// reach the clients. mode=items: persistent scene items (keys "Scene|id") via /worlddata set scene "id".
-/// Server-wide sets affect every pair: run these batches one after the other (the session plan does not pool them).
+/// world-flag-batch: a batch of synced keys in one step (values bool | int | float, parallel var `types`).
+///  mode=world: PlayerData world keys: set on the server (/worlddata set pd, per player) to a changed value, assert on every client live and on a late joiner
+///    (the first client leaves and rejoins), then restore every player's own before-value.
+///  mode=personal: PlayerData personal keys: set locally on the host (playerdata/set); the clients must keep their own value, also after the first client rejoins.
+///  mode=items: persistent scene items of class world (keys "Scene|id"): server /worlddata set; clients live + late joiner = server value. Keys are grouped by scene:
+///    a scene is loaded at most once per batch and instance (only where SceneData has no entry yet).
+///  mode=pitems: personal-class scene items: scenedata/set on the host only; clients unaffected live and after the rejoin.
+/// Every changed key's before-value is journalled to disk first (world-journal/HOST.json) and restored exactly afterwards; a journal left by a crashed run is restored
+/// before the next batch starts. Server-wide sets affect every pair: run these batches one after the other (the session plan does not pool them).
 /// </summary>
 internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, TextWriter output) {
     private string V(string n, string d = "") => Hx.Var(vars, n, d);
+    private static bool IsItems(string mode) => mode is "items" or "pitems";
+    private static bool IsLocal(string mode) => mode is "personal" or "pitems";
+
+    // ---- values: bool or double (int/float) ----
+    internal static object? Cv(JsonNode? n) => n is JsonValue v ? (v.TryGetValue<bool>(out var b) ? b : v.TryGetValue<double>(out var d) ? d : null) : null;
+    internal static bool Eq(object? a, object? b) => a is bool x && b is bool y ? x == y : a is double p && b is double q ? Math.Abs(p - q) < 1e-3 : a == null && b == null;
+    internal static string Fmt(object? v) => v is bool b ? (b ? "true" : "false") : v is double d ? d.ToString("R", CultureInfo.InvariantCulture) : "null";
+    internal static JsonNode? ToJson(object? v, string vtype) => v is bool b ? JsonValue.Create(b) : v is double d ? (vtype == "int" ? JsonValue.Create((int) Math.Round(d)) : JsonValue.Create(d)) : null;
+    /// <summary>A different value of the same type: bool toggled, int +1 (-1 at the top of the item range), float +1.</summary>
+    internal static object? Next(object? cur, string vtype) => cur switch { bool b => !b, double d when vtype == "int" => d >= 250 ? d - 1 : d + 1, double d => d + 1, _ => null };
+
+    private static string JournalPath(string host) => Path.Combine(Program.ReportDir(), "world-journal", host + ".json");
+
+    private sealed class Entry {
+        public string Key = "", VType = "bool";
+        public object? Target;
+        public Dictionary<string, object?> Before = new();
+    }
 
     public async Task<int> Run() {
         var host = V("hostInstance", "pc-a");
@@ -20,7 +43,10 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var mode = V("mode", "world");
         var keys = Hx.ListVar(vars, "keys");
         if (keys.Count == 0) throw new CliError("world-flag-batch needs --var keys=a,b,c");
-        var rejoin = Hx.BoolVar(vars, "rejoin", mode != "personal");
+        var types = Hx.ListVar(vars, "types");
+        string TypeOf(int i) => i < types.Count ? types[i] : "bool";
+        var vtypes = keys.Select((k, i) => (k, t: TypeOf(i))).ToDictionary(x => x.k, x => x.t, StringComparer.Ordinal);
+        var rejoin = Hx.BoolVar(vars, "rejoin", !IsLocal(mode));
         var res = FlowContext.Result;
         var batchSw = System.Diagnostics.Stopwatch.StartNew();
         var connected = await Hx.Connected(backend);
@@ -29,67 +55,111 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         foreach (var i in all) if (!connected.Contains(i)) throw new CliError($"instance {i} not connected");
         var names = new Dictionary<string, string>();
         foreach (var i in all) names[i] = (string?) Hx.R(await Hx.Call(backend, i, "ssmp/status", null, 10000))?["username"] ?? i;
-
-        // ---- baseline of the first client (and everyone) ----
-        var baseline = new Dictionary<string, Dictionary<string, bool?>>();
-        foreach (var i in all) baseline[i] = await Read(i, mode, keys);
+        var failures = new List<string>();
+        void Fail(string s) { failures.Add(s); }
+        var gate = V("itemSceneGate", "left1");
+        var loaded = new HashSet<string>(StringComparer.Ordinal); // "instance|scene" loaded in this batch
         var probe = clients[0];
-        // Items of scenes that are not loaded have no SceneData entry yet (value null): load the item's scene on the probe first, then read again.
-        // What is still unreadable afterwards is "skipped (not in scene)", reported separately and not a failure.
-        var notInScene = new List<string>();
-        if (mode == "items" && Hx.BoolVar(vars, "loadItemScenes", true)) {
-            var maxLoads = Hx.IntVar(vars, "maxSceneLoads", 8);
-            var missing = keys.Where(k => baseline[probe].GetValueOrDefault(k) == null).GroupBy(k => k.Split('|', 2)[0]).Take(maxLoads).ToList();
-            foreach (var g in missing) {
-                var ld = await Hx.Call(backend, probe, "scene/load", new JsonObject { ["scene"] = g.Key, ["gate"] = V("itemSceneGate", "left1") }, 60000);
-                if (!Hx.Ok(ld) || await Hx.WaitInScene(backend, probe, g.Key, 30000) != null) continue;
-                await Task.Delay(1500, FlowContext.Ct);
-                var again = await Read(probe, mode, g.ToList());
-                foreach (var (k, v) in again) if (v != null) baseline[probe][k] = v;
+
+        // ---- a journal left by a crashed batch: restore it first (exact before-values) ----
+        var jpath = JournalPath(host);
+        if (File.Exists(jpath)) {
+            try {
+                var old = (JsonObject) JsonNode.Parse(File.ReadAllText(jpath))!;
+                var bad = await RestoreJournal(old, host, names);
+                res.Issues.Add($"recovered an unrestored batch from {jpath} ({(old["entries"] as JsonArray)?.Count} key(s), mode {old["mode"]}): {(bad.Count == 0 ? "restored exactly" : "RESTORE MISMATCH " + string.Join("; ", bad.Take(5)))}");
+                if (bad.Count == 0) File.Delete(jpath); else failures.Add("journal restore mismatch: " + string.Join("; ", bad.Take(5)));
+            } catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidCastException) {
+                failures.Add($"could not recover journal {jpath}: {e.Message}");
             }
         }
 
-        var target = new Dictionary<string, bool>();
-        var skipped = new List<string>();
-        foreach (var k in keys) {
-            if (baseline[probe].TryGetValue(k, out var b) && b != null) target[k] = !b.Value;
-            else if (mode == "items") notInScene.Add(k);
-            else skipped.Add(k);
+        // ---- baselines ----
+        var baseline = new Dictionary<string, Dictionary<string, object?>>();
+        foreach (var i in all) baseline[i] = await Read(i, mode, keys);
+        var notInScene = new List<string>();
+        if (IsItems(mode)) {
+            // The host's baseline is the before-value that must be restored: load the scene (once) where the host has no entry yet.
+            foreach (var g in keys.Where(k => baseline[host][k] == null).GroupBy(k => k.Split('|', 2)[0]).ToList()) {
+                if (!await LoadScene(host, g.Key, gate, loaded)) continue;
+                var again = await Read(host, mode, g.ToList());
+                foreach (var (k, v) in again) if (v != null) baseline[host][k] = v;
+            }
         }
 
-        var failures = new List<string>();
-        void Fail(string s) { failures.Add(s); }
-        if (skipped.Count > 0) failures.Add($"unreadable on {probe} (not a bool PlayerData field / item not found): {string.Join(", ", skipped.Take(8))}{(skipped.Count > 8 ? " ..." : "")}");
+        var entries = new List<Entry>();
+        var skipped = new List<string>();
+        foreach (var k in keys) {
+            var b = baseline[host][k];
+            if (b == null) { if (IsItems(mode)) notInScene.Add(k); else skipped.Add(k); continue; }
+            var e = new Entry { Key = k, VType = vtypes[k], Target = Next(b, vtypes[k]) };
+            foreach (var i in all) e.Before[i] = baseline[i].GetValueOrDefault(k);
+            entries.Add(e);
+        }
+
+        if (skipped.Count > 0) failures.Add($"unreadable on {host} (not a bool/int/float PlayerData field): {string.Join(", ", skipped.Take(8))}{(skipped.Count > 8 ? " ..." : "")}");
+        var target = entries.ToDictionary(e => e.Key, e => e.Target, StringComparer.Ordinal);
         var liveOk = 0;
         var lateOk = 0;
         var seq = await backend.LatestEventSeq();
 
+        // ---- journal (before any change) ----
+        var journal = new JsonObject {
+            ["mode"] = mode, ["host"] = host, ["at"] = DateTime.UtcNow.ToString("o"),
+            ["entries"] = new JsonArray(entries.Select(e => (JsonNode) new JsonObject {
+                ["key"] = e.Key, ["type"] = e.VType,
+                ["before"] = new JsonObject(e.Before.Select(kv => KeyValuePair.Create(kv.Key, ToJson(kv.Value, e.VType))))
+            }).ToArray())
+        };
+        if (entries.Count > 0 && Hx.BoolVar(vars, "restore", true)) Hx.WriteAtomic(jpath, journal.ToJsonString(Json.Compact));
+
         // ---- change ----
-        if (mode == "personal") {
-            await Hx.Call(backend, host, "undo/mark", new JsonObject { ["name"] = "wfb" }, 10000);
-            var values = new JsonObject();
-            foreach (var (k, v) in target) values[k] = v;
-            var set = await Hx.Call(backend, host, "playerdata/set", new JsonObject { ["values"] = values }, 20000);
-            if (!Hx.Ok(set)) { Fail("host playerdata/set: " + Hx.Err(set)); target.Clear(); }
-        } else {
-            foreach (var (k, v) in target) {
-                foreach (var i in mode == "world" ? all : [host]) {
-                    var cmd = mode == "world" ? $"/worlddata set pd {k} {(v ? "true" : "false")} {names[i]}" : SceneCmd(k, v);
-                    var r = await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = cmd }, 10000);
-                    if (!Hx.Ok(r)) Fail($"{k}: {cmd}: {Hx.Err(r)}");
+        if (entries.Count > 0) {
+            if (mode == "personal") {
+                var values = new JsonObject();
+                foreach (var e in entries) values[e.Key] = ToJson(e.Target, e.VType);
+                var set = await Hx.Call(backend, host, "playerdata/set", new JsonObject { ["values"] = values }, 30000);
+                if (!Hx.Ok(set)) { Fail("host playerdata/set: " + Hx.Err(set)); target.Clear(); }
+            } else if (mode == "pitems") {
+                foreach (var g in entries.GroupBy(e => e.Key.Split('|', 2)[0])) {
+                    var values = new JsonObject();
+                    foreach (var e in g) values[e.Key.Split('|', 2)[1]] = ToJson(e.Target, e.VType);
+                    var set = await Hx.Call(backend, host, "scenedata/set", new JsonObject { ["scene"] = g.Key, ["values"] = values, ["live"] = false }, 30000);
+                    if (!Hx.Ok(set)) { foreach (var e in g) { Fail($"{e.Key}: host scenedata/set: {Hx.Err(set)}"); target.Remove(e.Key); } }
+                }
+            } else {
+                foreach (var e in entries) {
+                    foreach (var i in mode == "world" ? all : [host]) {
+                        var cmd = mode == "world" ? $"/worlddata set pd {e.Key} {Fmt(e.Target)} {names[i]}" : SceneCmd(e.Key, Fmt(e.Target));
+                        var r = await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = cmd }, 10000);
+                        if (!Hx.Ok(r)) Fail($"{e.Key}: {cmd}: {Hx.Err(r)}");
+                    }
                 }
             }
         }
 
         await Task.Delay(Hx.IntVar(vars, "propagateMs", 3500), FlowContext.Ct);
-        // ---- assert live ----
+        // ---- assert live: host took the set; every client has the server value (world) or kept its own (personal) ----
         var liveBad = new HashSet<string>();
+        var hostNow = await Read(host, mode, keys);
+        foreach (var (k, t) in target) {
+            if (!Eq(hostNow.GetValueOrDefault(k), t)) { liveBad.Add(k); Fail($"{k}: host did not take the set (is {Fmt(hostNow.GetValueOrDefault(k))}, expected {Fmt(t)})"); }
+        }
+
         foreach (var c in clients) {
             var now = await Read(c, mode, keys);
+            if (mode == "items") {
+                // a client that has no SceneData entry for the item yet: load the scene once, then read again
+                foreach (var g in target.Keys.Where(k => now.GetValueOrDefault(k) == null).GroupBy(k => k.Split('|', 2)[0]).ToList()) {
+                    if (!await LoadScene(c, g.Key, gate, loaded)) continue;
+                    foreach (var (k, v) in await Read(c, mode, g.ToList())) now[k] = v;
+                }
+            }
+
             foreach (var (k, t) in target) {
                 var cur = now.GetValueOrDefault(k);
-                var ok = mode == "personal" ? cur == baseline[c].GetValueOrDefault(k) : cur == t;
-                if (!ok) { liveBad.Add(k); Fail($"{k}: {(mode == "personal" ? "PERSONAL flag changed on" : "not propagated to")} {c} (is {cur}, expected {(mode == "personal" ? baseline[c].GetValueOrDefault(k) : t)})"); }
+                var want = IsLocal(mode) ? baseline[c].GetValueOrDefault(k) : t;
+                if (!Eq(cur, want)) { liveBad.Add(k); Fail($"{k}: {(IsLocal(mode) ? "PERSONAL value changed on" : "not propagated to")} {c} (is {Fmt(cur)}, expected {Fmt(want)})"); }
             }
         }
 
@@ -108,44 +178,53 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 lateDone = true;
                 await Task.Delay(2500, FlowContext.Ct);
                 var now = await Read(probe, mode, keys);
+                if (mode == "items") {
+                    foreach (var g in target.Keys.Where(k => now.GetValueOrDefault(k) == null).GroupBy(k => k.Split('|', 2)[0]).ToList()) {
+                        loaded.Remove(probe + "|" + g.Key); // a new game session: the scene may be loaded again
+                        if (!await LoadScene(probe, g.Key, gate, loaded)) continue;
+                        foreach (var (k, v) in await Read(probe, mode, g.ToList())) now[k] = v;
+                    }
+                }
+
                 var classes = SaveClasses.Load(null, null);
                 foreach (var (k, t) in target) {
                     var cur = now.GetValueOrDefault(k);
-                    var (expected, rule) = LateExpectation(mode, k, baseline[probe].GetValueOrDefault(k), t, classes);
-                    if (cur != expected) { lateBad.Add(k); Fail($"{k}: late joiner {probe} has {cur}, expected {expected} ({rule})"); }
+                    var expected = IsLocal(mode) ? baseline[probe].GetValueOrDefault(k) : t;
+                    var rule = IsLocal(mode) ? "personal: own value" : "live value after join = host world (ApplyHostWorld)";
+                    if (!Eq(cur, expected)) { lateBad.Add(k); Fail($"{k}: late joiner {probe} has {Fmt(cur)}, expected {Fmt(expected)} ({rule})"); }
                 }
+
+                _ = classes;
             }
         }
 
         lateOk = lateDone ? target.Count - lateBad.Count : 0;
 
-        // ---- restore ----
-        if (Hx.BoolVar(vars, "restore", true)) {
-            if (mode == "personal") await Hx.Call(backend, host, "playerdata/undo", new JsonObject { ["snapshot"] = "wfb" }, 20000);
-            else {
-                foreach (var (k, _) in target) {
-                    var orig = baseline[probe][k]!.Value;
-                    foreach (var i in mode == "world" ? all : [host]) {
-                        var cmd = mode == "world" ? $"/worlddata set pd {k} {(orig ? "true" : "false")} {names[i]}" : SceneCmd(k, orig);
-                        await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = cmd }, 10000);
-                    }
-                }
-            }
+        // ---- restore: every key back to the journalled before-value, then verify exactly ----
+        var restoreBad = new List<string>();
+        if (entries.Count > 0 && Hx.BoolVar(vars, "restore", true)) {
+            restoreBad = await RestoreJournal(journal, host, names);
+            if (restoreBad.Count > 0) { await Task.Delay(1500, FlowContext.Ct); restoreBad = await RestoreJournal(journal, host, names); }
+            if (restoreBad.Count == 0) { try { File.Delete(jpath); } catch (IOException) { } }
+            else foreach (var rb in restoreBad.Take(10)) Fail("RESTORE MISMATCH (journal kept at " + jpath + "): " + rb);
         }
 
-        // Per-flag outcomes for the results ledger: a flag passes when it reached every client live (and, with a rejoin, the late joiner).
+        // Per-key outcomes for the results ledger: a key passes when it behaved as expected live (and, with a rejoin, on the late joiner) and was restored.
         var perKeyMs = batchSw.ElapsedMilliseconds / Math.Max(1, keys.Count);
         foreach (var k in keys) {
             var mine = failures.Where(f => f.StartsWith(k + ":", StringComparison.Ordinal)).ToList();
-            if (notInScene.Contains(k)) continue; // skipped (not in scene): no unit, so the ledger does not count it as passed
-            var readable = target.ContainsKey(k);
-            var pass = readable && mine.Count == 0 && (!rejoin || lateDone);
+            var hadNoEntry = notInScene.Contains(k);
+            var readable = target.ContainsKey(k) || hadNoEntry;
+            var restored = !restoreBad.Any(r => r.StartsWith(k + ":", StringComparison.Ordinal));
+            var pass = hadNoEntry || (target.ContainsKey(k) && mine.Count == 0 && (!rejoin || lateDone) && restored);
             var u = new UnitOutcome {
                 Id = $"world:{mode}:{k}", Name = k, Pass = pass, DurationMs = perKeyMs,
-                Evidence = pass ? $"{mode}: live ok{(rejoin ? ", late-join ok" : "")}" : !readable ? $"{mode}: unreadable on {probe}" : mine.Count > 0 ? mine[0] : "late join did not run",
+                Evidence = hadNoEntry ? $"{mode}: skipped, no SceneData entry on {host} even after loading the scene (item not in the scene/save)" :
+                    pass ? $"{mode}: live ok{(rejoin ? ", late-join ok" : "")}, restored" : !target.ContainsKey(k) ? $"{mode}: unreadable/not set on {host}" : mine.Count > 0 ? mine[0] : !restored ? "restore mismatch" : "late join did not run",
                 Checks = new JsonArray(
-                    new JsonObject { ["name"] = "live", ["pass"] = readable && !liveBad.Contains(k), ["skipped"] = false, ["detail"] = readable ? (liveBad.Contains(k) ? "not as expected on a client" : "as expected on every client") : "unreadable" },
-                    new JsonObject { ["name"] = "late-join", ["pass"] = !rejoin || (lateDone && !lateBad.Contains(k)), ["skipped"] = !rejoin, ["detail"] = !rejoin ? "no rejoin in this batch" : lateDone ? (lateBad.Contains(k) ? "late joiner differs" : "late joiner ok") : "rejoin failed or did not run" })
+                    new JsonObject { ["name"] = "live", ["pass"] = readable && !liveBad.Contains(k), ["skipped"] = hadNoEntry, ["detail"] = hadNoEntry ? "no entry in the save" : liveBad.Contains(k) ? "not as expected" : IsLocal(mode) ? "other player unaffected" : "as expected on every client" },
+                    new JsonObject { ["name"] = "late-join", ["pass"] = !rejoin || hadNoEntry || (lateDone && !lateBad.Contains(k)), ["skipped"] = !rejoin || hadNoEntry, ["detail"] = !rejoin ? "no rejoin in this batch" : lateDone ? (lateBad.Contains(k) ? "late joiner differs" : "late joiner ok") : "rejoin failed or did not run" },
+                    new JsonObject { ["name"] = "restore", ["pass"] = restored, ["skipped"] = hadNoEntry || !Hx.BoolVar(vars, "restore", true), ["detail"] = restored ? "restored exactly" : "restore mismatch" })
             };
             foreach (var m in mine.Take(3)) u.Issues.Add(m);
             res.Units.Add(u);
@@ -153,7 +232,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
 
         var errs = await Hx.NewErrors(backend, host, seq, 3);
         foreach (var e in errs) res.Issues.Add("host log: " + e);
-        res.Evidence = $"{mode} batch {keys.Count} keys: live {liveOk}/{target.Count}{(rejoin ? $", late-join {(lateDone ? $"{lateOk}/{target.Count}" : "not run")}" : "")}{(skipped.Count > 0 ? $", {skipped.Count} unreadable" : "")}{(notInScene.Count > 0 ? $", {notInScene.Count} skipped (not in scene)" : "")}";
+        res.Evidence = $"{mode} batch {keys.Count} keys: live {liveOk}/{target.Count}{(rejoin ? $", late-join {(lateDone ? $"{lateOk}/{target.Count}" : "not run")}" : "")}, restore {(restoreBad.Count == 0 ? "exact" : "MISMATCH")}{(skipped.Count > 0 ? $", {skipped.Count} unreadable" : "")}{(notInScene.Count > 0 ? $", {notInScene.Count} skipped (no entry)" : "")}";
         if (notInScene.Count > 0) res.Metrics["skippedNotInScene"] = new JsonArray(notInScene.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
         res.Metrics["keys"] = keys.Count;
         res.Metrics["liveOk"] = liveOk;
@@ -163,6 +242,57 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         output.WriteLine($"{(failures.Count == 0 ? "PASS" : "FAIL")} {res.Evidence}");
         foreach (var f in failures.Take(10)) output.WriteLine("  - " + f);
         return failures.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>Loads the scene of an item on an instance (once per batch) so its SceneData entry exists / is readable.</summary>
+    private async Task<bool> LoadScene(string instance, string scene, string gate, HashSet<string> loaded) {
+        if (!loaded.Add(instance + "|" + scene)) return true;
+        var ld = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, 60000);
+        if (!Hx.Ok(ld) || await Hx.WaitInScene(backend, instance, scene, 30000) != null) return false;
+        await Task.Delay(1500, FlowContext.Ct);
+        return true;
+    }
+
+    /// <summary>Puts every journalled key back to its before-value (world PlayerData: each player's own value; items: the host's/server value; personal: the host's) and verifies the host (and, for per-player values, every player). Returns the mismatches ("key: ...").</summary>
+    private async Task<List<string>> RestoreJournal(JsonObject journal, string host, Dictionary<string, string> names) {
+        var mode = (string?) journal["mode"] ?? "world";
+        var entries = (journal["entries"] as JsonArray ?? []).OfType<JsonObject>().Select(e => (key: (string) e["key"]!, type: (string?) e["type"] ?? "bool", before: e["before"] as JsonObject ?? new JsonObject())).ToList();
+        var bad = new List<string>();
+        if (entries.Count == 0) return bad;
+        object? B(JsonObject before, string inst) => Cv(before[inst]);
+        if (mode == "personal") {
+            var values = new JsonObject();
+            foreach (var e in entries) values[e.key] = e.before[host]?.DeepClone();
+            await Hx.Call(backend, host, "playerdata/set", new JsonObject { ["values"] = values }, 30000);
+        } else if (mode == "pitems") {
+            foreach (var g in entries.GroupBy(e => e.key.Split('|', 2)[0])) {
+                var values = new JsonObject();
+                foreach (var e in g) values[e.key.Split('|', 2)[1]] = e.before[host]?.DeepClone();
+                await Hx.Call(backend, host, "scenedata/set", new JsonObject { ["scene"] = g.Key, ["values"] = values, ["live"] = false }, 30000);
+            }
+        } else {
+            foreach (var e in entries) {
+                if (mode == "world") {
+                    foreach (var (inst, _) in e.before) {
+                        if (!names.TryGetValue(inst, out var user) || B(e.before, inst) == null) continue;
+                        await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = $"/worlddata set pd {e.key} {Fmt(B(e.before, inst))} {user}" }, 10000);
+                    }
+                } else await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = SceneCmd(e.key, Fmt(B(e.before, host))) }, 10000);
+            }
+        }
+
+        await Task.Delay(Hx.IntVar(vars, "propagateMs", 3500), FlowContext.Ct);
+        var keys = entries.Select(e => e.key).ToList();
+        var insts = mode == "world" ? names.Keys.ToList() : [host];
+        foreach (var inst in insts) {
+            var now = await Read(inst, mode, keys);
+            foreach (var e in entries) {
+                var want = B(e.before, inst);
+                if (want != null && !Eq(now.GetValueOrDefault(e.key), want)) bad.Add($"{e.key}: {inst} is {Fmt(now.GetValueOrDefault(e.key))}, before-value was {Fmt(want)}");
+            }
+        }
+
+        return bad;
     }
 
     /// <summary>
@@ -180,26 +310,29 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
     internal static bool? SavedMergeExpectation(string? merge, bool? saved, bool server) =>
         merge is "or" or "bundle" or "union" or "max" ? saved == true || server : null;
 
-    private static string SceneCmd(string key, bool value) {
+    private static string SceneCmd(string key, string value) {
         var p = key.Split('|', 2);
-        return $"/worlddata set {p[0]} \"{p[1]}\" {(value ? "true" : "false")}";
+        return $"/worlddata set {p[0]} \"{p[1]}\" {value}";
     }
 
-    private async Task<Dictionary<string, bool?>> Read(string instance, string mode, List<string> keys) {
-        var d = new Dictionary<string, bool?>();
-        if (mode == "items") {
-            foreach (var k in keys) {
-                var p = k.Split('|', 2);
-                var r = await Hx.Call(backend, instance, "scenedata/get", new JsonObject { ["scene"] = p[0], ["id"] = p[1] }, 15000);
-                d[k] = Hx.Ok(r) && Hx.R(r)?["value"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+    private async Task<Dictionary<string, object?>> Read(string instance, string mode, List<string> keys) {
+        var d = new Dictionary<string, object?>();
+        if (IsItems(mode)) {
+            // one call per scene (all its items), not one per key
+            foreach (var g in keys.GroupBy(k => k.Split('|', 2)[0])) {
+                var r = await Hx.Call(backend, instance, "scenedata/get", new JsonObject { ["scene"] = g.Key }, 30000);
+                var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+                if (Hx.Ok(r) && Hx.R(r)?["items"] is JsonArray items)
+                    foreach (var it in items.OfType<JsonObject>()) map[(string?) it["id"] ?? ""] = Cv(it["value"]);
+                foreach (var k in g) d[k] = map.GetValueOrDefault(k.Split('|', 2)[1]);
             }
 
             return d;
         }
 
-        var g = await Hx.Call(backend, instance, "playerdata/get", new JsonObject { ["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray()) }, 20000);
-        var vals = Hx.R(g)?["values"] as JsonObject;
-        foreach (var k in keys) d[k] = vals?[k] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+        var gr = await Hx.Call(backend, instance, "playerdata/get", new JsonObject { ["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray()) }, 30000);
+        var vals = Hx.R(gr)?["values"] as JsonObject;
+        foreach (var k in keys) d[k] = Cv(vals?[k]);
         return d;
     }
 }

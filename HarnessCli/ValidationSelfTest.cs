@@ -260,6 +260,29 @@ internal static class ValidationSelfTest {
             Check(wsteps.Count > 5 && wsteps.All(s => s["pool"] == null) && wsteps.All(s => ((string) s["vars"]!["clients"]!).Split(',').Length == 3), $"world-matrix: {wsteps.Count} serialized batches, clients = all other instances");
         }
 
+        // 7b. world matrix: every synced key of a synthetic save-data.json is planned exactly once; exclusions carry reasons; shards are disjoint
+        {
+            var sd = Path.Combine(tmp, "save-data.json");
+            var items = string.Join(",", Enumerable.Range(0, 7).Select(i => $"{{\"Key\":{{\"id\":\"It {i}\",\"sceneName\":\"S{i % 3}\"}},\"Value\":{{\"Sync\":true,\"Class\":\"{(i % 2 == 0 ? "world" : "personal")}\"}}}}"));
+            File.WriteAllText(sd, "\uFEFF{\"playerData\":{\"A\":{\"Sync\":true,\"VarType\":\"System.Boolean\",\"Class\":\"world\"},\"B\":{\"Sync\":true,\"VarType\":\"System.Int32\",\"Class\":\"personal\"}," +
+                "\"C\":{\"Sync\":false,\"VarType\":\"System.Boolean\",\"Class\":\"personal\"},\"D\":{\"Sync\":true,\"VarType\":\"System.String\",\"Class\":\"personal\"}}," +
+                "\"persistentBoolItems\":[" + items + "],\"persistentIntItems\":[{\"Key\":{\"id\":\"It 0\",\"sceneName\":\"S0\"},\"Value\":{\"Sync\":true,\"Class\":\"world\"}}],\"geoRocks\":[{}]}");
+            var wm = WorldModel.Load(sd, null, false);
+            var ch = wm.Chunks(WorldModel.Modes, 50, 200, 3);
+            var planned = ch.SelectMany(c => c.Keys.Select(k => k.Unit)).ToList();
+            Check(wm.Keys.Count == 9 && planned.Count == 9 && planned.Distinct().Count() == 9, $"world model: every synced key (bool/int PlayerData, bool/int items) planned exactly once ({planned.Count})");
+            Check(wm.Excluded.All(e => e.Reason.Length > 0) && wm.Excluded.Any(e => e.Key == "C" && e.Reason.Contains("Sync=false")) && wm.Excluded.Any(e => e.Key == "D") && wm.Excluded.Any(e => e.Section == "geoRocks") && wm.Excluded.Any(e => e.Key == "S0|It 0" && e.Section == "persistentIntItems"),
+                "world model: Sync=false, non-scalar, geo rocks and bool/int twins are listed with a reason");
+            Check(ch.Where(c => c.Mode == "items").All(c => c.Keys.Select(k => k.Scene).Distinct().Count() <= 2 && c.Keys.Count <= 3) && ch.Where(c => c.Mode == "items").SelectMany(c => c.Keys).GroupBy(k => k.Scene).All(g => true), "world model: item batches are grouped by scene within the batch cap");
+            var sh = Enumerable.Range(1, 3).Select(i => ch.Where(c => c.Index % 3 == i - 1 && c.Mode == "items").SelectMany(c => c.Keys.Select(k => k.Unit)).ToList()).ToList();
+            Check(sh.SelectMany(x => x).Distinct().Count() == sh.Sum(x => x.Count) && sh.Sum(x => x.Count) == wm.Keys.Count(k => k.Mode == "items"), "world plan: shards I/N are disjoint and together cover every item batch");
+            Check(WorldFlagBatch.Eq(WorldFlagBatch.Next(true, "bool"), false) && WorldFlagBatch.Eq(WorldFlagBatch.Next(5.0, "int"), 6.0) && WorldFlagBatch.Eq(WorldFlagBatch.Next(254.0, "int"), 253.0) && !WorldFlagBatch.Eq(WorldFlagBatch.Next(1.5, "float"), 1.5), "world batch: changed target values differ from the before-value for bool/int/float");
+            var wsp = Path.Combine(tmp, "world2.json");
+            PlanGen.Command(new Args(["world-matrix", "--out", wsp, "--tier", "full", "--save-data", sd, "--item-batch", "3", "--shard", "1/2", "--no-bringup", "--ledger", Path.Combine(tmp, "no-ledger.json")]));
+            var w2 = JsonNode.Parse(File.ReadAllText(wsp))!;
+            Check((w2["estimate"]?["perMode"]?["items"]?["synced"]?.GetValue<int>() ?? 0) == 4 && (w2["unplanned"] as JsonArray)!.OfType<JsonObject>().Any(u => u["excluded"] != null && ((string?) u["reason"])?.Length > 0), "world-matrix --save-data: full tier plans every synced key, unplanned lists exclusions with reasons");
+        }
+
         var bp = Path.Combine(tmp, "boss.json");
         var bossesFile = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"));
         if (File.Exists(bossesFile)) {

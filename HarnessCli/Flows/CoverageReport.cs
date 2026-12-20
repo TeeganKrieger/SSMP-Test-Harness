@@ -69,26 +69,17 @@ internal static class CoverageReport {
             bossRows.Add((id, (string?) b["name"] ?? id, (string?) b["kind"] ?? "boss", Combine(bu.Select(kv => (JsonObject?) kv.Value)), detail));
         }
 
-        // --- world flags ---
-        var worldRows = new List<(string mode, int total, int pass, int fail, int skip, int never)>();
-        var totals = WorldTotals(doc, a, out var totalNote);
-        foreach (var mode in new[] { "world", "personal", "items" }) {
-            var rs = units.Where(kv => kv.Key.StartsWith($"world:{mode}:", StringComparison.Ordinal)).Select(kv => OfUnit(kv.Value)).ToList();
-            var total = totals.GetValueOrDefault(mode, rs.Count);
-            var pass = rs.Count(x => x.Status == "pass");
-            var fail = rs.Count(x => x.Status == "fail");
-            var skip = rs.Count(x => x.Status == "skip");
-            worldRows.Add((mode, Math.Max(total, rs.Count), pass, fail, skip, Math.Max(total, rs.Count) - rs.Count));
-        }
+        // --- world flags (every synced key of save-data.json; see WorldModel) ---
+        var world = WorldSection(a, doc, units, latest);
 
-        var json = Build(doc, census, ledger.Path, latest, rows, bossRows, worldRows, totalNote);
+        var json = Build(doc, census, ledger.Path, latest, rows, bossRows, world.json);
         if (a.Option("json") is { Length: > 0 } jp) Hx.WriteAtomic(jp, json.ToJsonString(Json.Pretty));
-        var text = Render(json, rows, bossRows, worldRows, a.Flag("summary"), a.Flag("all"), latest, totalNote);
+        var text = Render(json, rows, bossRows, a.Flag("summary"), a.Flag("all"), latest, world.text);
         Console.Write(text);
         return 0;
     }
 
-    private static JsonObject Build(JsonNode doc, string census, string ledgerPath, string? latest, List<(TypeClass c, Result r)> rows, List<(string id, string name, string kind, Result r, string detail)> bossRows, List<(string mode, int total, int pass, int fail, int skip, int never)> worldRows, string note) {
+    private static JsonObject Build(JsonNode doc, string census, string ledgerPath, string? latest, List<(TypeClass c, Result r)> rows, List<(string id, string name, string kind, Result r, string detail)> bossRows, JsonObject worldJson) {
         JsonObject Counts(IEnumerable<Result> rs) {
             var l = rs.ToList();
             return new JsonObject { ["total"] = l.Count, ["pass"] = l.Count(x => x.Status == "pass"), ["fail"] = l.Count(x => x.Status == "fail"), ["skip"] = l.Count(x => x.Status == "skip"), ["neverRun"] = l.Count(x => x.Status == "never-run"), ["notApplicable"] = l.Count(x => x.Status == "n/a"), ["passOnLatestSsmp"] = l.Count(x => x.Status == "pass" && x.Ssmp == latest) };
@@ -100,34 +91,70 @@ internal static class CoverageReport {
         o["buckets"] = buckets;
         o["entities"] = new JsonArray(rows.Select(x => (JsonNode) new JsonObject { ["type"] = x.c.Type, ["bucket"] = x.c.BucketName, ["result"] = x.r.Status, ["ssmp"] = x.r.Ssmp, ["at"] = x.r.At, ["boss"] = x.c.Bosses.Count > 0 ? string.Join(",", x.c.Bosses) : null, ["ssmpNotRegistered"] = x.c.SsmpNotRegistered, ["reason"] = x.c.Reason }).ToArray());
         o["bosses"] = new JsonObject { ["summary"] = Counts(bossRows.Select(b => b.r)), ["list"] = new JsonArray(bossRows.Select(b => (JsonNode) new JsonObject { ["id"] = b.id, ["name"] = b.name, ["kind"] = b.kind, ["result"] = b.r.Status, ["ssmp"] = b.r.Ssmp, ["at"] = b.r.At, ["detail"] = b.detail }).ToArray()) };
-        o["world"] = new JsonObject { ["note"] = note, ["classes"] = new JsonArray(worldRows.Select(w => (JsonNode) new JsonObject { ["class"] = w.mode, ["total"] = w.total, ["pass"] = w.pass, ["fail"] = w.fail, ["skip"] = w.skip, ["neverRun"] = w.never }).ToArray()) };
+        o["world"] = worldJson;
         return o;
     }
 
-    /// <summary>Planned flag totals per world class (PlayerData world/personal bools from SSMP's save-field-classes.json; census world bool items). Missing inputs: ledger counts only.</summary>
-    private static Dictionary<string, int> WorldTotals(JsonNode doc, Args a, out string note) {
-        var d = new Dictionary<string, int>();
-        note = "";
+    /// <summary>
+    /// World flags by class, counted over EVERY synced key of SSMP's save-data.json (PlayerData world/personal bool|int|float, persistent bool/int scene items by class),
+    /// with the exclusions (Sync=false, session, non-scalar ...) and their reasons, per-class planned/pass/fail/skip/never-run, the full-run plan estimate and the part still to run.
+    /// </summary>
+    private static (JsonObject json, string text) WorldSection(Args a, JsonNode doc, Dictionary<string, JsonObject> units, string? latest) {
+        var sb = new StringBuilder();
+        var o = new JsonObject();
+        sb.AppendLine("WORLD FLAGS (ledger units world:<class>:<key>; every synced key of save-data.json is in the plan, nothing sampled):");
         try {
-            var classes = SaveClasses.Load(a.Option("classes"), a.Option("registry"));
-            if (classes.Loaded) {
-                d["world"] = classes.PlayerData.Values.Count(f => f.Class == "world" && f.Type == "bool" && f.InSaveData && f.Merge != "session");
-                d["personal"] = classes.PlayerData.Values.Count(f => f.Class == "personal" && f.Type == "bool" && f.InSaveData);
-            } else note = "save-field-classes.json not found: world/personal totals = ledger counts";
-        } catch (Exception e) when (e is IOException or System.Text.Json.JsonException) {
-            note = "save classes unreadable: " + e.Message;
+            var src = GitChangeSource.Locate(a.Option("ssmp-repo"));
+            var opts = PlanGen.WorldOpts.From(a, src?.Repo);
+            var model = PlanGen.LoadWorldModel(a, opts);
+            var cfg = TierConfig.Load(a.Option("tiers"));
+            var ledger = LedgerStore.Open(a.Option("ledger"));
+            var chunks = model.Chunks(opts.Modes, opts.WorldBatch, opts.PersonalBatch, opts.ItemBatch);
+            sb.AppendLine($"  {"class",-22} {"synced",6} {"planned",7} {"pass",6} {"fail",6} {"skip",5} {"never",6} {"pass@latest",11}");
+            var classes = new JsonArray();
+            foreach (var mode in WorldModel.Modes) {
+                var ks = model.Keys.Where(k => k.Mode == mode).ToList();
+                var planned = opts.Modes.Contains(mode) ? ks.Count : 0;
+                var rs = ks.Select(k => (k, r: units.TryGetValue(k.Unit, out var u) ? OfUnit(u) : Result.Never)).ToList();
+                var pass = rs.Count(x => x.r.Status == "pass");
+                var fail = rs.Count(x => x.r.Status == "fail");
+                var skip = rs.Count(x => x.r.Status == "skip");
+                var never = rs.Count(x => x.r.Status == "never-run");
+                var atLatest = rs.Count(x => x.r.Status == "pass" && x.r.Ssmp == latest);
+                sb.AppendLine($"  {WorldModel.ModeTitle(mode),-22} {ks.Count,6} {planned,7} {pass,6} {fail,6} {skip,5} {never,6} {atLatest,11}");
+                classes.Add(new JsonObject { ["class"] = mode, ["title"] = WorldModel.ModeTitle(mode), ["total"] = ks.Count, ["planned"] = planned, ["pass"] = pass, ["fail"] = fail, ["skip"] = skip, ["neverRun"] = never, ["passOnLatestSsmp"] = atLatest });
+            }
+
+            o["classes"] = classes;
+            var ex = new JsonArray();
+            sb.AppendLine($"  excluded from the plan ({model.Excluded.Count} entries, each with its reason):");
+            foreach (var g in model.Excluded.GroupBy(e => (e.Section, e.Reason)).OrderBy(g => g.Key.Section).ThenByDescending(g => g.Count())) {
+                var n = g.Key.Section is "geoRocks" or "stringListVariables" or "vectorListVariables" or "intListVariables" ? model.MappingCounts.GetValueOrDefault(g.Key.Section) : g.Count();
+                sb.AppendLine($"    {g.Key.Section,-20} {n,5}  {Trunc(g.Key.Reason, 120)}");
+                ex.Add(new JsonObject { ["section"] = g.Key.Section, ["count"] = n, ["reason"] = g.Key.Reason, ["keys"] = new JsonArray(g.Select(e => (JsonNode) JsonValue.Create(e.Key)!).ToArray()) });
+            }
+
+            o["excluded"] = ex;
+            var rejoinEvery = cfg.RejoinEvery(Tier.Full);
+            var clients = 1;
+            var fullSec = WorldModel.EstimateSeconds(chunks, ledger, cfg, rejoinEvery, clients);
+            var head = src?.Head;
+            var todo = chunks.Select(c => new WorldChunk(c.Mode, c.Label, c.Index, c.Keys.Where(k => !(units.TryGetValue(k.Unit, out var u) && OfUnit(u).Status is "pass" or "skip" && head != null && (OfUnit(u).Ssmp is { } sv) && (head.StartsWith(sv) || sv.StartsWith(head)))).ToList())).Where(c => c.Keys.Count > 0).ToList();
+            var todoSec = WorldModel.EstimateSeconds(todo, ledger, cfg, rejoinEvery, clients);
+            var totalKeys = model.Keys.Count;
+            sb.AppendLine($"  plan (tier full, every synced key): {totalKeys} keys in {chunks.Count} batches, estimate about {fullSec / 3600.0:0.#} h on one host + {clients} client(s) (late-join rejoin every batch; scene loads on first run)");
+            sb.AppendLine($"  not yet passed on the current SSMP commit ({head ?? "unknown"}): {todo.Sum(c => c.Keys.Count)} keys in {todo.Count} batches, about {todoSec / 3600.0:0.#} h; resume with `gen-plan world-matrix --tier full --resume`, split with `--shard I/N`");
+            o["plan"] = new JsonObject { ["keys"] = totalKeys, ["batches"] = chunks.Count, ["estimateHours"] = Math.Round(fullSec / 3600.0, 2), ["remainingKeys"] = todo.Sum(c => c.Keys.Count), ["remainingBatches"] = todo.Count, ["remainingHours"] = Math.Round(todoSec / 3600.0, 2), ["saveData"] = model.Source };
+            o["note"] = "totals = every synced key of save-data.json; planned = in the default plan";
+        } catch (Exception e) when (e is CliError or IOException or System.Text.Json.JsonException) {
+            o["note"] = "world coverage unavailable: " + e.Message;
+            sb.AppendLine("  (unavailable: " + e.Message + ")");
         }
 
-        var items = 0;
-        foreach (var (_, node) in doc["scenes"] as JsonObject ?? new JsonObject())
-            foreach (var it in (node?["items"] as JsonArray ?? []).OfType<JsonObject>())
-                if ((string?) it["class"] == "world" && ((string?) it["type"] ?? "").Contains("bool", StringComparison.OrdinalIgnoreCase)) items++;
-        if (items > 0) d["items"] = items;
-        if (note.Length == 0) note = "totals: world = PlayerData world bool flags (merge!=session); personal = all personal bools; items = census world bool scene items (the matrix samples a subset: plan caps apply)";
-        return d;
+        return (o, sb.ToString());
     }
 
-    private static string Render(JsonObject json, List<(TypeClass c, Result r)> rows, List<(string id, string name, string kind, Result r, string detail)> bossRows, List<(string mode, int total, int pass, int fail, int skip, int never)> worldRows, bool summary, bool all, string? latest, string note) {
+    private static string Render(JsonObject json, List<(TypeClass c, Result r)> rows, List<(string id, string name, string kind, Result r, string detail)> bossRows, bool summary, bool all, string? latest, string worldText) {
         var sb = new StringBuilder();
         var b = (JsonObject) json["buckets"]!;
         sb.AppendLine($"COVERAGE  census {json["census"]}  ledger {json["ledger"]}  latest SSMP version (newest pass): {latest ?? "-"}");
@@ -168,10 +195,7 @@ internal static class CoverageReport {
             sb.AppendLine();
         }
 
-        sb.AppendLine("WORLD FLAGS (by class; ledger units world:<class>:<key>):");
-        sb.AppendLine($"  {"class",-10} {"total",6} {"pass",6} {"fail",6} {"skip",5} {"never",6}");
-        foreach (var w in worldRows) sb.AppendLine($"  {w.mode,-10} {w.total,6} {w.pass,6} {w.fail,6} {w.skip,5} {w.never,6}");
-        if (note.Length > 0) sb.AppendLine($"  ({note})");
+        sb.Append(worldText);
         return sb.ToString();
     }
 

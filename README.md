@@ -417,13 +417,20 @@ rows under each batch step, and at the end `units: N run, P passed, F failed; ti
    `scene/map --full`, `boss-candidates`). `harness gen-plan boss-matrix [--bosses FILE] [--killers nonhost,scenehost] [--bosses-only id,id]
    --pairs ... --out boss.json`: per boss and killer a group of `boss-start` (serverReset, otherInstance = the pair's client) -> `boss-defeat-shared` -> `boss-restore`
    (always runs). Bosses without scene or defeated flag are listed under `unplanned` in the plan (and counted on stdout).
-5. **World flags.** `harness gen-plan world-matrix --census census.json --pairs ... --out world.json` (`--kinds world,personal,items`, `--batch 25`,
-   `--rejoin-every 1`, `--max-personal 150`, `--max-items 400`, `--include-session`, `--rejoin-slot 2`): batches of `world-flag-batch`.
-   `world` = bool PlayerData flags of class world (save-field-classes.json; merge=session ones skipped): `/worlddata set pd flag <opposite of the
-   client's value> <player>` on the host for every player -> every client shows it -> the first client leaves and **rejoins** (late joiner) and
-   shows it -> restored. `personal` = personal flags changed locally on the host must NOT change on any client (live, and after a rejoin) -> undone.
-   `items` = world scene items from the census (`/worlddata set Scene "id" v`, `scenedata/get`). **Server-wide sets reach every pair**: these
-   batches are never pooled (strictly sequential) and every assertion is scoped to the batch's keys and clients.
+5. **World flags.** `harness gen-plan world-matrix --tier full --pairs ... --out world.json` plans EVERY synced key of SSMP's `SSMP/Resource/save-data.json`
+   (`--save-data FILE`; default: the SSMP checkout): PlayerData bool/int/float (`world` and `personal` class) and persistent bool/int scene items (`items` = world
+   class, `pitems` = personal class). Nothing is sampled (`--max-items` / `--max-personal` are opt-in caps; what they drop is listed). Keys that are not planned
+   (Sync=false, merge=session unless `--include-session`, non-scalar types, geo rocks, list variables, bool/int twins) are listed with their reason under
+   `unplanned` and in `harness coverage`. Options: `--kinds world,personal,items,pitems`, `--batch 50` (world PlayerData), `--personal-batch 200`,
+   `--item-batch 150` (items are grouped by scene: whole scenes per batch, a scene is loaded at most once per batch and instance),
+   `--rejoin-every 1`, `--rejoin-slot 2`, `--shard I/N` (disjoint batches, stable over tiers: split a full run over N sessions), `--resume` (skip keys that
+   already passed on the current SSMP commit). Batches are `world-flag-batch`: `world` = `/worlddata set pd` to a changed value for every player -> every
+   client shows it -> the first client leaves and **rejoins** (late joiner) and shows it; `personal` = changed locally on the host, the clients and the rejoiner
+   keep their own value; `items` = `/worlddata set Scene "id" v` (clients: scene loaded once if SceneData has no entry yet); `pitems` = `scenedata/set` on the
+   host only, clients unaffected. **Before-values of every key are journalled to disk first (`world-journal/HOST.json` in the report dir) and restored
+   exactly (verified by re-reading); a journal left by a crash is restored at the start of the next batch.** Server-wide sets reach every pair: batches are
+   never pooled (strictly sequential); parallelism = `--shard` over separate sessions. `harness coverage` shows keys per class (synced / planned / pass /
+   fail / skip / never-run), the exclusions and the full-run estimate.
 6. **Close.** The session ends with a save-integrity verify automatically; read `<plan>.report.md`.
 
 Resuming after a crash/restart of the PC or the daemon: bring the instances back (`harness session bringup.json --resume`, or plain
