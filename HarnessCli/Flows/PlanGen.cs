@@ -56,6 +56,17 @@ internal static class PlanGen {
         return a.Flag("no-bringup") ? Pairs.Parse(DefaultPairs)[0].host : all[0];
     }
 
+    /// <summary>
+    /// Server port of a pair's own server (per-pair topology): --port-base (default 26960) + the pair index. The index is --pair-index, else derived from the host's
+    /// default name (pc-a = 0, pc-a-3 = 1, pc-a-5 = 2: a single-pair plan for pair B must not use pair A's port), else the position in the plan's pair list.
+    /// </summary>
+    internal static int PairPort(Args a, string host, int position) {
+        var basePort = int.TryParse(a.Option("port-base"), out var pb) ? pb : 26960;
+        if (int.TryParse(a.Option("pair-index"), out var pi)) return basePort + pi;
+        var m = System.Text.RegularExpressions.Regex.Match(host, @"^pc-a(?:-(\d+))?$");
+        return basePort + (m.Success ? (m.Groups[1].Success ? (int.Parse(m.Groups[1].Value) - 1) / 2 : 0) : position);
+    }
+
     /// <summary>Both pairs by default (slots 1-4 are allowed; work is taken from one shared queue, so the faster pair does more).</summary>
     internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
 
@@ -145,7 +156,7 @@ internal static class PlanGen {
             for (var pi = 0; pi < pairs.Count; pi++) {
                 var pr = pairs[pi];
                 var sl = string.Join(",", Enumerable.Range(pi * 2, 2).Select(k => k < slotList.Count ? slotList[k] : (k % 2 + 1).ToString()));
-                var (pb, prb) = BringupSteps([pr.host, pr.client], a, sl, 26960 + pi, first);
+                var (pb, prb) = BringupSteps([pr.host, pr.client], a, sl, PairPort(a, pr.host, pi), first);
                 if (first) {
                     // ensure-usernames covers all instances once
                     pb[0]["vars"]!["instances"] = string.Join(",", all);
@@ -182,7 +193,8 @@ internal static class PlanGen {
         var (pairs, all) = PairsOf(a);
         var plan = Skeleton("bringup", a, pairs, all, false);
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a);
+        Prelude(plan, steps, all, a, null, null, Topology(a) == "per-pair" ? pairs : null);
+        plan["topology"] = Topology(a);
         plan["steps"] = steps;
         return plan;
     }
