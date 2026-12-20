@@ -60,6 +60,14 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var types = Hx.ListVar(vars, "types");
         string TypeOf(int i) => i < types.Count ? types[i] : "bool";
         var vtypes = keys.Select((k, i) => (k, t: TypeOf(i))).ToDictionary(x => x.k, x => x.t, StringComparer.Ordinal);
+        // timer-like PlayerData keys drift on their own: no exact comparison (plans generated before the exclusion may still list them)
+        var drift = IsItems(mode) ? [] : keys.Where(WorldModel.DriftKeys.Contains).ToList();
+        if (drift.Count > 0) {
+            keys = keys.Where(k => !drift.Contains(k)).ToList();
+            FlowContext.Result.Issues.Add($"not compared (timer-like, changes on its own): {string.Join(", ", drift)}");
+            if (keys.Count == 0) { output.WriteLine("PASS nothing to compare: only timer-like keys"); return 0; }
+        }
+
         foreach (var (k, t) in vtypes) keyTypes[k] = t;
         var rejoin = Hx.BoolVar(vars, "rejoin", !IsLocal(mode));
         var res = FlowContext.Result;

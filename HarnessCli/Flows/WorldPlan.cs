@@ -23,6 +23,10 @@ internal sealed class WorldModel {
     public static readonly string[] Modes = ["world", "personal", "items", "pitems"];
     public static string ModeTitle(string m) => m switch { "world" => "PlayerData world", "personal" => "PlayerData personal", "items" => "scene items world", "pitems" => "scene items personal", _ => m };
 
+    /// <summary>PlayerData keys the game changes on its own over time (timers/play time): an exact before/after comparison gives false failures, so they are not planned and
+    /// not compared by world-flag-batch. Explicit list: add a key here when a personal/world check fails only because it drifted.</summary>
+    public static readonly HashSet<string> DriftKeys = new(StringComparer.Ordinal) { "CrawbellTimer", "GrowstoneTimer", "grubFarmerTimer", "splinterQueenSproutTimer", "playTime" };
+
     public List<WorldKey> Keys { get; } = new();
     public List<WorldExclusion> Excluded { get; } = new();
     public string Source { get; private set; } = "";
@@ -42,6 +46,7 @@ internal sealed class WorldModel {
             var cls = (string?) o?["Class"] ?? "personal";
             var mode = cls == "world" ? "world" : "personal";
             if ((bool?) o?["Sync"] != true) { m.Excluded.Add(new("playerData", name, "Sync=false in save-data.json (not synced)")); continue; }
+            if (DriftKeys.Contains(name)) { m.Excluded.Add(new("playerData", name, "timer-like key the game changes on its own over time (WorldModel.DriftKeys): exact comparison would fail spuriously")); continue; }
             var t = vt switch { "System.Boolean" => "bool", "System.Int32" => "int", "System.Single" => "float", _ => null };
             if (t == null) { m.Excluded.Add(new("playerData", name, $"type {vt} is not a scalar bool/int/float: needs a dedicated check (set via playerdata/set not supported)")); continue; }
             if (mode == "world" && !includeSession && classes != null && classes.PlayerData.TryGetValue(name, out var f) && f.Merge == "session") {

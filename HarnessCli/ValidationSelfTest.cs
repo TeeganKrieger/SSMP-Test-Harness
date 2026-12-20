@@ -278,6 +278,10 @@ internal static class ValidationSelfTest {
             var sh = Enumerable.Range(1, 3).Select(i => ch.Where(c => c.Index % 3 == i - 1 && c.Mode == "items").SelectMany(c => c.Keys.Select(k => k.Unit)).ToList()).ToList();
             Check(sh.SelectMany(x => x).Distinct().Count() == sh.Sum(x => x.Count) && sh.Sum(x => x.Count) == wm.Keys.Count(k => k.Mode == "items"), "world plan: shards I/N are disjoint and together cover every item batch");
             Check(WorldFlagBatch.Eq(WorldFlagBatch.Next(true, "bool"), false) && WorldFlagBatch.Eq(WorldFlagBatch.Next(5.0, "int"), 6.0) && WorldFlagBatch.Eq(WorldFlagBatch.Next(254.0, "int"), 253.0) && !WorldFlagBatch.Eq(WorldFlagBatch.Next(1.5, "float"), 1.5), "world batch: changed target values differ from the before-value for bool/int/float");
+            var sdt = Path.Combine(tmp, "save-data-timer.json");
+            File.WriteAllText(sdt, "{\"playerData\":{\"CrawbellTimer\":{\"Sync\":true,\"VarType\":\"System.Single\",\"Class\":\"personal\"},\"E\":{\"Sync\":true,\"VarType\":\"System.Boolean\",\"Class\":\"personal\"}}}");
+            var wmt = WorldModel.Load(sdt, null, false);
+            Check(wmt.Keys.Count == 1 && wmt.Keys[0].Key == "E" && wmt.Excluded.Any(e => e.Key == "CrawbellTimer" && e.Reason.Contains("timer")), "world model: timer-like keys (CrawbellTimer) are excluded with a reason, not compared");
             var bpp = Path.Combine(tmp, "bring-b.json");
             PlanGen.Command(new Args(["bringup", "--out", bpp, "--pairs", "pc-a-3:pc-a-4", "--topology", "per-pair", "--ledger", Path.Combine(tmp, "no-ledger.json")]));
             var bsteps = (JsonNode.Parse(File.ReadAllText(bpp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] is "host" or "join").ToList();
