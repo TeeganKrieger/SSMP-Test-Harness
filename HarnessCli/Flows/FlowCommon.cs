@@ -67,6 +67,36 @@ public static class Hx {
     public static async Task<List<string>> Connected(IHarnessBackend b) =>
         (await b.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
 
+    /// <summary>Which instance should be the SSMP scene host of an entity check: var sceneHostInstance = "host" (default) | "client" | an instance name.</summary>
+    public static string PreferredSceneHost(IReadOnlyDictionary<string, string> vars, string host, string client) {
+        var v = Var(vars, "sceneHostInstance", "host");
+        return v == "client" || v == client ? client : host;
+    }
+
+    /// <summary>
+    /// Loads a scene on both instances. Serial (default): <paramref name="first"/> loads and is in the scene before <paramref name="second"/> loads, which
+    /// makes <paramref name="first"/> the SSMP scene host deterministically (first one in the room). Parallel (serial=false) is faster but a coin toss.
+    /// Returns the load results (first, second).
+    /// </summary>
+    public static async Task<List<(string instance, JsonObject result)>> LoadOrdered(IHarnessBackend b, string first, string second, string scene, string gate, int loadMs, bool serial) {
+        JsonObject Args() => new() { ["scene"] = scene, ["gate"] = gate };
+        if (!serial) {
+            var both = await Task.WhenAll(new[] { first, second }.Select(async i => (i, r: await Call(b, i, "scene/load", Args(), loadMs))));
+            return both.Select(x => (x.i, x.r)).ToList();
+        }
+
+        var res = new List<(string, JsonObject)>();
+        var r1 = await Call(b, first, "scene/load", Args(), loadMs);
+        res.Add((first, r1));
+        if (!Ok(r1)) return res;
+        var why = await WaitInScene(b, first, scene, 30000);
+        if (why != null) { res[0] = (first, new JsonObject { ["ok"] = false, ["error"] = new JsonObject { ["message"] = why } }); return res; }
+        // SSMP needs a moment to register the first player as the scene's host before the second enters.
+        await Task.Delay(1000, FlowContext.Ct);
+        res.Add((second, await Call(b, second, "scene/load", Args(), loadMs)));
+        return res;
+    }
+
     /// <summary>Waits until the instance is in gameplay in <paramref name="scene"/> (not transitioning). Returns null or the reason.</summary>
     public static async Task<string?> WaitInScene(IHarnessBackend b, string instance, string scene, int timeoutMs) {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);

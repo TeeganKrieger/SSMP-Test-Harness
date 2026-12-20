@@ -112,8 +112,8 @@ internal static class TargetPicker {
     }
 
     /// <summary>Best live, active entity matching the type (or <paramref name="alsoName"/>); null when none.</summary>
-    internal static JsonObject? Pick(IEnumerable<JsonObject> ents, string type, string? preferPath = null, string? alsoName = null) =>
-        ents.Where(e => (bool?) e["isDead"] != true && (bool?) e["active"] != false && (bool?) e["destroyed"] != true &&
+    internal static JsonObject? Pick(IEnumerable<JsonObject> ents, string type, string? preferPath = null, string? alsoName = null, string? role = null) =>
+        ents.Where(e => (role == null || (string?) e["ssmpRole"] == null || (string?) e["ssmpRole"] == role) && (bool?) e["isDead"] != true && (bool?) e["active"] != false && (bool?) e["destroyed"] != true &&
                         (EntityTypeCheck.Matches(e, type) || (preferPath != null && (string?) e["path"] == preferPath) || (!string.IsNullOrEmpty(alsoName) && ((string?) e["name"])?.Contains(alsoName, StringComparison.OrdinalIgnoreCase) == true)))
             .OrderBy(e => Score(e, type, preferPath)).FirstOrDefault();
 }

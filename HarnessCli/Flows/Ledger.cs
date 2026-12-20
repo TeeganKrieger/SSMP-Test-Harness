@@ -22,6 +22,8 @@ public sealed class UnitOutcome {
     public JsonArray? Checks { get; init; }
     public string? Scene { get; init; }
     public string? ReportPath { get; init; }
+    /// <summary>Free-form unit details (entity checks: sceneHost, preferredSceneHost; ...), kept in the ledger and the session rows.</summary>
+    public JsonObject? Details { get; init; }
 }
 
 /// <summary>Where a result came from: SSMP repo commit under test, harness (CLI) build, plugin build, session name.</summary>
@@ -123,6 +125,7 @@ internal sealed class LedgerStore {
             u["ssmp"] = p.Ssmp; u["harness"] = p.Harness; u["plugin"] = p.Plugin; u["session"] = p.Session;
             u["durationMs"] = o.DurationMs;
             u["scene"] = o.Scene;
+            u["details"] = o.Details?.DeepClone();
             u["evidence"] = Hx.Trunc(o.Evidence, 300);
             var checks = new JsonObject();
             foreach (var c in (o.Checks ?? []).OfType<JsonObject>())

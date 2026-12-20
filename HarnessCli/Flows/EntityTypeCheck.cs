@@ -45,12 +45,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var ok = failed.Count == 0 && checks.Count > 0;
         var path = WriteReport(Host, Client, type, scene, checks, last, ok);
         res.ReportPath = path;
-        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path });
+        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path, Details = DetailsOf(last) });
         output.WriteLine($"{(ok ? "PASS" : "FAIL")} {res.Evidence}");
         foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
         return ok ? 0 : 1;
     }
 
+    internal static JsonObject DetailsOf(JsonObject? info) => new() { ["sceneHost"] = info?["sceneHost"]?.DeepClone(), ["preferredSceneHost"] = info?["preferredSceneHost"]?.DeepClone() };
     internal static string LineOf(List<Check> checks) => string.Join(" ", checks.Select(c => $"{c.Name}={(c.Skipped ? "skip" : c.Pass ? "ok" : "FAIL")}"));
     internal static JsonArray ChecksJson(List<Check> checks) => new(checks.Select(c => (JsonNode) new JsonObject { ["name"] = c.Name, ["pass"] = c.Pass, ["skipped"] = c.Skipped, ["detail"] = c.Detail }).ToArray());
 
@@ -159,16 +160,34 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
     }
 
     // The entities list holds BOTH SSMP objects of an entity (ssmpRole "host" = the original, "client" = SSMP's clone; see SSMP Entity.cs).
-    // On the scene host the original is live and the clone is hidden; on every other player the clone is shown and the original is
-    // inactive. Compare the LIVE (active) object of each instance, never an arbitrary one of the pair.
-    internal static JsonObject? Find(List<JsonObject> list, long? id, string path) {
+    // On the scene host the original is the real, live one and the clone is hidden; on every other player the clone is shown and the original is
+    // inactive. Compare the REAL object of each instance: role "host" on the scene host, "client" on the others. Never "whichever is active":
+    // after a kill the original is deactivated and the hidden clone (still alive, full hp) would be picked and read as "alive on the host".
+    internal static string RoleOf(string instance, string? sceneHost) => string.Equals(instance, sceneHost, StringComparison.Ordinal) ? "host" : "client";
+
+    internal static JsonObject? Find(List<JsonObject> list, long? id, string path, string? role = null) {
         if (id != null) {
             var byId = list.Where(e => Hx.Long(e["ssmpId"]) == id).ToList();
-            var pick = byId.Where(e => (bool?) e["destroyed"] != true).OrderByDescending(e => (bool?) e["active"] == true).FirstOrDefault() ?? byId.FirstOrDefault();
+            if (role != null) {
+                // Only objects of the expected role; none left (the original was destroyed and is no longer listed) = gone.
+                var roled = byId.Where(e => (string?) e["ssmpRole"] == role).ToList();
+                if (roled.Count == 0 && byId.Count > 0) return null;
+                if (roled.Count > 0) byId = roled;
+            }
+
+            // The entity root first (health managers on sub-parts share the id), then a live object, a destroyed record last.
+            var pick = byId.OrderByDescending(e => (bool?) e["ssmpRoot"] != false).ThenByDescending(e => (bool?) e["destroyed"] != true).ThenByDescending(e => (bool?) e["active"] == true).FirstOrDefault();
             if (pick != null) return pick;
         }
 
         return list.FirstOrDefault(e => (string?) e["path"] == path && (bool?) e["destroyed"] != true);
+    }
+
+    /// <summary>Name filter that matches both objects of an entity: the original and SSMP's "(Clone)".</summary>
+    internal static string BaseName(string? n) {
+        n = (n ?? "").Trim();
+        while (n.EndsWith("(Clone)", StringComparison.Ordinal)) n = n[..^7].TrimEnd();
+        return n;
     }
 
     internal static bool IsDead(JsonObject? e) => e == null || (bool?) e["isDead"] == true || (bool?) e["active"] == false || (bool?) e["destroyed"] == true;
@@ -183,8 +202,12 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var info = new JsonObject { ["scene"] = c.scene };
         var seq = await backend.LatestEventSeq();
         var loadMs = Hx.IntVar(vars, "loadTimeoutMs", 60000);
-        // Both instances load at the same time (it used to be host, then client: one scene load of waiting per type).
-        var loads = await Task.WhenAll(new[] { Host, Client }.Select(async i => (i, r: await Hx.Call(backend, i, "scene/load", new JsonObject { ["scene"] = c.scene, ["gate"] = c.gate }, loadMs))));
+        // Deterministic scene host: the preferred instance (sceneHostInstance, default the host instance) loads first and is in the scene before the
+        // other one loads, so it is the SSMP scene host. Loading both at once made it a coin toss that flipped the results between runs.
+        var preferred = Hx.PreferredSceneHost(vars, Host, Client);
+        var second = preferred == Host ? Client : Host;
+        var loads = await Hx.LoadOrdered(backend, preferred, second, c.scene, c.gate, loadMs, Hx.BoolVar(vars, "serialLoad", true));
+        info["preferredSceneHost"] = preferred;
         foreach (var (i, l) in loads) {
             if (!Hx.Ok(l)) { checks.Add(new Check("load", false, $"{i}: {Hx.Err(l)}")); info["retry"] = true; info["reason"] = $"{i} load failed"; return (checks, info); }
         }
@@ -212,13 +235,14 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         }
 
         info["sceneHost"] = sceneHost;
-        checks.Add(new Check("session", sceneHost != null, sceneHost != null ? $"scene host {sceneHost}" : connectedBoth ? "no unique scene host within 15 s" : "SSMP not connected on both instances"));
+        checks.Add(new Check("session", sceneHost != null, sceneHost != null ? $"scene host {sceneHost}{(sceneHost != preferred ? $" (preferred {preferred}: SSMP chose the other)" : "")}" : connectedBoth ? "no unique scene host within 15 s" : "SSMP not connected on both instances"));
         if (sceneHost == null) return (checks, info);
         await Task.Delay(Hx.IntVar(vars, "settleMs", 3000), FlowContext.Ct);
 
         // Target on the host: by path from the census, else the first live entity of the type.
-        var hostEnts = await Ents(Host, null);
-        var target = TargetPicker.Pick(hostEnts, type, c.path.Length > 0 ? c.path : null, V("entityName"));
+        // The REAL object: the original (role host) on the scene host, whichever instance that is. Never a "(Clone)" of the other side.
+        var hostEnts = await Ents(sceneHost, null);
+        var target = TargetPicker.Pick(hostEnts, type, c.path.Length > 0 ? c.path : null, V("entityName"), "host");
         if (target == null) {
             info["retry"] = true;
             info["reason"] = "entity not present/alive in the scene on arrival (already killed?)";
@@ -227,6 +251,9 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         }
 
         var name = (string?) target["name"];
+        var bn = BaseName(name);
+        var hRole = RoleOf(Host, sceneHost);
+        var cRole = RoleOf(Client, sceneHost);
         var path = (string?) target["path"] ?? "";
         var id = Hx.Long(target["ssmpId"]);
         info["entity"] = $"{name} id={id?.ToString() ?? "-"} {(string?) target["ssmpType"]}";
@@ -234,8 +261,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         string snap = $"etc-{DateTime.UtcNow:HHmmss}";
         foreach (var i in new[] { Host, Client }) await Hx.Call(backend, i, "scenedata/get", new JsonObject { ["diff"] = "snapshot", ["snapshot"] = snap }, 20000);
 
-        var clientEnts = await Ents(Client, name);
-        var cTarget = Find(clientEnts, id, path);
+        var clientEnts = await Ents(Client, bn);
+        var cTarget = Find(clientEnts, id, path, cRole);
         var regHost = id != null;
         var regClient = cTarget != null && Hx.Long(cTarget["ssmpId"]) != null;
         if (!regHost && NotSynced.Reason(V("type")) is { } nsr) {
@@ -272,8 +299,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var sw = System.Diagnostics.Stopwatch.StartNew();
         string? hpDetail = null;
         while (sw.ElapsedMilliseconds < observeMs) {
-            var h = Find(await Ents(Host, name), id, path);
-            var cl = Find(await Ents(Client, name), id, path);
+            var h = Find(await Ents(Host, bn), id, path, hRole);
+            var cl = Find(await Ents(Client, bn), id, path, cRole);
             if (h == null || cl == null) { await Task.Delay(sampleMs, FlowContext.Ct); continue; }
             samples++;
             var hh = Hx.Num(h["hp"]);
@@ -327,7 +354,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         checks.Add(fsmTotal == 0 ? new Check("fsm", true, "no Control FSM", true)
             : new Check("fsm", fsmClientEnabled * 2 <= fsmTotal, $"non-scene-host ({nonSceneHost}) Control FSM enabled in {fsmClientEnabled}/{fsmTotal} samples (expected disabled); info: states equal in {fsmStateSame}/{fsmStateTotal} (not expected to match)"));
 
-        var hp0 = Hx.Num(Find(await Ents(Host, name), id, path)?["hp"]) ?? 0;
+        var hp0 = Hx.Num(Find(await Ents(Host, bn), id, path, hRole)?["hp"]) ?? 0;
         if (isBoss) {
             checks.Add(new Check("damage", true, "boss: use boss-matrix (allowBoss=true to hit it here)", true));
             checks.Add(new Check("kill", true, "boss", true));
@@ -343,8 +370,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
                     else {
                         double? hostHp = null, clientHp = null;
                         for (var n = 0; n < 12; n++) {
-                            hostHp = Hx.Num(Find(await Ents(Host, name), id, path)?["hp"]);
-                            clientHp = Hx.Num(Find(await Ents(Client, name), id, path)?["hp"]);
+                            hostHp = Hx.Num(Find(await Ents(Host, bn), id, path, hRole)?["hp"]);
+                            clientHp = Hx.Num(Find(await Ents(Client, bn), id, path, cRole)?["hp"]);
                             if (hostHp != null && Math.Abs(hostHp.Value - after) < 0.01 && clientHp != null && Math.Abs(clientHp.Value - after) < 0.01) break;
                             await Task.Delay(400, FlowContext.Ct);
                         }
@@ -360,7 +387,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             else {
                 var killWait = Hx.IntVar(vars, "killWaitMs", 20000);
                 var hpAfterKill = Hx.Num(Hx.R(kill)?["hpAfter"]);
-                var outc = await KillJudge.Await(async () => (Find(await Ents(Host, name), id, path), Find(await Ents(Client, name), id, path)), Hx.Num(Hx.R(kill)?["hpBefore"]) ?? hp0, hpAfterKill, killWait, 400, FlowContext.Ct);
+                var outc = await KillJudge.Await(async () => (Find(await Ents(Host, bn), id, path, hRole), Find(await Ents(Client, bn), id, path, cRole)), Hx.Num(Hx.R(kill)?["hpBefore"]) ?? hp0, hpAfterKill, killWait, 400, FlowContext.Ct);
                 var killCheck = KillJudge.KillCheck(outc, Client);
                 checks.Add(killCheck);
                 // No repeated death / revival.
@@ -371,7 +398,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
                     repeats += (ev["events"] as JsonArray ?? []).OfType<JsonObject>().Count(e => (string?) e["name"] == "entity_repeated_death");
                 }
 
-                checks.Add(KillJudge.RepeatCheck(outc, killCheck, repeats, Find(await Ents(Host, name), id, path), Find(await Ents(Client, name), id, path)));
+                checks.Add(KillJudge.RepeatCheck(outc, killCheck, repeats, Find(await Ents(Host, bn), id, path, hRole), Find(await Ents(Client, bn), id, path, cRole)));
             }
         }
 

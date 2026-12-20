@@ -662,7 +662,7 @@ internal sealed class Session {
             foreach (var u in units ?? []) {
                 if (u.RowId == null) continue;
                 rows.Add(new JsonObject { ["id"] = u.RowId, ["unit"] = u.Id, ["name"] = u.Name, ["status"] = u.Pass ? "pass" : "fail", ["durationMs"] = u.DurationMs, ["evidence"] = u.Evidence,
-                    ["issues"] = new JsonArray(u.Issues.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["report"] = u.ReportPath, ["scene"] = u.Scene });
+                    ["issues"] = new JsonArray(u.Issues.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["report"] = u.ReportPath, ["scene"] = u.Scene, ["details"] = u.Details?.DeepClone() });
                 _out.WriteLine($"           {(u.Pass ? "PASS" : "FAIL")} {Hx.Trunc(u.Evidence, 130)}");
                 if (!u.Pass) foreach (var iss in u.Issues.Take(2)) _out.WriteLine($"             ! {Hx.Trunc(iss, 150)}");
             }
