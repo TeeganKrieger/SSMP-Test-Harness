@@ -176,10 +176,33 @@ internal sealed class EntityCommands {
         if (spawns) d["spawns"] = SpawnScan.Scan(go);
         d["parent"] = go.transform.parent != null ? go.transform.parent.name : null;
         d["baseName"] = BaseName(go.name);
-        // Animation sample (tk2d clip or Animator state hash) to compare across instances.
+        d["activeSelf"] = go.activeSelf;
+        // Parent chain (nearest first): which ancestor keeps the entity inactive (save-state / scripted activation), for "not-active-on-host" triage.
+        var chain = new JArray();
+        for (var p = go.transform.parent; p != null; p = p.parent) chain.Add(new JObject { ["name"] = p.name, ["activeSelf"] = p.gameObject.activeSelf });
+        d["parents"] = chain;
+        // Animation: every tk2dSpriteAnimator under the entity (also inactive children); "anim" stays the old single field (first ACTIVE animator's clip).
         try {
-            var tk = go.GetComponentInChildren<tk2dSpriteAnimator>();
-            if (tk != null && tk.CurrentClip != null) d["anim"] = tk.CurrentClip.name;
+            var animators = new JArray();
+            foreach (var tk in go.GetComponentsInChildren<tk2dSpriteAnimator>(true)) {
+                if (tk == null) continue;
+                animators.Add(new JObject {
+                    ["path"] = PathOf(tk.transform),
+                    ["activeSelf"] = tk.gameObject.activeSelf,
+                    ["activeInHierarchy"] = tk.gameObject.activeInHierarchy,
+                    ["clip"] = tk.CurrentClip?.name,
+                    ["isPlaying"] = SafeBool(() => tk.Playing),
+                    ["clipCount"] = tk.Library != null && tk.Library.clips != null ? tk.Library.clips.Length : (int?) null
+                });
+            }
+
+            d["animators"] = animators;
+            var single = go.GetComponentInChildren<tk2dSpriteAnimator>();
+            if (single != null && single.CurrentClip != null) d["anim"] = single.CurrentClip.name;
+            // The animator SSMP syncs: the root's own animator if present, else the first child animator whose gameObject is activeSelf (same rule as SSMP).
+            var sync = go.GetComponent<tk2dSpriteAnimator>();
+            if (sync == null) sync = go.GetComponentsInChildren<tk2dSpriteAnimator>(true).FirstOrDefault(a => a != null && a.transform != go.transform && a.gameObject.activeSelf);
+            if (sync != null) d["animSync"] = new JObject { ["path"] = PathOf(sync.transform), ["clip"] = sync.CurrentClip?.name, ["isPlaying"] = SafeBool(() => sync.Playing) };
         } catch {
             // best effort
         }
@@ -318,18 +341,25 @@ internal sealed class EntityCommands {
         var ssmpId = req.Int("ssmpId");
         if (ssmpId.HasValue) {
             var map = _plugin.Ssmp.EntityMap();
-            // Prefer the active object (on a scene client the client object is the visible one).
-            var matches = all.Where(h => {
+            var found = all.Select(h => {
                 var t = h.transform;
                 while (t != null) {
-                    if (map.TryGetValue(t.gameObject, out var i) && i.id == ssmpId.Value) return true;
+                    if (map.TryGetValue(t.gameObject, out var i) && i.id == ssmpId.Value) return (h, role: i.role, ok: true);
                     t = t.parent;
                 }
 
-                return false;
-            }).OrderByDescending(h => h.gameObject.activeInHierarchy).ToList();
-            return matches.FirstOrDefault() ??
-                   throw new HarnessException("not_found", $"No entity with ssmpId {ssmpId}");
+                return (h, role: "", ok: false);
+            }).Where(x => x.ok).ToList();
+            // The live object is the clone ("client" role) on every player but the scene host and the original ("host" role) on the scene host. Active objects first, then the
+            // preferred role: a dead clone is still preferred over the inactive original (hitting that one is what hit 'Lilypad Fly' instead of the clone). The other role's
+            // object is used only when it is active; an inactive other-role object is never hit.
+            var preferred = SafeSceneHost() == true ? "host" : "client";
+            var matches = found.OrderByDescending(x => x.h.gameObject.activeInHierarchy).ThenByDescending(x => x.role == preferred);
+            var pick = matches.FirstOrDefault();
+            if (pick.h == null) throw new HarnessException("not_found", $"No entity with ssmpId {ssmpId}");
+            if (!pick.h.gameObject.activeInHierarchy && pick.role != preferred)
+                throw new HarnessException("not_found", $"ssmpId {ssmpId}: only the inactive {pick.role} object '{pick.h.gameObject.name}' is left (the live '{preferred}' object is gone)");
+            return pick.h;
         }
 
         var path = req.Str("path");
@@ -410,6 +440,9 @@ internal sealed class EntityCommands {
             ["hitResponse"] = response,
             ["hpBefore"] = before,
             ["hpAfter"] = hm.hp,
+            // What the hit really took off (difficulty multipliers turn 1 raw into 2 applied): expected hp elsewhere = hpBefore - appliedDamage.
+            ["appliedDamage"] = before - hm.hp,
+            ["lethal"] = hm.hp <= 0,
             ["wasDead"] = wasDead,
             ["isDead"] = hm.isDead
         };
