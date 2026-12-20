@@ -36,7 +36,7 @@ A = ap.parse_args()
 # data (scene whose scene-data holds `battle`; default scene) type (EntityType) entity (bossEntityName passed to the flows) conf (scene confidence)
 # fconf (flag confidence) world (normal|blackthread) pre (prerequisites) wait (ms to wait for a controllable hero: cutscenes) alt (other candidate scenes)
 # defeat (per-boss defeat criteria for bosses whose death is a SEQUENCE, e.g. {'controlState': 'State name'}: the boss counts as defeated once that
-# Control FSM state is reached; passed as defeatState to boss-defeat-shared) slowok (verified to load although in slow-scenes.txt) summons (hand-known summons) notes kind (boss|miniboss)
+# Control FSM state is reached; passed as defeatState to boss-defeat-shared; also optional waits damage/hits/timeoutMs/deathWaitMs/eventWaitMs/flagWaitMs for multi-phase bosses) slowok (verified to load although in slow-scenes.txt) summons (hand-known summons) notes kind (boss|miniboss)
 # ---------------------------------------------------------------------------------------------------------------------------------
 T = []
 def B(**k): T.append(k)

@@ -423,6 +423,11 @@ internal static class PlanGen {
                 }, null, 180000, "pairs");
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
                 if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) s3["vars"]!["defeatState"] = defState;
+                // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults raised for bosses: 60 s hit phase, 90 s death wait.
+                var dc = b["defeatCriteria"] as JsonObject;
+                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "90000"), ("eventWaitMs", "45000"), ("flagWaitMs", "30000") })
+                    s3["vars"]![key] = dc?[key]?.ToString() ?? def;
+                s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 90000) + 60000;
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
                 var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = all[0] };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }

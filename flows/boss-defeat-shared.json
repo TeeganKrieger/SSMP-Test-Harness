@@ -16,6 +16,7 @@
 // defeatedFlag is optional: bosses without a PlayerData flag (Blueblood: float bayPirateBossDefeated_posX; Pinstress, Lost Lace, Grand Mother Silk ...) are fought without the
 // flag/event checks. expectEvent=false: the flag does not start with "defeated" (SSMP only emits boss_defeat_shared for defeated*), the event is not awaited but the
 // flag must still become true on both. deathOnOther=true (default): the boss must also be dead/gone on the player that did not deal the kill (false for unsynced bosses).
+// Waits per boss (bosses.json defeatCriteria: damage, hits, timeoutMs (hit phase, waits 2x), deathWaitMs (real object dies on the scene host), eventWaitMs (boss_defeat_shared), flagWaitMs (flag on both)).
 // restoreAfter=true (default): at the end PlayerData of both players is put back to the "boss-start" snapshot (restoreSnapshot) for
 // blackThreadWorld and {defeatedFlag} (playerdata/restore, in memory + undo log; a snapshot that does not exist on an instance is skipped), so a
 // host that ran boss-start world=normal + serverReset does not stay at blackThreadWorld=false / defeated=false. The server's per-player
@@ -25,10 +26,10 @@
   "description": "Kill the boss with both players in the scene; boss_defeat_shared on the server and the defeated flag true on both.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
-              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}",
+              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
               "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "40", "timeoutMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__" },
+            "damage": "200", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "60000", "eventWaitMs": "30000", "flagWaitMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
@@ -58,14 +59,31 @@
       "that": [ { "path": "${param._}b0.result.entities[?isDead=false]", "op": "exists" } ] },
     // hasSpecialDeath bosses: at hp<=0 they only get a ZERO HP FSM event and die later (isDead false meanwhile, entity "dying"=true; SSMP logs entity_die_deferred):
     // stop hitting once dying, keep waiting for isDead/disappearance.
-    { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead (${param.damage} per hit; stops at hp<=0, then waits for the FSM death)",
+    // Phase 1 (killer): hit until the boss is dead OR at hp<=0 ("dying"). A killer that is NOT the scene host only holds SSMP's clone, whose FSM is disabled: it reaches hp<=0
+    // but never isDead (s18: savagebeastfly, belleater, voltvyrm, groal, lostlace, grandmothersilk all sat at hp -64..-240, dying=true, until the 60 s timeout). The death
+    // itself happens on the scene host's REAL object, which phase 2 waits for.
+    { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead or hp<=0 (${param.damage} per hit, max ${param.hits} hits)",
       "args": { "name": "${param.bossName}", "includeInactive": false },
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
-                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" } ], "message": "boss dead, or in its defeat state (${param.defeatState})" } ],
+                            { "path": "result.entities[?dying=true]", "op": "exists" },
+                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" } ], "message": "boss dead, at hp<=0, or in its defeat state (${param.defeatState})" } ],
       "meanwhile": [ { "when": [ { "path": "result.entities[?isDead=false]", "op": "exists" }, { "path": "result.entities[?dying=true]", "op": "notExists" },
                                  { "path": "result.entities[?controlState=${param.defeatState}]", "op": "notExists" } ], "command": "entities/damage", "maxRuns": "${=${param.hits}}",
                        "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
       "timeoutMs": "${=${param.timeoutMs} * 2}", "intervalMs": 750 },
+    // hp trajectory / state of every object of the boss on both players (includes the inactive original and clone, phase objects): printed so a failure shows what was hit.
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "${param.bossName}: state after the hits (hp, dying, invincible, role) on both players",
+      "args": { "name": "${param.bossName}", "includeInactive": true, "includeDead": true }, "print": "result.entities", "optional": true },
+    // Phase 2: the death on the scene host's real object (it may play a long special-death / multi-phase sequence): {deathWaitMs}, per boss in bosses.json defeatCriteria.deathWaitMs.
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host (re-read)", "saveAs": "${param._}sh2",
+      "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.client}.result.isSceneHost" } ], "timeoutMs": 10000 },
+    { "do": "set", "saveAs": "${param._}shost", "value": "${param.host}", "if": { "path": "${param._}sh2.${param.host}.result.isSceneHost", "value": true } },
+    { "do": "set", "saveAs": "${param._}shost", "value": "${param.client}", "if": { "path": "${param._}sh2.${param.client}.result.isSceneHost", "value": true } },
+    { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): ${param.bossName} dead (real object; waits up to ${param.deathWaitMs} ms for the death sequence)",
+      "args": { "name": "${param.bossName}", "includeInactive": false },
+      "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
+                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" } ], "message": "boss dead on the scene host, or in its defeat state (${param.defeatState})" } ],
+      "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both players still in ${param.scene} after the kill (a player that left makes the death check meaningless)",
       "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ], "timeoutMs": 3000 },
     { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${param.spawnParityReport}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
@@ -79,11 +97,11 @@
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" } ],
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
-      "print": "data", "timeoutMs": "${=${param.timeoutMs}}" },
+      "print": "data", "timeoutMs": "${=${param.eventWaitMs}}" },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both", "if": { "left": "${param.defeatedFlag}", "op": "truthy" },
       "args": { "names": [ "${param.defeatedFlag}" ] },
       "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
-                 { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": 10000 },
+                 { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": "${=${param.flagWaitMs}}" },
     { "do": "call", "on": "${param.host}", "command": "playerdata/restore", "name": "${param.host}: PlayerData back to '${param.restoreSnapshot}' (blackThreadWorld, ${param.defeatedFlag})",
       "if": [ { "left": "${param.restoreAfter}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ], "optional": true, "print": "result.lines",
       "args": { "snapshot": "${param.restoreSnapshot}", "match": "^(blackThreadWorld|${param.defeatedFlag})$" } },

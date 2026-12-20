@@ -35,6 +35,16 @@
           "args": { "wait": true, "timeline": [
             { "action": "submit", "atMs": 0, "pressMs": 200 }, { "action": "submit", "atMs": 400, "pressMs": 200 },
             { "action": "submit", "atMs": 800, "pressMs": 200 }, { "action": "submit", "atMs": 1200, "pressMs": 2500 } ] } },
+        // Boss arenas / dialogue (s18: summonedsaviour, lastjudge, crawfather, phantom): gameState PLAYING, hero.controlRelinquished true, acceptingInput false, no cutscene state:
+        // a scripted intro, dialogue or prompt holds the hero. First advance it with Submit presses (8 runs), then take control with hero/regain-control force=true (2 runs).
+        { "name": "intro/dialogue holds the hero (relinquished): press Submit", "maxRuns": 8,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false }, { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" } ],
+          "command": "input", "timeoutMs": 5000, "args": { "wait": true, "timeline": [ { "action": "submit", "atMs": 0, "pressMs": 200 } ] } },
+        { "name": "still relinquished: take control (hero/regain-control force)", "maxRuns": 2,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false }, { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" } ],
+          "command": "hero/regain-control", "timeoutMs": 5000, "args": { "force": true } },
         { "name": "bind at the Tut_01 prompt (hold Cast 1.5 s)",
           "when": [ { "path": "result.game.scene", "value": "Tut_01" }, { "path": "result.hero.acceptingInput", "value": false },
                     { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.hero.health", "op": "lte", "value": 2 } ],
