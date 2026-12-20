@@ -174,13 +174,7 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
     }
 
     /// <summary>Directory `harness scenes-gen` writes to: HARNESS_SCENES_DIR, else $XDG_DATA_HOME/ssmp-harness/scenes (~/.local/share/ssmp-harness/scenes).</summary>
-    internal static string GeneratedScenesDir() {
-        var env = Environment.GetEnvironmentVariable("HARNESS_SCENES_DIR");
-        if (!string.IsNullOrEmpty(env)) return Path.GetFullPath(env);
-        var data = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
-        if (string.IsNullOrEmpty(data)) data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
-        return Path.Combine(data, "ssmp-harness", "scenes");
-    }
+    internal static string GeneratedScenesDir() => Overrides.Dir("scenes");
 
     /// <summary>
     /// Scene file lookup, one rule for every tool: the path as given; the GENERATED dir (scenes-gen output, see GeneratedScenesDir); then the shipped

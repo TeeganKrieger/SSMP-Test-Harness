@@ -98,6 +98,7 @@ internal sealed class PersistenceCommands {
         d.RegisterSync("undo/mark", "Mark the current undo log position. Args: name.", req => {
             var name = req.RequireStr("name");
             Marks[name] = _undoCounter;
+            ReflectCommands.MarkPosition(name);
             return new JObject { ["mark"] = name, ["position"] = _undoCounter, ["entries"] = UndoLog.Count };
         });
     }

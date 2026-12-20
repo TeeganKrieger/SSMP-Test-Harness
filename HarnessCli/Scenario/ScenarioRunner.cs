@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -94,6 +94,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
 
                 if ((string?) step["id"] is { } id && !ids.Add(id)) problems.Add($"{where}: duplicate id '{id}'");
                 switch (type) {
+                    case "recipe" when step["on"] is null || (step["name"] is null && step["scene"] is null && step["boss"] is null):
+                        problems.Add($"{where}: 'recipe' needs 'on' and one of name/scene/boss");
+                        break;
                     case "call" or "waitFor" or "screenshot" when step["on"] is null:
                         problems.Add($"{where}: '{type}' needs 'on'");
                         break;
@@ -513,6 +516,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             // spawnParity: action=start (on=[host, client]) records HealthManager objects appearing on each instance; action=stop compares them
             // (host-only / client-only spawns, with the spawning type/mechanism from the census summoners). allowDiff=true only reports.
             "spawnParity" => await SpawnParityStep(step),
+            // recipe: on=[instances], name=RECIPE | scene=SCENE and/or boss=ID (all recipes matching, see README "Driver guide"). Fails if a recipe step failed.
+            "recipe" => await RecipeStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
     }
@@ -837,6 +842,25 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
     private StepOutcome AssertStep(JsonObject step) {
         var failures = Check(_context, step["that"] as JsonArray);
         return failures.Count == 0 ? StepOutcome.Pass() : StepOutcome.Fail($"{failures.Count} assertion(s) failed", failures);
+    }
+
+    private async Task<StepOutcome> RecipeStep(JsonObject step) {
+        var lines = new JsonArray();
+        var failures = new List<string>();
+        foreach (var t in Targets(step)) {
+            var inst = ResolveInstance(t);
+            if ((string?) step["name"] is { } name) {
+                var r = Flows.Recipes.LoadAll().FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (r == null) { failures.Add($"no recipe '{name}'"); continue; }
+                var f = await Flows.Recipes.Run(backend, inst, r, (string?) step["scene"], (string?) step["boss"], l => lines.Add(l), _ct);
+                if (f != null) failures.Add($"{r.Name}: {f}");
+            } else {
+                var (_, failed) = await Flows.Recipes.RunMatching(backend, inst, (string?) step["scene"], (string?) step["boss"], l => lines.Add(l));
+                failures.AddRange(failed);
+            }
+        }
+
+        return failures.Count == 0 ? StepOutcome.Pass(lines) : StepOutcome.Fail(string.Join("; ", failures), null, lines);
     }
 
     private async Task<StepOutcome> SleepStep(JsonObject step) {

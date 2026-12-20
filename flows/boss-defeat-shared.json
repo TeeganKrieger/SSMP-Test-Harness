@@ -10,6 +10,9 @@
 // spawnParity=true (default; false skips): from before the kill until the boss is dead, HealthManager objects that appear on the host vs the client
 // (summons/adds, by base name and count) are compared; host-only / client-only spawns fail the step with the spawning type/mechanism from the census summoners
 // (spawnParityReport=true only reports).
+// defeatedFlag is optional: bosses without a PlayerData flag (Blueblood: float bayPirateBossDefeated_posX; Pinstress, Lost Lace, Grand Mother Silk ...) are fought without the
+// flag/event checks. expectEvent=false: the flag does not start with "defeated" (SSMP only emits boss_defeat_shared for defeated*), the event is not awaited but the
+// flag must still become true on both. deathOnOther=true (default): the boss must also be dead/gone on the player that did not deal the kill (false for unsynced bosses).
 // restoreAfter=true (default): at the end PlayerData of both players is put back to the "boss-start" snapshot (restoreSnapshot) for
 // blackThreadWorld and {defeatedFlag} (playerdata/restore, in memory + undo log; a snapshot that does not exist on an instance is skipped), so a
 // host that ran boss-start world=normal + serverReset does not stay at blackThreadWorld=false / defeated=false. The server's per-player
@@ -20,16 +23,16 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}",
-              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}" },
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "20", "timeoutMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false" },
+            "damage": "200", "hits": "20", "timeoutMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
-      "that": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ] },
+      "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both in ${param.scene}",
       "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ],
       "timeoutMs": 10000 },
-    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} before",
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} before", "if": { "left": "${param.defeatedFlag}", "op": "truthy" },
       "args": { "names": [ "${param.defeatedFlag}" ] }, "print": "result.values" },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host determined", "saveAs": "${param._}sh",
       "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.client}.result.isSceneHost" } ], "timeoutMs": 15000 },
@@ -55,18 +58,25 @@
                        "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
       "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
     { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${param.spawnParityReport}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
+    // Death propagation: the boss is dead (or gone) on the player that did NOT kill it as well (needs a synced boss; deathOnOther=false for unregistered ones).
+    { "do": "set", "saveAs": "${param._}o", "value": "${param.client}", "if": { "left": "${${param._}k}", "value": "${param.host}" } },
+    { "do": "set", "saveAs": "${param._}o", "value": "${param.host}", "if": { "left": "${${param._}k}", "value": "${param.client}" } },
+    { "do": "waitFor", "on": "${${param._}o}", "command": "entities", "name": "${${param._}o}: ${param.bossName} dead on the other player too",
+      "if": { "left": "${param.deathOnOther}", "op": "ne", "value": "false" }, "args": { "name": "${param.bossName}" },
+      "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists" } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" } ],
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
       "print": "data", "timeoutMs": "${=${param.timeoutMs}}" },
-    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both",
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both", "if": { "left": "${param.defeatedFlag}", "op": "truthy" },
       "args": { "names": [ "${param.defeatedFlag}" ] },
       "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
                  { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": 10000 },
     { "do": "call", "on": "${param.host}", "command": "playerdata/restore", "name": "${param.host}: PlayerData back to '${param.restoreSnapshot}' (blackThreadWorld, ${param.defeatedFlag})",
-      "if": { "left": "${param.restoreAfter}", "value": "true" }, "optional": true, "print": "result.lines",
+      "if": [ { "left": "${param.restoreAfter}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ], "optional": true, "print": "result.lines",
       "args": { "snapshot": "${param.restoreSnapshot}", "match": "^(blackThreadWorld|${param.defeatedFlag})$" } },
     { "do": "call", "on": "${param.client}", "command": "playerdata/restore", "name": "${param.client}: PlayerData back to '${param.restoreSnapshot}'",
-      "if": { "left": "${param.restoreAfter}", "value": "true" }, "optional": true, "print": "result.lines",
+      "if": [ { "left": "${param.restoreAfter}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ], "optional": true, "print": "result.lines",
       "args": { "snapshot": "${param.restoreSnapshot}", "match": "^(blackThreadWorld|${param.defeatedFlag})$" } }
   ]
 }

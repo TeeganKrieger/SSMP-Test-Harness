@@ -50,6 +50,26 @@ internal sealed class FsmCommands {
             "restored, notRestored. not_found if the snapshot does not exist.",
             Restore);
         d.RegisterSync("fsm/undo", "Revert the FSM states/variables changed by fsm/restore since the last fsm/undo (newest first).", UndoRestore);
+        d.Register("fsm/set-state",
+            "Force an FSM into a state (PlayMakerFSM.SetState; unlike fsm/send event this ignores transitions). " + target + " Args: fsm (name; required when several), state (required). " +
+            "Refused in the default save folder; undoable with reflect/undo; emits fsm_set_state.",
+            req => {
+                if (req.Str("state") == null) throw new HarnessException("bad_args", "state is required");
+                return Send(req);
+            });
+        d.RegisterSync("fsm/set-var",
+            "Set any FSM variable (bool/int/float/string/vector2/vector3/color/gameobject/object/enum): the type is taken from the variable. " + target +
+            " Args: fsm?, name (variable), value (JSON; vectors {x,y,z}, GameObject as a hierarchy path string). Refused in the default save folder; undoable (reflect/undo); emits fsm_set_var.",
+            SetVar);
+        d.RegisterSync("fsm/state",
+            "Current state of the targeted FSMs, one line each. " + target + " Args: fsm?. Cheaper than fsm/list.",
+            req => {
+                var fsms = Select(req, out var selection);
+                return new JObject {
+                    ["selection"] = selection, ["count"] = fsms.Count,
+                    ["states"] = new JArray(fsms.Select(f => new JObject { ["path"] = EntityCommands.PathOf(f.transform), ["fsm"] = f.FsmName, ["state"] = f.ActiveStateName, ["active"] = f.gameObject.activeInHierarchy }))
+                };
+            });
         d.RegisterSync("fsm/vars",
             "FSM variables (bool/int/float/string) of the targeted FSMs. " + target + " Args: fsm?.",
             Vars);
@@ -189,7 +209,51 @@ internal sealed class FsmCommands {
 
     private readonly Dictionary<string, Dictionary<string, string?>> _snapshots = new();
 
+    /// <summary>Active state names of the FSMs a target selects (used by wait/until).</summary>
+    internal List<string> CurrentStates(CommandRequest req) => Select(req, out _).Select(f => f.ActiveStateName ?? "").ToList();
+
+    private JToken SetVar(CommandRequest req) {
+        ReflectCommands.RequireMutation(_plugin, req);
+        var name = req.RequireStr("name");
+        if (req.Args["value"] == null) throw new HarnessException("bad_args", "value is required");
+        var fsms = Select(req, out var selection);
+        if (fsms.Count == 0) throw new HarnessException("not_found", $"No FSM for {selection}");
+        if (fsms.Count > 1 && req.Str("fsm") == null) {
+            throw new HarnessException("ambiguous", $"{fsms.Count} FSMs for {selection}; pass fsm=NAME", new JObject { ["fsms"] = new JArray(fsms.Select(f => Describe(f, false))) });
+        }
+
+        var results = new JArray();
+        foreach (var f in fsms) {
+            var nv = f.FsmVariables?.GetVariable(name) ?? throw new HarnessException("not_found", $"{f.FsmName} has no variable '{name}'");
+            var old = nv.RawValue;
+            var type = old?.GetType();
+            object? value;
+            switch (nv) {
+                case FsmBool: value = req.Args["value"]!.Value<bool>(); break;
+                case FsmInt: value = req.Args["value"]!.Value<int>(); break;
+                case FsmFloat: value = req.Args["value"]!.Value<float>(); break;
+                case FsmString: value = req.Args["value"]!.Type == JTokenType.Null ? null : req.Args["value"]!.ToString(); break;
+                case FsmVector2: value = ReflectCommands.FromJson(req.Args["value"], typeof(Vector2)); break;
+                case FsmVector3: value = ReflectCommands.FromJson(req.Args["value"], typeof(Vector3)); break;
+                case FsmColor: value = ReflectCommands.FromJson(req.Args["value"], typeof(Color)); break;
+                case FsmGameObject: value = ReflectCommands.FromJson(req.Args["value"], typeof(GameObject)); break;
+                default: value = ReflectCommands.FromJson(req.Args["value"], type ?? typeof(object)); break;
+            }
+
+            nv.RawValue = value;
+            var path = $"{EntityCommands.PathOf(f.transform)} [{f.FsmName}]";
+            var oldJson = ReflectCommands.ToJson(old, 0);
+            var nowJson = ReflectCommands.ToJson(nv.RawValue, 0);
+            ReflectCommands.LogUndo($"fsm/set-var {path} {name} = {nowJson.ToString(Newtonsoft.Json.Formatting.None)} (was {oldJson.ToString(Newtonsoft.Json.Formatting.None)})", () => { if (f != null) nv.RawValue = old; });
+            ReflectCommands.Emit(_plugin, "fsm_set_var", new JObject { ["fsm"] = path, ["name"] = name, ["old"] = oldJson, ["new"] = nowJson });
+            results.Add(new JObject { ["fsm"] = path, ["name"] = name, ["old"] = oldJson, ["new"] = nowJson, ["type"] = nv.GetType().Name });
+        }
+
+        return new JObject { ["selection"] = selection, ["set"] = results };
+    }
+
     private IEnumerator Send(CommandRequest req) {
+        ReflectCommands.RequireMutation(_plugin, req); // events and SetState both mutate the world: not in the default save folder
         var evt = req.Str("event");
         var state = req.Str("state");
         if ((evt == null) == (state == null)) throw new HarnessException("bad_args", "Give either event or state");
@@ -203,7 +267,13 @@ internal sealed class FsmCommands {
         var before = fsms.Select(f => f.ActiveStateName).ToList();
         foreach (var f in fsms) {
             if (evt != null) f.SendEvent(evt);
-            else f.SetState(state);
+            else {
+                var oldState = f.ActiveStateName;
+                f.SetState(state);
+                var fsmRef = f;
+                ReflectCommands.LogUndo($"fsm/set-state {EntityCommands.PathOf(f.transform)} [{f.FsmName}] {oldState} -> {state}", () => { if (fsmRef != null && oldState != null) fsmRef.SetState(oldState); });
+                ReflectCommands.Emit(_plugin, "fsm_set_state", new JObject { ["fsm"] = $"{EntityCommands.PathOf(f.transform)} [{f.FsmName}]", ["from"] = oldState, ["to"] = state });
+            }
         }
 
         yield return null;
@@ -296,6 +366,7 @@ internal sealed class FsmCommands {
 
     private JToken Restore(CommandRequest req) {
         var name = req.RequireStr("snapshot");
+        if (!(req.Bool("dryRun") ?? false)) ReflectCommands.RequireMutation(_plugin, req);
         if (!_fullSnapshots.TryGetValue(name, out var snap)) throw new HarnessException("not_found", $"No fsm full snapshot '{name}' (fsm/full-snapshot first)");
         var scene = SceneOf(req);
         var rx = req.Str("match") is { } m ? new Regex(m, RegexOptions.IgnoreCase) : null;

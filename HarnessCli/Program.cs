@@ -27,8 +27,12 @@ public static class Program {
                       [--verbose] [--no-screenshots] [--daemon URL]
               Run a reusable flow from flows/ (e.g. to-main-menu, open-multiplayer, host, join, walk-test, reset,
               quit) on one instance (default: the only connected one). Prints one result line; exit codes as for run.
-          harness flows
-              List the available flows and their parameters.
+          harness flows [NAME | validate FILE|NAME...]
+              List the available flows and their parameters (the override dir ~/.local/share/ssmp-harness/flows wins over the
+              shipped flows; no rebuild needed), show one, or statically validate flow files.
+          harness recipes list|show NAME|validate [FILE...]|run NAME [--instance I] [--scene S]|export [--to REPO] [--all]
+              Recipes = command sequences (reflect/fsm/wait...) that run automatically after a scene/load of a matching scene or boss;
+              see README "Driver guide". Stored in ~/.local/share/ssmp-harness/recipes (HARNESS_OVERRIDE_DIR).
           harness status [instance] [--daemon URL]
               One line per instance: game state, scene, hero position/health, SSMP state, save folder.
           harness instances [--daemon URL]
@@ -82,6 +86,7 @@ public static class Program {
                 "validate" => Validate(args),
                 "flow" => await Flow(args),
                 "flows" => ListFlows(args),
+                "recipes" => await Flows.Recipes.Command(args),
                 "crashes" => Crashes(args),
                 "status" => await Status(args),
                 "selftest" => SelfTest.Run(),
@@ -129,11 +134,11 @@ public static class Program {
 
     private static async Task<IHarnessBackend> Backend(Args a, bool allowInProcess) {
         var url = DaemonUrl(a);
-        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new HttpBackend(url);
+        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return Flows.RecipeBackend.Wrap(new HttpBackend(url));
         if (!allowInProcess) throw new HubException(0, "no_daemon", $"No daemon reachable at {url} (start one with 'harness serve')");
         var listen = Listen(a);
         Console.Error.WriteLine($"(no daemon at {url}; hosting hub in-process on {listen})");
-        return new InProcessBackend(TokenStore.Get(a.Option("token")), listen, msg => Console.Error.WriteLine($"[hub] {msg}"));
+        return Flows.RecipeBackend.Wrap(new InProcessBackend(TokenStore.Get(a.Option("token")), listen, msg => Console.Error.WriteLine($"[hub] {msg}")));
     }
 
     private static async Task<int> Serve(Args a) {
@@ -223,14 +228,21 @@ public static class Program {
         return Path.Combine(AppContext.BaseDirectory, "flows");
     }
 
+    /// <summary>Flow lookup order: the override dir (~/.local/share/ssmp-harness/flows, see <see cref="Overrides"/>), then the shipped flows dir.</summary>
+    internal static string? FindFlowFile(string name) =>
+        Overrides.Find("flows", name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json", [FlowsDir()]);
+
     private static string ResolveInclude(string include, string file) {
-        // "flow:name" (or "flows/name" when no such relative file) refers to the shared flows directory.
+        // "flow:name" (or "flows/name" when no such relative file) refers to the flows directories (override first).
         if (include.StartsWith("flow:", StringComparison.Ordinal)) {
             var name = include[5..];
-            return Path.Combine(FlowsDir(), name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json");
+            return FindFlowFile(name) ?? Path.Combine(FlowsDir(), name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json");
         }
 
-        return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, include);
+        var relative = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, include);
+        // A flow in the override dir may include shipped siblings (and the reverse): fall back to the flows search path.
+        if (!File.Exists(relative) && !Path.IsPathRooted(include) && FindFlowFile(include) is { } alt) return alt;
+        return relative;
     }
 
     /// <summary>
@@ -482,12 +494,8 @@ public static class Program {
 
     internal static string FlowPath(string name) {
         if (File.Exists(name)) return name;
-        var path = Path.Combine(FlowsDir(), name.EndsWith(".json", StringComparison.Ordinal) ? name : name + ".json");
-        if (!File.Exists(path)) {
-            throw new CliError($"Unknown flow '{name}' (looked in {FlowsDir()}; set HARNESS_FLOWS to override)");
-        }
-
-        return path;
+        return FindFlowFile(name) ??
+               throw new CliError($"Unknown flow '{name}' (looked in {Overrides.Dir("flows")} and {FlowsDir()}; HARNESS_OVERRIDE_DIR / HARNESS_FLOWS change them)");
     }
 
     /// <summary>`harness crashes [latest|FILE] [--limit N]`: crash/log reports the plugins sent at startup.</summary>
@@ -542,10 +550,18 @@ public static class Program {
     }
 
     private static int ListFlows(Args a) {
+        // `harness flows validate FILE|NAME...`: static check of flows/scenarios (override dir first), same as `harness validate`.
+        if (a.Positional.Count >= 1 && a.Positional[0] == "validate") {
+            if (a.Positional.Count == 1) throw new UsageException("flows validate needs a flow file or name");
+            var files = a.Positional.Skip(1).Select(f => File.Exists(f) ? f : FindFlowFile(f) ?? f).ToList();
+            var va = new Args(files.Concat(a.Flag("expand") ? ["--expand"] : []));
+            return Validate(va);
+        }
+
         var dir = FlowsDir();
-        if (!Directory.Exists(dir)) throw new CliError($"No flows directory ({dir}); set HARNESS_FLOWS");
+        if (!Directory.Exists(dir) && !Directory.Exists(Overrides.Dir("flows"))) throw new CliError($"No flows directory ({dir}); set HARNESS_FLOWS");
         if (a.Positional.Count == 1) return ShowFlow(FlowPath(a.Positional[0]));
-        foreach (var file in Directory.GetFiles(dir, "*.json").OrderBy(f => f)) {
+        foreach (var file in Overrides.Merge("flows", [dir]).Values.OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)) {
             try {
                 var flow = JsonNode.Parse(File.ReadAllText(file), documentOptions: ScenarioJson) as JsonObject;
                 var vars = flow?["vars"] as JsonObject;
@@ -553,7 +569,8 @@ public static class Program {
                     ? "  vars: " + string.Join(" ", vars.Select(kv => $"{kv.Key}={kv.Value?.ToJsonString(Json.Compact)}"))
                     : "";
                 var multi = (bool?) flow?["multiInstance"] == true ? " [multi-instance]" : "";
-                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-20} {(string?) flow?["description"]}{multi}{varText}");
+                var origin = Overrides.IsOverride(file, "flows") ? " [override]" : "";
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-20} {(string?) flow?["description"]}{multi}{origin}{varText}");
             } catch (JsonException e) {
                 Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-20} (invalid: {e.Message})");
             }
@@ -1055,7 +1072,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 

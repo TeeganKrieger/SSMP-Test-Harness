@@ -50,7 +50,7 @@ internal sealed class Session {
 
     private static async Task<IHarnessBackend> ProgramBackend(Args a) {
         var url = a.Option("daemon") ?? Environment.GetEnvironmentVariable("HARNESS_DAEMON") ?? $"http://{Program.DefaultListen}";
-        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new HttpBackend(url);
+        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return RecipeBackend.Wrap(new HttpBackend(url));
         if (a.Flag("dry-run")) return new HttpBackend(url);
         throw new HubException(0, "no_daemon", $"No daemon reachable at {url} (start one with 'harness serve')");
     }
@@ -59,6 +59,8 @@ internal sealed class Session {
         _backend = backend;
         _out = output;
         var planPath = a.Positional[0];
+        // A bare plan name also resolves through the override dir (~/.local/share/ssmp-harness/plans) and the shipped plans/.
+        if (!File.Exists(planPath) && Overrides.Find("plans", planPath.EndsWith(".json") ? planPath : planPath + ".json", [Path.Combine(AppContext.BaseDirectory, "plans"), "plans"]) is { } found) planPath = found;
         var text = File.ReadAllText(planPath);
         _plan = JsonNode.Parse(text, documentOptions: new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
                 ?? throw new UsageException("plan must be a JSON object");

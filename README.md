@@ -500,6 +500,55 @@ about moving platforms. Check the map first and use intermediate `x` targets.
 | `GET /api/events` | `since, limit, source, kind` | `{events, lastSeq, latestSeq}` |
 | `GET /api/ssmp-server/status`, `POST .../start \| stop \| input` | start: `{path, port, fullSync, copy, pty, waitReady}`; input: `{line}` | process status |
 
+## Driver guide: fixing blocked scenarios live (reflect, overrides, recipes)
+
+When a flow is blocked by something the harness does not know yet (an unskippable cutscene, a boss trigger that never fires, a
+scripted gate), the driver fixes it during the session with generic commands, and makes the fix permanent as data. No plugin build,
+no kit redeploy, no CLI rebuild.
+
+**1. Discover**
+
+* `go/find {"name":"*Gate*","component":"PlayMakerFSM"}` (glob on name, `path`, `contains`, `scene`): paths, active state, components, `instanceId`.
+* `fsm/list {"match":"Battle Scene|Boss"}` / `fsm/state` (one line per FSM) / `fsm/vars` / `fsm/full-snapshot` + `fsm/list compareTo=` to see what changed.
+* `reflect/get {"type":"HeroController","member":"instance.cState.transitioning"}` (static) or
+  `reflect/get {"go":"Scene:/Boss/Control","component":"BossController","member":"phase"}` (instance; `index` picks among several matches).
+  Members are nested paths with indexes: `list[2].name`, `dict[key]`. `reflect/denylist` shows what is refused.
+
+**2. Fix** (each is undoable with `reflect/undo` / `reflect/undo mark=NAME`, and emits an `[SSMP-TEST]` event)
+
+* `fsm/send {"path":..., "fsm":"Control","event":"SKIP"}`, `fsm/set-state {... "state":"Idle"}`, `fsm/set-var {... "name":"x","value":3}` (type from the variable).
+* `reflect/set {"go":...,"component":...,"member":"a.b","value":...}` (enums by name, vectors `{x,y,z}`, GameObject by path), `reflect/call {..., "member":"Method","args":[..]}`.
+* `go/set-active {"go":...,"active":false}`, `component/enable {"go":...,"component":"Collider2D","enabled":false}`, `cutscene/skip`.
+* `wait/until {"fsm":{"match":"Gate","fsm":"Control"},"value":"Open","timeoutMs":8000}`; sources: `reflect`, `fsm`, `hero:"controllable"`, `playerdata`, `scene`, `go` (match count); `op` eq/ne/gt/ge/lt/le/truthy/falsy/exists/contains/matches. Error `wait_timeout` when not met.
+* Use `undo/mark {"name":"m"}` first; `reflect/undo {"mark":"m"}` reverts all reflect-family changes since.
+
+**3. Persist**
+
+* New or changed flow: write it to `~/.local/share/ssmp-harness/flows/NAME.json` (`HARNESS_OVERRIDE_DIR` moves the root). Check with
+  `harness flows validate NAME`, run with `harness flow NAME`. Override files shadow the shipped file of the same name and are re-read on every run;
+  the same holds for `plans/`, `data/` (e.g. `data/bosses.json`) and `scenes/` (scene lists). `harness flows` marks overrides.
+* **Recipe** = command sequence that runs automatically after a `scene/load` of a matching scene (by any flow, plan or `harness call`) and for bosses
+  placed in that scene by `data/bosses.json`. File `recipes/<Scene or boss id>.json`:
+  `{"description":"..","scene":"Tut_03","settleMs":1000,"steps":[{"command":"fsm/send","args":{"match":"Cutscene","fsm":"Control","event":"SKIP"},"optional":true},{"sleepMs":500}]}`.
+  `${scene} ${boss} ${instance}` are substituted. A failing non-`optional` step stops that recipe (shown as `recipes.failed` in the scene/load response and on stderr).
+  Explicit use: step `{"do":"recipe","on":"game","name":"X"}` (or `scene`/`boss`), `harness recipes run NAME --instance I`. Disable one with `"disabled": true`;
+  `HARNESS_NO_RECIPES=1` turns the hook off, `"noRecipes": true` in scene/load args skips it once. Boss flows that do not call scene/load (already in the scene) need the explicit step.
+  `harness recipes list|show|validate`. Make it permanent in git: `harness recipes export [--to REPO] [--all]` copies the override files into the repo's
+  `recipes/` (`--all`: also flows/data/plans); then review and commit. Never commit game files or decompiled source.
+
+**4. Safety rules**
+
+* In the default (single-player) save folder every mutating reflect/go/component/fsm op is refused (`default_saves_protected`, same SaveGuard as playerdata/set); reads work.
+  `reflect/call` counts as a mutation unless the method name looks like a getter (Get*/Is*/Has*/Can*/Find*/To*).
+* Denylist (any folder): types in `System.IO`, `System.Diagnostics` (Process), `System.Reflection` (Assembly.Load...), `System.Runtime`, `System.Net`, `System.Security`,
+  `System.Type/Activator/AppDomain/Environment/Delegate/GC/Console`, `UnityEngine.Application/PlayerPrefs/JsonUtility/Resources/Windows/Networking`, `BepInEx`, `HarmonyLib`,
+  `MonoMod`, `Mono`, `SSMPTestHarness`, `Newtonsoft`, and any type whose simple name starts with Platform or contains
+  SaveGame/SaveSlot/SaveProvider/SaveManager/SaveRestore/FileUtil/FileSystem/Storage; members whose names start with
+  Save/Write/Delete/Erase/Quit/Exit/Kill/Serialize/Deserialize/Dump/ClearSave/ClearSlot or contain SaveGame/SaveSlot/SaveFile/WriteSave/DeleteSave/LoadAssembly/LoadFrom/LoadFile/Process/Shell.
+  Checked on every hop of a member path and on the declaring type of the member (`reflect_denied`). Source: `SSMPTestHarness/Shared/ReflectGuard.cs` (tested by `harness selftest`).
+* Prefer the narrowest fix (fsm/send of the game's own event) over raw field writes; test with `undo/mark` set; do not leave unrecorded fixes in the session:
+  anything that worked goes into a recipe, anything that did not gets reverted with `reflect/undo`.
+
 ## Game commands
 
 Commands are sent with `harness call <instance> <command> '<json args>'` or from scenarios. Names accept `/` or
@@ -510,6 +559,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | Command | Args | Notes |
 | --- | --- | --- |
 | `help` | | List commands with descriptions. |
+| `reflect/get` `reflect/set` `reflect/call` `reflect/undo` `reflect/denylist` `go/find` `go/set-active` `component/enable` `wait/until` `fsm/set-state` `fsm/set-var` `fsm/state` | see [Driver guide](#driver-guide-fixing-blocked-scenarios-live-reflect-overrides-recipes) | Generic live patching; mutations refused in the default save folder, save/IO/process APIs denied. |
 | `ping` | | Liveness. |
 | `status` | | `harness` (version, instance, transport, injected inputs), `game` (version, gameState, scene, isInSceneTransition, hasFinishedEnteringScene, paused, timeScale, focused), `hero` (position, velocity, health, maxHealth, silk, silkMax, dead, transitioning, invulnerable, invincible, onGround, acceptingInput, atBench (`PlayerData.atBench`, sitting: no input until a direction press), nearBench, ...; `null` outside gameplay), `ssmp` (see `ssmp/status`). |
 | `scene/load` | `scene`, `gate?`, `x?`, `y?`, `wait=true`, `method=transition\|changeToScene` | `GameManager.BeginSceneTransition(SceneLoadInfo{SceneName, EntryGateName, ...})`; waits until the scene is active and entered, then optionally places the hero at x/y. |
@@ -759,7 +809,7 @@ Without the event the fallback above applies. The plugin retries with exponentia
 
 ## Save protection (single-player saves)
 
-Every command that can load, start, save or write a save (`save/load`, `menu/main` and `game/force-menu` with save, `ssmp/host path=direct` / the slot pick of `ssmp/host`/`ssmp/connect`, `playerdata/set|restore|undo`, `scenedata/set|restore|undo`) is **refused with `default_saves_protected`** unless SSMP reports `saves=multiplayer` (`SeparateMultiplayerSaves` on and `MultiplayerSaveLocation.IsMultiplayerActive`). If a game runs from the default folder anyway, the plugin logs `default_save_loaded` loudly and `menu/main`/`game/force-menu` leave WITHOUT saving.
+Every command that can load, start, save or write a save (`save/load`, `menu/main` and `game/force-menu` with save, `ssmp/host path=direct` / the slot pick of `ssmp/host`/`ssmp/connect`, `playerdata/set|restore|undo`, `scenedata/set|restore|undo`, and every mutating `reflect/*`, `go/set-active`, `component/enable`, `fsm/send|set-state|set-var|restore`) is **refused with `default_saves_protected`** unless SSMP reports `saves=multiplayer` (`SeparateMultiplayerSaves` on and `MultiplayerSaveLocation.IsMultiplayerActive`). If a game runs from the default folder anyway, the plugin logs `default_save_loaded` loudly and `menu/main`/`game/force-menu` leave WITHOUT saving.
 Override: arg `allowDefaultSaves=true` **and** the daemon started with `HARNESS_ALLOW_DEFAULT_SAVES=1` (default off; the daemon strips the arg from every command otherwise, and prints a red warning at startup when enabled).
 Watchdog: after `harness flow save-integrity --var mode=baseline` the daemon re-hashes the default folder when a PC connects and every 30 s, and `harness flow` re-hashes after every flow; any change prints a red `SAVE INTEGRITY` warning at once (also appended to `<report dir>/save-integrity-alerts.log`).
 `boss-defeat-shared restoreAfter=true` (default) puts `blackThreadWorld` and the defeated flag back to the `boss-start` snapshot on both players (in memory; server world data via `boss-restore defeatedFlag=...`).

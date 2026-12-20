@@ -56,8 +56,8 @@ internal static class PlanGen {
     }
 
     /// <summary>Host = first instance (slot 1, hosts the one SSMP server); every other instance joins it with the next slot.</summary>
-    private static (List<JsonObject> steps, JsonObject rebring) BringupSteps(List<string> all, Args a) {
-        var slots = (a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
+    private static (List<JsonObject> steps, JsonObject rebring) BringupSteps(List<string> all, Args a, string? slotsOverride = null) {
+        var slots = (slotsOverride ?? a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
         var names = (a.Option("usernames") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
         string Slot(int i) => i < slots.Count ? slots[i] : (i + 1).ToString();
         // Not given (--usernames A,B,C): "" = each instance's own SSMP settings name (never invented names like Host/Client).
@@ -80,11 +80,11 @@ internal static class PlanGen {
         return (steps, rebring);
     }
 
-    private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a) {
+    private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a, string? slots = null) {
         // ensure: verify against the EXISTING baseline; only when there is none a baseline is taken (loud message). --reset-baseline re-takes it on purpose.
         steps.Add(new JsonObject { ["id"] = "integrity-baseline", ["name"] = a.Flag("reset-baseline") ? "save-integrity baseline (RESET on purpose)" : "save-integrity: verify against existing baseline (created only if none)", ["checkpoint"] = "save-integrity", ["mode"] = a.Flag("reset-baseline") ? "baseline" : "ensure", ["instance"] = all[0] });
         if (a.Flag("no-bringup")) return;
-        var (b, rb) = BringupSteps(all, a);
+        var (b, rb) = BringupSteps(all, a, slots);
         foreach (var s in b) steps.Add(s);
         plan["rebring"] = rb;
     }
@@ -167,58 +167,143 @@ internal static class PlanGen {
 
     // --- boss matrix -----------------------------------------------------------------------------------------------
     private static string? BossFile(Args a) {
-        foreach (var p in new[] { a.Option("bosses"), Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"), Path.Combine(Program.FlowsDir(), "..", "data", "bosses.json"), "data/bosses.json" }) {
+        foreach (var p in new[] { a.Option("bosses"), Path.Combine(Overrides.Dir("data"), "bosses.json"), Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"), Path.Combine(Program.FlowsDir(), "..", "data", "bosses.json"), "data/bosses.json" }) {
             if (p != null && File.Exists(p)) return Path.GetFullPath(p);
         }
 
         return null;
     }
 
+    private static HashSet<string> UnloadableScenes() {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        try {
+            foreach (var raw in File.ReadAllLines(CoverageSweep.ResolveSceneFile("unloadable-scenes.txt"))) {
+                var line = raw.Split('#')[0].Trim();
+                if (line.Length > 0) set.Add(line.Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries)[0]);
+            }
+        } catch (CliError) {
+            // no list shipped
+        }
+
+        return set;
+    }
+
+    /// <summary>
+    /// Save slots of the boss matrix: ONLY 2-4 (copies in the multiplayer save folder), never slot 1 (the personal 100% save) and never the default saves.
+    /// Default: pair A host 2 / client 3; a second pair uses 4 / 3 (only three non-default slots exist: two instances then share the throw-away copy of slot 3).
+    /// </summary>
+    internal static (string csv, List<string> warnings) BossSlots(Args a, int instances) {
+        var warnings = new List<string>();
+        string[] defaults = ["2", "3", "4", "3"];
+        var given = (a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        var slots = new List<string>();
+        for (var i = 0; i < instances; i++) slots.Add(i < given.Count ? given[i] : defaults[i % defaults.Length]);
+        foreach (var s in slots) {
+            if (!int.TryParse(s, out var n) || n < 2 || n > 4) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 2-4 (multiplayer copies) may be used, never slot 1 (the personal 100% save) and never the default saves");
+        }
+
+        for (var p = 0; p + 1 < instances; p += 2) {
+            if (slots[p] == slots[p + 1]) throw new CliError($"boss-matrix: host and client of a pair must use different slots ({slots[p]})");
+        }
+
+        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (slots 2-4 are the only non-default ones); the instances that share a slot load the same throw-away copy.");
+        return (string.Join(",", slots), warnings);
+    }
+
+    private static bool AreaMatches(string? area, string filter) => area != null && filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(f => area.Contains(f, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on slots 2-4 only.
+    /// Options: --pairs, --slots, --killers nonhost,scenehost, --bosses-only id,id, --area A,B (substring of the area), --dlc-only, --no-dlc, --no-minibosses,
+    /// --include-slow, --include-guesses, --reset-encountered, --start-at ID, --order area|file, --bosses FILE.
+    /// </summary>
     private static JsonObject BossMatrix(Args a) {
         var file = BossFile(a) ?? throw new CliError("bosses.json not found (--bosses FILE; shipped as data/bosses.json)");
         var doc = JsonNode.Parse(File.ReadAllText(file))!;
         var (pairs, all) = PairsOf(a);
+        var (slotsCsv, warnings) = BossSlots(a, all.Count);
         var plan = Skeleton("boss-matrix", a, pairs, all, true);
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a);
+        Prelude(plan, steps, all, a, slotsCsv);
+        plan["slots"] = slotsCsv;
+        if (warnings.Count > 0) plan["warnings"] = new JsonArray(warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray());
         var only = (a.Option("bosses-only") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var areaFilter = a.Option("area");
         var killers = (a.Option("killers") ?? "nonhost").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var slow = a.Flag("include-slow") ? new Dictionary<string, string>() : SlowScenes.Load();
+        var unloadable = UnloadableScenes();
+        var startAt = a.Option("start-at");
         var unplanned = new JsonArray();
-        foreach (var b in (doc["bosses"] as JsonArray ?? []).OfType<JsonObject>()) {
+        var list = (doc["bosses"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        if ((a.Option("order") ?? "area") == "area")
+            list = list.OrderBy(b => (int?) b["areaOrder"] ?? 999).ThenBy(b => (string?) b["scene"] ?? "", StringComparer.Ordinal).ThenBy(b => (string) b["id"]!, StringComparer.Ordinal).ToList();
+        var started = startAt == null;
+        var planned = 0;
+        foreach (var b in list) {
             var id = (string) b["id"]!;
+            if (!started) { if (id.Equals(startAt, StringComparison.OrdinalIgnoreCase)) started = true; else continue; }
             if (only.Count > 0 && !only.Contains(id)) continue;
+            if (areaFilter != null && !AreaMatches((string?) b["area"], areaFilter)) continue;
+            var dlc = (bool?) b["dlc"] == true;
+            if ((a.Flag("dlc-only") && !dlc) || (a.Flag("no-dlc") && dlc)) continue;
+            var kind = (string?) b["kind"] ?? "boss";
+            if (kind == "miniboss" && a.Flag("no-minibosses")) continue;
             var scene = (string?) b["scene"];
+            var additive = (string?) b["additiveScene"];
             var flag = (b["defeatedFlags"] as JsonArray)?.FirstOrDefault()?.ToString();
-            if (scene == null) { unplanned.Add(new JsonObject { ["id"] = id, ["reason"] = "scene unknown (fill it in data/bosses.json)" }); continue; }
-            if (flag == null) { unplanned.Add(new JsonObject { ["id"] = id, ["reason"] = "no defeated flag" }); continue; }
-            var resetId = (b["battleSceneIds"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "Battle Scene";
-            var world = (string?) b["worldVariant"] is "blackthread" ? "blackthread" : "normal";
             var boss = (string?) b["bossEntityName"] ?? "";
+            var conf = (string?) b["confidence"] ?? "unknown";
+            void Skip(string why) => unplanned.Add(new JsonObject { ["id"] = id, ["name"] = (string?) b["name"], ["scene"] = scene, ["confidence"] = conf, ["reason"] = why });
+            if (scene == null) { Skip("scene unknown (fill it in tools/curate_bosses.py; find it with boss-candidates / a playerdata diff)"); continue; }
+            if (conf == "guess" && !a.Flag("include-guesses")) { Skip("scene is only a guess (--include-guesses to plan it)"); continue; }
+            if (unloadable.Contains(scene)) { Skip($"{scene} is an unloadable additive scene and no parent scene is recorded"); continue; }
+            if (slow.TryGetValue(scene, out var why) && (bool?) b["slowVerified"] != true) { Skip($"slow scene {scene} ({why}); --include-slow to plan it"); continue; }
+            if (boss.Length == 0) { Skip("no bossEntityName (hp sync / defeat need the entity name; run boss-candidates there)"); continue; }
+            var registered = (string?) b["registered"] == "registered";
+            var dataScene = (string?) b["dataScene"] ?? additive ?? scene;
+            var resetId = (b["battleSceneIds"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "";
+            var world = (string?) b["worldVariant"] is "blackthread" ? "blackthread" : "normal";
+            var waitMs = (int?) b["cutsceneWaitMs"] ?? 60000;
+            var expectEvent = (bool?) b["sharedDefeatEvent"] == true;
+            var enc = a.Flag("reset-encountered") ? (b["encounteredFlags"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "" : "";
             foreach (var killer in killers) {
                 var g = $"boss-{id}-{killer}";
                 var start = new JsonObject {
                     ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["world"] = world, ["god"] = "true", ["serverReset"] = "true",
-                    ["resetId"] = resetId, ["defeatedFlag"] = flag, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000"
+                    ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
+                    ["controllableTimeoutMs"] = waitMs.ToString()
                 };
                 if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
                 if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
-                var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000, "pairs");
-                var s2 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
-                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag, ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost"
+                if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
+                var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000 + waitMs, "pairs");
+                var s2 = FlowStep($"{g}-hp", $"{id} hp sync", "boss-hp-sync", new JsonObject {
+                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
+                }, null, 90000, "pairs");
+                var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
+                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag ?? "",
+                    ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost", ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false"
                 }, null, 180000, "pairs");
-                var s3 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", new JsonObject {
-                    ["otherInstance"] = "${clientInstance}", ["serverScene"] = scene, ["serverId"] = resetId, ["serverValue"] = "false", ["defeatedFlag"] = flag, ["defeatedValue"] = "false"
-                }, "${hostInstance}", 180000, "pairs");
-                foreach (var s in new[] { s1, s2, s3 }) s["group"] = g;
-                s3["always"] = true;
-                s1["notes"] = (string?) b["notes"];
-                steps.Add(s1); steps.Add(s2); steps.Add(s3);
+                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["defeatedValue"] = "false" };
+                if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; restoreVars["serverValue"] = "false"; }
+                var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
+                foreach (var s in new[] { s1, s2, s3, s4 }) {
+                    s["group"] = g;
+                    s["area"] = (string?) b["area"];
+                }
+
+                s4["always"] = true;
+                s1["notes"] = string.Join(" | ", new[] { (string?) b["notes"] }.Concat((b["prerequisites"] as JsonArray ?? []).Select(p => p?.ToString())).Where(x => !string.IsNullOrEmpty(x)));
+                foreach (var s in new[] { s1, s2, s3, s4 }) steps.Add(s);
             }
+
+            planned++;
         }
 
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
         plan["bossFile"] = file;
+        plan["summary"] = new JsonObject { ["entries"] = list.Count, ["planned"] = planned, ["unplanned"] = unplanned.Count, ["killers"] = string.Join(",", killers), ["stepsPerBoss"] = 4 };
         return plan;
     }
 

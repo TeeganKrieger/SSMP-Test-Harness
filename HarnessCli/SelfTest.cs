@@ -24,9 +24,80 @@ public static class SelfTest {
         EventTail();
         Ruler();
         SaveCompare();
+        ReflectDenylist();
+        OverrideDirs();
         _failures += ValidationSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
+    }
+
+    private static void ReflectDenylist() {
+        foreach (var t in new[] { "System.IO.File", "System.IO.Directory", "System.IO.Path", "System.Diagnostics.Process", "System.Reflection.Assembly", "System.Reflection.MethodInfo",
+                     "System.Environment", "System.Type", "System.Activator", "UnityEngine.Application", "UnityEngine.PlayerPrefs", "BepInEx.Bootstrap.Chainloader", "HarmonyLib.Harmony",
+                     "System.Net.Http.HttpClient", "SSMPTestHarness.Core.SaveGuard", "Platform", "ISaveGameProvider", "StandaloneSaveSlotStorage" }) {
+            Check(ReflectGuard.CheckType(t) != null, $"reflect denylist: type {t} refused");
+        }
+
+        foreach (var t in new[] { "GameManager", "PlayerData", "HeroController", "UnityEngine.Transform", "UnityEngine.GameObject", "PlayMakerFSM", "System.String", "System.Collections.Generic.List`1", "System.Netflix" }) {
+            Check(ReflectGuard.CheckType(t) == null, $"reflect denylist: type {t} allowed");
+        }
+
+        foreach (var m in new[] { "SaveGame", "SaveGameData", "get_SaveSlot", "WriteAllText", "DeleteSaveFile", "ClearSaveSlot", "Quit", "Exit", "Kill", "LoadAssembly", "SerializeToFile", "StartProcess", "savegame" }) {
+            Check(ReflectGuard.CheckMember("GameManager", m) != null, $"reflect denylist: member {m} refused");
+        }
+
+        foreach (var m in new[] { "SetState", "SendEvent", "SetBool", "GetBool", "health", "instance", "get_position", "set_enabled", "TakeDamage", "SetActive", "BeginScene" }) {
+            Check(ReflectGuard.CheckMember("GameManager", m) == null, $"reflect denylist: member {m} allowed");
+        }
+
+        Check(ReflectGuard.CheckMember("System.IO.File", "Exists") != null, "reflect denylist: any member of a denied type refused");
+        Check(ReflectGuard.LooksReadOnly("GetComponent") && ReflectGuard.LooksReadOnly("get_health") && ReflectGuard.LooksReadOnly("IsActive"), "reflect: getter-like names are read-only");
+        Check(!ReflectGuard.LooksReadOnly("SetState") && !ReflectGuard.LooksReadOnly("SendEvent") && !ReflectGuard.LooksReadOnly("Destroy"), "reflect: other methods count as mutations");
+    }
+
+    private static void OverrideDirs() {
+        var root = Path.Combine(Path.GetTempPath(), "harness-override-test-" + Guid.NewGuid().ToString("N"));
+        var old = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");
+        var oldScenes = Environment.GetEnvironmentVariable("HARNESS_SCENES_DIR");
+        try {
+            Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", root);
+            Environment.SetEnvironmentVariable("HARNESS_SCENES_DIR", null);
+            Directory.CreateDirectory(Path.Combine(root, "flows"));
+            Directory.CreateDirectory(Path.Combine(root, "recipes"));
+            Directory.CreateDirectory(Path.Combine(root, "data"));
+            Check(Overrides.Root() == Path.GetFullPath(root), "override: HARNESS_OVERRIDE_DIR is the root");
+            Check(Overrides.Dir("scenes") == Path.Combine(Path.GetFullPath(root), "scenes"), "override: scenes dir under the root");
+            // A new flow is usable at once; an override of a shipped flow wins; a shipped flow stays reachable.
+            File.WriteAllText(Path.Combine(root, "flows", "my-new-flow.json"), "{\"name\":\"x\",\"params\":{},\"steps\":[{\"do\":\"log\",\"message\":\"hi\"}]}");
+            Check(Program.FlowPath("my-new-flow").StartsWith(Path.GetFullPath(root)), "override: new flow found without rebuild");
+            var shipped = Program.FindFlowFile("load-scene");
+            Check(shipped != null && !shipped.StartsWith(Path.GetFullPath(root)), "override: shipped flow found when not overridden");
+            File.WriteAllText(Path.Combine(root, "flows", "load-scene.json"), "{\"steps\":[]}");
+            Check(Program.FindFlowFile("load-scene")!.StartsWith(Path.GetFullPath(root)), "override: override dir wins over shipped flow");
+            File.Delete(Path.Combine(root, "flows", "load-scene.json"));
+            Check(!Program.FindFlowFile("load-scene")!.StartsWith(Path.GetFullPath(root)), "override: removing the override falls back to shipped (re-read every time)");
+            File.WriteAllText(Path.Combine(root, "data", "bosses.json"), "{\"bosses\":[{\"id\":\"testboss\",\"scene\":\"Test_Scene\"}]}");
+            Check(Overrides.Find("data", "bosses.json", [Path.Combine(AppContext.BaseDirectory, "data")])!.StartsWith(Path.GetFullPath(root)), "override: data/bosses.json override wins");
+            // Recipes: by scene file name, by boss id via bosses.json, disabled recipes skipped, edits re-read.
+            File.WriteAllText(Path.Combine(root, "recipes", "Test_Scene.json"), "{\"steps\":[{\"command\":\"fsm/state\",\"args\":{}}]}");
+            File.WriteAllText(Path.Combine(root, "recipes", "testboss.json"), "// comment\n{\"steps\":[{\"sleepMs\":1}]}");
+            File.WriteAllText(Path.Combine(root, "recipes", "off.json"), "{\"scene\":\"Test_Scene\",\"disabled\":true,\"steps\":[]}");
+            var m = HarnessCli.Flows.Recipes.Matching("Test_Scene", null).Select(r => r.Name).OrderBy(x => x).ToList();
+            Check(m.SequenceEqual(["Test_Scene", "testboss"]), "recipes: scene recipe + boss recipe (boss placed in the scene) match, disabled skipped: " + string.Join(",", m));
+            Check(HarnessCli.Flows.Recipes.Matching("Other_Scene", null).Count == 0, "recipes: no match for other scene");
+            Check(HarnessCli.Flows.Recipes.Matching("Other_Scene", "testboss").Count == 1, "recipes: explicit boss matches");
+            Check(HarnessCli.Flows.Recipes.Validate(Path.Combine(root, "recipes", "Test_Scene.json")).Count == 0, "recipes: valid recipe validates");
+            File.WriteAllText(Path.Combine(root, "recipes", "bad.json"), "{\"steps\":[{\"args\":{}}]}");
+            Check(HarnessCli.Flows.Recipes.Validate(Path.Combine(root, "recipes", "bad.json")).Count == 1, "recipes: step without command is invalid");
+            // The plan generator and scene-file lookup honour the override dir too.
+            Directory.CreateDirectory(Path.Combine(root, "scenes"));
+            File.WriteAllText(Path.Combine(root, "scenes", "zz-test-scenes.txt"), "A\n");
+            Check(HarnessCli.Flows.CoverageSweep.ResolveSceneFile("zz-test-scenes.txt").StartsWith(Path.GetFullPath(root)), "override: scene list found in the override scenes dir");
+        } finally {
+            Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", old);
+            Environment.SetEnvironmentVariable("HARNESS_SCENES_DIR", oldScenes);
+            try { Directory.Delete(root, true); } catch (IOException) { /* best effort */ }
+        }
     }
 
     private static void RowLabels() {

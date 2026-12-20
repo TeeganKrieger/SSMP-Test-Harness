@@ -1,0 +1,13 @@
+// Example recipe (disabled). Copy to ~/.local/share/ssmp-harness/recipes/<Scene or boss id>.json and edit.
+// Runs automatically after any scene/load of a matching scene (and of bosses placed in that scene in data/bosses.json).
+{
+  "description": "example: skip a cutscene FSM after entering",
+  "disabled": true,
+  "scene": "Example_Scene",
+  "settleMs": 1000,
+  "steps": [
+    { "command": "wait/until", "args": { "fsm": { "match": "Cutscene", "fsm": "Control" }, "value": "Idle", "op": "ne", "timeoutMs": 5000 }, "optional": true },
+    { "command": "fsm/send", "name": "skip it", "args": { "match": "Cutscene", "fsm": "Control", "event": "SKIP" }, "optional": true },
+    { "sleepMs": 500 }
+  ]
+}
