@@ -81,7 +81,8 @@ internal static class PlanGen {
     }
 
     private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a) {
-        steps.Add(new JsonObject { ["id"] = "integrity-baseline", ["name"] = "save-integrity baseline", ["checkpoint"] = "save-integrity", ["mode"] = "baseline", ["instance"] = all[0] });
+        // ensure: verify against the EXISTING baseline; only when there is none a baseline is taken (loud message). --reset-baseline re-takes it on purpose.
+        steps.Add(new JsonObject { ["id"] = "integrity-baseline", ["name"] = a.Flag("reset-baseline") ? "save-integrity baseline (RESET on purpose)" : "save-integrity: verify against existing baseline (created only if none)", ["checkpoint"] = "save-integrity", ["mode"] = a.Flag("reset-baseline") ? "baseline" : "ensure", ["instance"] = all[0] });
         if (a.Flag("no-bringup")) return;
         var (b, rb) = BringupSteps(all, a);
         foreach (var s in b) steps.Add(s);
@@ -106,7 +107,7 @@ internal static class PlanGen {
     /// scene is passed as preferScene (entity-type-check falls back to other census scenes if it fails there).
     /// </summary>
     private static JsonObject EntityMatrix(Args a) {
-        var census = a.Option("census") ?? Path.Combine(Program.ReportDir(), "census", "census.json");
+        var census = CensusLocator.Resolve(a.Option("census"));
         if (!File.Exists(census)) throw new CliError($"census file {census} not found (run `harness flow census` first, or pass --census FILE)");
         var doc = JsonNode.Parse(File.ReadAllText(census))!;
         var (pairs, all) = PairsOf(a);
@@ -118,8 +119,9 @@ internal static class PlanGen {
         // type -> best (scene, entity) by (registered first, fewest other active entities, fastest load).
         var best = new SortedDictionary<string, (string scene, string gate, JsonObject ent, int others, long ms, bool reg)>(StringComparer.Ordinal);
         var inactiveOnly = new HashSet<string>(StringComparer.Ordinal);
+        var slow = a.Flag("include-slow") ? new Dictionary<string, string>() : SlowScenes.Load();
         foreach (var (sname, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
-            if (node is not JsonObject r || (string?) r["status"] != "ok") continue;
+            if (node is not JsonObject r || (string?) r["status"] != "ok" || slow.ContainsKey(sname)) continue; // known slow/hanging scenes: --include-slow
             var ents = (r["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
             var active = ents.Where(e => (bool?) e["active"] != false && (bool?) e["isDead"] != true).ToList();
             long ms = (long?) r["ms"] ?? long.MaxValue;
@@ -266,7 +268,7 @@ internal static class PlanGen {
         }
 
         if (kinds.Contains("items")) {
-            var census = a.Option("census") ?? Path.Combine(Program.ReportDir(), "census", "census.json");
+            var census = CensusLocator.Resolve(a.Option("census"));
             if (!File.Exists(census)) throw new CliError($"items need the census file ({census}); run the census first or use --kinds world,personal");
             var doc = JsonNode.Parse(File.ReadAllText(census))!;
             var keys = new List<string>();

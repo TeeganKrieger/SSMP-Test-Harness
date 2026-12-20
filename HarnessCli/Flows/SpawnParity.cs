@@ -107,7 +107,7 @@ internal sealed class SpawnParity {
     private Dictionary<string, string> LoadSummoners() {
         var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try {
-            var path = _censusPath ?? Path.Combine(Program.ReportDir(), "census", "census.json");
+            var path = CensusLocator.Resolve(_censusPath);
             if (!File.Exists(path)) return d;
             if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject doc) return d;
             foreach (var t in (doc["summoners"] as JsonArray ?? []).OfType<JsonObject>())

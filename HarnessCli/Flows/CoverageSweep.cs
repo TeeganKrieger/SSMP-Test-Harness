@@ -173,10 +173,24 @@ internal sealed class CoverageSweep(IHarnessBackend backend, IReadOnlyDictionary
         return list;
     }
 
+    /// <summary>Directory `harness scenes-gen` writes to: HARNESS_SCENES_DIR, else $XDG_DATA_HOME/ssmp-harness/scenes (~/.local/share/ssmp-harness/scenes).</summary>
+    internal static string GeneratedScenesDir() {
+        var env = Environment.GetEnvironmentVariable("HARNESS_SCENES_DIR");
+        if (!string.IsNullOrEmpty(env)) return Path.GetFullPath(env);
+        var data = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        if (string.IsNullOrEmpty(data)) data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        return Path.Combine(data, "ssmp-harness", "scenes");
+    }
+
+    /// <summary>
+    /// Scene file lookup, one rule for every tool: the path as given; the GENERATED dir (scenes-gen output, see GeneratedScenesDir); then the shipped
+    /// copies (scenes/ next to the flows, next to the binary, ./scenes = the repo). Per file, so a generated all-scenes.txt wins while files that were
+    /// never generated (coverage-default.txt, slow-scenes.txt) come from the repo.
+    /// </summary>
     internal static string ResolveSceneFile(string name) {
         if (File.Exists(name)) return Path.GetFullPath(name);
         foreach (var dir in new[] {
-                     Path.Combine(Program.FlowsDir(), "..", "scenes"), Path.Combine(AppContext.BaseDirectory, "scenes"), "scenes"
+                     GeneratedScenesDir(), Path.Combine(Program.FlowsDir(), "..", "scenes"), Path.Combine(AppContext.BaseDirectory, "scenes"), "scenes"
                  }) {
             var p = Path.Combine(dir, name);
             if (File.Exists(p)) return Path.GetFullPath(p);

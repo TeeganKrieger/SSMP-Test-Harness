@@ -20,8 +20,8 @@ internal static class ScenesGen {
             instance = connected.Contains("pc-a") ? "pc-a" : connected[0];
         }
 
-        var outDir = a.Option("out") ?? Path.GetDirectoryName(CoverageSweep.ResolveSceneFile("all-scenes.txt"))!;
-        var censusPath = a.Option("census") ?? Path.Combine(Program.ReportDir(), "census", "census.json");
+        var outDir = a.Option("out") ?? CoverageSweep.GeneratedScenesDir();
+        var censusPath = CensusLocator.Resolve(a.Option("census"));
         var r = await Hx.Call(backend, instance, "scenes/list", new JsonObject { ["source"] = "addressables", ["includeExcluded"] = true }, 30000);
         if (!Hx.Ok(r)) throw new CliError($"scenes/list on {instance}: {Hx.Err(r)} (needs the plugin with source=addressables)");
         var scenes = (Hx.R(r)?["scenes"] as JsonArray ?? []).OfType<JsonObject>().Where(s => (bool?) s["loadable"] != false).ToList();

@@ -363,6 +363,24 @@ on both, 3 s later no `entity_repeated_death` and no revival; restores SceneData
 (`allowBoss=true` to hit). Writes `<report dir>/entity-checks/<type>-<ts>.json`. New plugin command `scenes/list`
 (needs the plugin built from this repo; `sceneFile=all-scenes.txt` works without it).
 
+**`fsm` and `anim` checks (changed after live session 14).** SSMP keeps TWO objects per entity (`Entity.cs`: `Object.Host` = the original, `Object.Client` =
+a clone). Only the scene host runs the original's PlayMaker FSMs; on every other player the original is inactive and the clone is shown with
+`fsm.enabled = false` (`ProcessClientFsm`), driven by synced action/animation/position packets. So comparing the Control FSM's active state between
+two players is invalid by design (0/9 matches for ~130 types). `fsm` now only fails if the NON-scene-host's Control FSM is enabled (running) in most
+samples (double simulation); the state equality is printed as information. `anim` (SSMP forwards `tk2dSpriteAnimator.Play`) is kept and compares the
+LIVE (active) object of each instance (the entities list holds both objects; the old code could pick the inactive original) with a 3-sample window.
+Re-check a few types after this change before reading anim failures as bugs.
+
+**Census file resolution.** Every census reader (`entity-type-check`, `gen-plan`, `summoner-table`, `scenes-gen`, spawn parity) uses
+`CensusLocator`: `--census`/`census=` (file or dir) > `HARNESS_CENSUS` > the newest of `<report dir>/census*/census.json` and the path in
+`<report dir>/census-latest.txt` (written by every census run). **Scene files**: `scenes-gen` writes to the generated dir (`HARNESS_SCENES_DIR`, else
+`~/.local/share/ssmp-harness/scenes`), which is searched first per file, then the shipped `scenes/` (next to the flows/binary, `./scenes`).
+**Slow scenes**: `scenes/slow-scenes.txt` (25 scenes that timed out at 60 s in census2 + `Last_Dive`, `Last_Dive_Return`, `Bay_Treasure_Island` that left
+instances in `EXITING_LEVEL`) are skipped by census scene lists, entity-type-check candidates and `gen-plan` unless `includeSlow=true` / `--include-slow`;
+when included they get `slowSceneWatchdogMs` (180000). Census rows carry `reason` (`timeout`, `scene-not-found`, `main-menu`, `hang: ...`, `error`).
+**Save integrity in plans** uses `mode=ensure`: verify against the existing baseline, create one (loudly) only if none exists; `gen-plan --reset-baseline`
+re-takes it on purpose.
+
 ### Regenerating the data files
 
 ```sh

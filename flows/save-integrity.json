@@ -4,6 +4,7 @@
 // mode=verify: hashes again; any changed / added / removed file in the DEFAULT folder FAILS (exit 1), multiplayer
 // folder changes are listed as info. Bracket every session: run `--var mode=baseline` first and `--var mode=verify`
 // last (both instances on one PC share the folders, so one instance is enough).
+// mode=ensure (used by generated/shipped plans): verify against the existing baseline; only if none exists take one (loud message). A plan never silently resets it.
 //   harness flow save-integrity --var mode=baseline [--instance pc-a]
 {
   "name": "save-integrity",

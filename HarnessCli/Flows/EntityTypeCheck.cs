@@ -100,12 +100,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
 
     private List<Cand> PickCandidates(string type) {
         if (V("scene").Length > 0) return [new Cand(V("scene"), V("gate", "left1"), V("entityPath"), V("entityName"), 0)];
-        var file = V("census", Path.Combine(Program.ReportDir(), "census", "census.json"));
+        var file = CensusLocator.Resolve(V("census"));
         if (!File.Exists(file)) throw new CliError($"census file {file} not found (run `harness flow census` or pass --var scene=<scene>)");
         var doc = JsonNode.Parse(File.ReadAllText(file))!;
         var res = new List<(Cand c, int score)>();
+        var slow = Hx.BoolVar(vars, "includeSlow", false) ? new Dictionary<string, string>() : SlowScenes.Load();
         foreach (var (sname, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
-            if (node is not JsonObject r || (string?) r["status"] != "ok") continue;
+            if (node is not JsonObject r || (string?) r["status"] != "ok" || slow.ContainsKey(sname)) continue;
             var ents = (r["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
             var match = ents.Where(e => Matches(e, type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false).ToList();
             if (match.Count == 0) continue;
@@ -136,9 +137,18 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return list;
     }
 
-    private static JsonObject? Find(List<JsonObject> list, long? id, string path) =>
-        (id != null ? list.FirstOrDefault(e => Hx.Long(e["ssmpId"]) == id && (bool?) e["destroyed"] != true) ?? list.FirstOrDefault(e => Hx.Long(e["ssmpId"]) == id) : null) ??
-        list.FirstOrDefault(e => (string?) e["path"] == path && (bool?) e["destroyed"] != true);
+    // The entities list holds BOTH SSMP objects of an entity (ssmpRole "host" = the original, "client" = SSMP's clone; see SSMP Entity.cs).
+    // On the scene host the original is live and the clone is hidden; on every other player the clone is shown and the original is
+    // inactive. Compare the LIVE (active) object of each instance, never an arbitrary one of the pair.
+    private static JsonObject? Find(List<JsonObject> list, long? id, string path) {
+        if (id != null) {
+            var byId = list.Where(e => Hx.Long(e["ssmpId"]) == id).ToList();
+            var pick = byId.Where(e => (bool?) e["destroyed"] != true).OrderByDescending(e => (bool?) e["active"] == true).FirstOrDefault() ?? byId.FirstOrDefault();
+            if (pick != null) return pick;
+        }
+
+        return list.FirstOrDefault(e => (string?) e["path"] == path && (bool?) e["destroyed"] != true);
+    }
 
     private static bool IsDead(JsonObject? e) => e == null || (bool?) e["isDead"] == true || (bool?) e["active"] == false || (bool?) e["destroyed"] == true;
 
@@ -223,7 +233,10 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var observeMs = Hx.IntVar(vars, "observeMs", 10000);
         var sampleMs = Math.Max(500, Hx.IntVar(vars, "sampleMs", 1000));
         var tol = double.TryParse(V("driftTolerance", "1.5"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var tl) ? tl : 1.5;
-        int samples = 0, hpDiff = 0, animSame = 0, animTotal = 0, fsmSame = 0, fsmTotal = 0, driftSamples = 0;
+        int samples = 0, hpDiff = 0, animSame = 0, animTotal = 0, fsmTotal = 0, fsmClientEnabled = 0, fsmStateSame = 0, fsmStateTotal = 0, driftSamples = 0;
+        var nonSceneHost = sceneHost == Host ? Client : Host;
+        var hostAnimHist = new List<string?>(); var clientAnimHist = new List<string?>();
+        const int AnimWindow = 3; // samples of tolerance: the other side may be a few samples behind/ahead (UDP latency, a clip that just ended)
         double maxDrift = 0;
         double prevDrift = 0;
         double? fpsH = null, fpsC = null;
@@ -241,10 +254,26 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             maxDrift = Math.Max(maxDrift, d);
             if (d > tol && prevDrift > tol) driftSamples++;
             prevDrift = d;
-            if ((string?) h["anim"] != null || (string?) cl["anim"] != null) { animTotal++; if ((string?) h["anim"] == (string?) cl["anim"]) animSame++; }
+            // anim: SSMP forwards clip changes (tk2dSpriteAnimator.Play hook -> UpdateAnimation on the clone), so the live objects must show the same
+            // clip; a sample matches when the clip equals one the other side showed within the last AnimWindow samples (sampling is 1 s, clips are short).
+            string? ah = (string?) h["anim"], ac = (string?) cl["anim"];
+            if (ah != null || ac != null) {
+                hostAnimHist.Add(ah); clientAnimHist.Add(ac);
+                if (hostAnimHist.Count > AnimWindow) { hostAnimHist.RemoveAt(0); clientAnimHist.RemoveAt(0); }
+                animTotal++;
+                if (ah == ac || (ac != null && hostAnimHist.Contains(ac)) || (ah != null && clientAnimHist.Contains(ah))) animSame++;
+            }
+
+            // fsm: see the comment at the fsm check below. Sample the Control FSM of the live object on each instance.
             var fh = await ControlState(Host, id);
             var fc = await ControlState(Client, id);
-            if (fh != null && fc != null) { fsmTotal++; if (fh == fc) fsmSame++; }
+            if (fh != null && fc != null) {
+                fsmTotal++;
+                var (stH, enH) = fh.Value; var (stC, enC) = fc.Value;
+                if ((nonSceneHost == Host ? enH : enC) == true) fsmClientEnabled++;
+                fsmStateTotal++; if (stH == stC) fsmStateSame++;
+            }
+
             if (fpsH == null && sw.ElapsedMilliseconds > observeMs / 2) {
                 fpsH = Hx.Num(Hx.R(await Hx.Call(backend, Host, "perf", null, 10000))?["fpsAvg"]);
                 fpsC = Hx.Num(Hx.R(await Hx.Call(backend, Client, "perf", null, 10000))?["fpsAvg"]);
@@ -258,9 +287,16 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         checks.Add(new Check("samples", samples >= 2, $"{samples} paired sample(s) in {observeMs} ms"));
         checks.Add(new Check("hp", hpDiff == 0, hpDetail ?? $"equal in {samples} samples"));
         checks.Add(new Check("drift", driftSamples == 0, $"max {Hx.F(maxDrift)} units, {driftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
-        // Animations/FSM states legitimately differ for a moment; fail only when they (almost) never agree.
-        checks.Add(animTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", animSame * 5 >= animTotal, $"same clip in {animSame}/{animTotal} samples"));
-        checks.Add(fsmTotal == 0 ? new Check("fsm", true, "no Control FSM", true) : new Check("fsm", fsmSame * 5 >= fsmTotal, $"same Control state in {fsmSame}/{fsmTotal} samples"));
+        // anim: SSMP guarantees clip changes of the scene host's entity are played on the other players' clone, so the live clips must agree
+        // (within a sample window, see above). Fails only when they (almost) never agree.
+        checks.Add(animTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", animSame * 5 >= animTotal, $"same clip (within {AnimWindow} samples) in {animSame}/{animTotal} samples"));
+        // fsm: comparing the active Control state of host and client is INVALID by design. In SSMP (like HKMP) only the scene host runs an entity's
+        // PlayMaker FSMs; every other player shows a clone whose FSMs are disabled (Entity.ProcessClientFsm sets fsm.enabled = false) and which
+        // is driven by synced action data, animation and position packets, so its FSM's active state is just the initial/stale one (0/9 matches
+        // in session 14 for ~130 types). What SSMP does guarantee, and what is checked here: the non-scene-host's Control FSM is NOT running
+        // (a running FSM on a clone would double-simulate the enemy). The state comparison is reported as information only.
+        checks.Add(fsmTotal == 0 ? new Check("fsm", true, "no Control FSM", true)
+            : new Check("fsm", fsmClientEnabled * 2 <= fsmTotal, $"non-scene-host ({nonSceneHost}) Control FSM enabled in {fsmClientEnabled}/{fsmTotal} samples (expected disabled); info: states equal in {fsmStateSame}/{fsmStateTotal} (not expected to match)"));
 
         var hp0 = Hx.Num(Find(await Ents(Host, name), id, path)?["hp"]) ?? 0;
         if (isBoss) {
@@ -327,11 +363,12 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return (checks, info);
     }
 
-    private async Task<string?> ControlState(string instance, long? id) {
+    private async Task<(string? state, bool? enabled)?> ControlState(string instance, long? id) {
         if (id == null) return null;
         var r = await Hx.Call(backend, instance, "fsm/list", new JsonObject { ["ssmpId"] = id, ["fsm"] = "Control" }, 10000);
         if (!Hx.Ok(r)) return null;
-        return (Hx.R(r)?["fsms"] as JsonArray ?? []).OfType<JsonObject>().Select(f => (string?) f["activeState"]).FirstOrDefault(s => s != null);
+        var f = (Hx.R(r)?["fsms"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => (string?) x["activeState"] != null);
+        return f == null ? null : ((string?) f["activeState"], (bool?) f["enabled"]);
     }
 
     /// <summary>Puts SceneData changes the game made (the enemy's persistent kill flag) back so the type can be checked again.</summary>

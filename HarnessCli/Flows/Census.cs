@@ -122,6 +122,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             if (alive != null && (string?) row["status"] == "load-failed" && !alive.StartsWith("disconnected") && !alive.StartsWith("status unavailable")) {
                 // Load watchdog: the scene hung the loader (instance stuck in a transition). Abort via to-main-menu (+ the plan's rebring), mark the scene unloadable.
                 row["status"] = "unloadable";
+                row["reason"] = $"hang: {alive}";
                 row["error"] = $"{row["error"]} (watchdog: {alive})";
                 output.WriteLine($"[{instance}] {item.scene} hung the loader ({alive}); recovering (to-main-menu + rebring), scene marked unloadable");
                 var back = FlowContext.ForceRecover != null && await FlowContext.ForceRecover(instance);
@@ -195,10 +196,14 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         var row = new JsonObject { ["scene"] = scene, ["gate"] = gate, ["instance"] = instance, ["at"] = DateTime.UtcNow.ToString("o") };
         var seq = await backend.LatestEventSeq();
         var wd = I("sceneWatchdogMs", 60000); // total budget for scene/load + arriving in the scene
-        var load = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, Math.Min(I("loadTimeoutMs", 60000), wd));
+        var ltm = I("loadTimeoutMs", 60000);
+        if (SlowScenes.Load().ContainsKey(scene)) { wd = Math.Max(wd, I("slowSceneWatchdogMs", 180000)); ltm = Math.Max(ltm, wd); row["slowScene"] = true; }
+        row["timeoutMs"] = wd;
+        var load = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, Math.Min(ltm, wd));
         if (!Hx.Ok(load)) {
             row["status"] = "load-failed";
             row["error"] = Hx.Err(load);
+            row["reason"] = LoadFailReason(Hx.Err(load));
             return row;
         }
 
@@ -206,6 +211,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         if (why != null) {
             row["status"] = "load-failed";
             row["error"] = why;
+            row["reason"] = LoadFailReason(why);
             return row;
         }
 
@@ -273,6 +279,15 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         return row;
     }
 
+    /// <summary>Why a scene did not load: timeout (scene/load or arrival exceeded the budget), scene-not-found, main-menu (instance dropped out) or error.</summary>
+    internal static string LoadFailReason(string? err) {
+        var e = err ?? "";
+        if (e.Contains("scene_not_found", StringComparison.OrdinalIgnoreCase)) return "scene-not-found";
+        if (e.Contains("main menu", StringComparison.OrdinalIgnoreCase)) return "main-menu";
+        if (e.Contains("timeout", StringComparison.OrdinalIgnoreCase) || e.Contains("did not complete", StringComparison.OrdinalIgnoreCase) || e.Contains("not in ", StringComparison.OrdinalIgnoreCase) && e.Contains(" ms", StringComparison.Ordinal)) return "timeout";
+        return "error";
+    }
+
     /// <summary>active | pooled (inactive "(Clone)" instance of an object pool) | inactive.</summary>
     internal static string EntityState(bool active, string? name) => active ? "active" : name != null && name.Contains("(Clone)", StringComparison.Ordinal) ? "pooled" : "inactive";
 
@@ -290,12 +305,12 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         foreach (var (name, node) in scenes) {
             if (node is not JsonObject r) continue;
             if ((string?) r["status"] == "unloadable") {
-                unloadable.Add(new JsonObject { ["scene"] = name, ["error"] = (string?) r["error"] });
+                unloadable.Add(new JsonObject { ["scene"] = name, ["error"] = (string?) r["error"], ["reason"] = (string?) r["reason"] });
                 continue;
             }
 
             if ((string?) r["status"] != "ok") {
-                failed.Add(new JsonObject { ["scene"] = name, ["status"] = (string?) r["status"], ["error"] = (string?) r["error"] });
+                failed.Add(new JsonObject { ["scene"] = name, ["status"] = (string?) r["status"], ["reason"] = (string?) r["reason"], ["error"] = (string?) r["error"] });
                 continue;
             }
 
@@ -408,6 +423,8 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
             full["scenes"] = _scenes.DeepClone();
             Hx.WriteAtomic(_jsonPath, full.ToJsonString(Json.Pretty));
             Hx.WriteAtomic(_mdPath, Markdown(agg));
+            // Remember the latest census for the tools that read it (CensusLocator), unless this is a scratch dir outside the report dir.
+            if (V("out").Length == 0 || Path.GetFullPath(V("out")).StartsWith(Program.ReportDir(), StringComparison.Ordinal)) CensusLocator.Remember(_jsonPath);
             return agg;
         }
     }
@@ -480,8 +497,32 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         sb.AppendLine();
         sb.AppendLine("## Scenes that failed or were not run");
         sb.AppendLine();
-        foreach (var f in (agg["failedScenes"] as JsonArray ?? []).OfType<JsonObject>()) sb.AppendLine($"- {f["scene"]} ({f["status"]}): {Hx.Md((string?) f["error"])}");
+        foreach (var f in (agg["failedScenes"] as JsonArray ?? []).OfType<JsonObject>()) sb.AppendLine($"- {f["scene"]} ({f["status"]}{((string?) f["reason"] is { } rs ? ", reason " + rs : "")}): {Hx.Md((string?) f["error"])}");
         return sb.ToString();
+    }
+}
+
+/// <summary>
+/// Known slow / hanging scenes (scenes/slow-scenes.txt): scene/load timed out at 60 s in census2 or left an instance stuck in EXITING_LEVEL.
+/// Census, entity-type-check candidates and the plan generators skip them unless includeSlow=true (plans: --include-slow); when included they
+/// get the longer slowSceneWatchdogMs (default 180000) instead of sceneWatchdogMs. Root cause of the game hang is not investigated here.
+/// </summary>
+internal static class SlowScenes {
+    public static Dictionary<string, string> Load() {
+        var d = new Dictionary<string, string>(StringComparer.Ordinal);
+        try {
+            foreach (var raw in File.ReadAllLines(CoverageSweep.ResolveSceneFile("slow-scenes.txt"))) {
+                var line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+                var hash = line.IndexOf('#');
+                var name = (hash >= 0 ? line[..hash] : line).Trim().Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (name != null) d[name] = hash >= 0 ? line[(hash + 1)..].Trim() : "slow";
+            }
+        } catch (CliError) {
+            // no list shipped: nothing is skipped
+        }
+
+        return d;
     }
 }
 
@@ -501,6 +542,8 @@ internal static class SceneList {
         } else lines.AddRange(File.ReadAllLines(CoverageSweep.ResolveSceneFile(file)));
         var res = new List<(string, string)>();
         var seen = new HashSet<string>();
+        var slow = inline.Length == 0 && !Hx.BoolVar(vars, "includeSlow", false) ? SlowScenes.Load() : new Dictionary<string, string>();
+        var skippedSlow = new List<string>();
         foreach (var raw in lines) {
             var line = raw.Split('#')[0].Trim();
             if (line.Length == 0) continue;
@@ -512,8 +555,11 @@ internal static class SceneList {
             var scene = parts[0];
             var gate = parts.Length > 1 ? parts[1] : "left1";
             if (scene.Contains(':')) { gate = scene[(scene.IndexOf(':') + 1)..]; scene = scene[..scene.IndexOf(':')]; }
+            if (slow.ContainsKey(scene)) { skippedSlow.Add(scene); continue; }
             if (seen.Add(scene)) res.Add((scene, gate));
         }
+
+        if (skippedSlow.Count > 0) output.WriteLine($"({skippedSlow.Count} known slow/hanging scene(s) skipped: includeSlow=true to include; list in scenes/slow-scenes.txt)");
 
         if (Hx.BoolVar(vars, "includeUnloadable", false) && file != "live") {
             foreach (var raw in File.ReadAllLines(CoverageSweep.ResolveSceneFile("unloadable-scenes.txt"))) {

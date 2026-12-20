@@ -48,8 +48,10 @@ public static class Program {
           harness gen-plan <entity-matrix|boss-matrix|world-matrix|bringup> [options]
               Generate session plans (see README "Comprehensive validation"); common: --pairs A:B,C:D --out FILE.
           harness scenes-gen [instance] [--out DIR] [--census census.json]
-              Regenerate scenes/all-scenes.txt from the game's real loadable (Addressables) scenes and write
-              scenes/census-todo.txt (loadable scenes the census lacks). Needs a running game.
+              Regenerate all-scenes.txt from the game's real loadable (Addressables) scenes and write
+              census-todo.txt (loadable scenes the census lacks) to the generated dir (HARNESS_SCENES_DIR or
+              ~/.local/share/ssmp-harness/scenes), which scene-file lookups prefer over the shipped scenes/. Needs a running game.
+              Census-reading tools (--census, default: the newest census*/census.json or census-latest.txt).
           harness summoner-table [--census census.json] [--format csv|md] [--out FILE]
               Print/export the census "summoners": entity type -> spawned prefabs/types and mechanism.
           harness selftest

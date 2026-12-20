@@ -42,15 +42,19 @@
     { "do": "log", "message": "scene host: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.client}=${${param._}sh.${param.client}.result.isSceneHost}; killer (${param.killer}) = ${${param._}k}" },
     // Spawn parity window (summons/adds): HealthManager objects that appear on the host vs the client until the boss is dead.
     { "do": "spawnParity", "action": "start", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: start", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
-    { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "args": { "name": "${param.bossName}" },
+    { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "saveAs": "${param._}b0", "args": { "name": "${param.bossName}" },
       "print": "result.entities" },
+    // Precondition: a living boss. If it is already dead/destroyed (flag true from an earlier kill) nothing is killed, no boss_defeat_shared is
+    // logged in this run and the later waitEvent would fail misleadingly (session 14: the event of the previous run was found only there).
+    { "do": "assert", "name": "precondition: ${param.bossName} alive on ${${param._}k} (else run boss-start / boss-restore first)",
+      "that": [ { "path": "${param._}b0.result.entities[?isDead=false]", "op": "exists" } ] },
     { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: hit ${param.bossName} until dead (${param.damage} per hit)",
       "args": { "name": "${param.bossName}" },
       "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists" } ],
       "meanwhile": [ { "when": { "path": "result.entities[?isDead=false]", "op": "exists" }, "command": "entities/damage", "maxRuns": "${=${param.hits}}",
                        "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
       "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
-    { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${=${param.spawnParityReport}}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
+    { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${param.spawnParityReport}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
       "print": "data", "timeoutMs": "${=${param.timeoutMs}}" },

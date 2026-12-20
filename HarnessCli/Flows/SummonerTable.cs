@@ -6,7 +6,7 @@ namespace HarnessCli.Flows;
 /// <summary>`harness summoner-table [--census census.json] [--format csv|md] [--out FILE]`: the census "summoners" as CSV (default) or markdown.</summary>
 internal static class SummonerTable {
     public static int Command(Args a) {
-        var path = a.Option("census") ?? Path.Combine(Program.ReportDir(), "census", "census.json");
+        var path = CensusLocator.Resolve(a.Option("census"));
         if (!File.Exists(path)) throw new CliError($"census not found: {path} (run the census first; the summoners come from `entities spawns=true`)");
         var doc = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? throw new CliError("census.json is not an object");
         var text = Render(doc, (a.Option("format") ?? "csv").ToLowerInvariant());

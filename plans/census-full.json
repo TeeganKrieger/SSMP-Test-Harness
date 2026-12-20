@@ -57,9 +57,9 @@
   "steps": [
     {
       "id": "integrity-baseline",
-      "name": "save-integrity baseline",
+      "name": "save-integrity: verify against existing baseline (created only if none)",
       "checkpoint": "save-integrity",
-      "mode": "baseline",
+      "mode": "ensure",
       "instance": "pc-a"
     },
     {

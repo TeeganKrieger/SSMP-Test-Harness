@@ -7,7 +7,8 @@ namespace HarnessCli.Flows;
 /// save-integrity: mode=baseline stores SHA-256 hashes of the PC's save folders (saves/hash default + multiplayer)
 /// server-side; mode=verify hashes again and compares. Any changed / added / removed file in the DEFAULT
 /// (single-player) folder fails; multiplayer-folder changes are listed as info. Bracket a session with it:
-/// `harness flow save-integrity --var mode=baseline` first, `--var mode=verify` last.
+/// `harness flow save-integrity --var mode=baseline` first, `--var mode=verify` last. mode=ensure: verify against the existing baseline,
+/// create one (loudly) only if none exists; generated plans use it so a plan never silently resets the baseline.
 /// </summary>
 internal sealed class SaveIntegrity(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string instance, TextWriter output) {
     private string Var(string name, string def = "") => vars.TryGetValue(name, out var v) && v.Length > 0 ? v : def;
@@ -36,6 +37,15 @@ internal sealed class SaveIntegrity(IHarnessBackend backend, IReadOnlyDictionary
             now[folder] = r["result"]!.DeepClone();
         }
 
+        // mode=ensure (what generated plans use): NEVER silently re-take an existing baseline. Existing baseline -> verify against it; none -> create one, loudly.
+        if (mode == "ensure") {
+            if (File.Exists(file)) mode = "verify";
+            else {
+                output.WriteLine($"!!! NO EXISTING save-integrity baseline for {machine} ({file}): creating one NOW from the CURRENT save folders. Anything changed before this point is NOT detected.");
+                mode = "baseline";
+            }
+        }
+
         if (mode == "baseline") {
             var doc = new JsonObject {
                 ["machine"] = machine, ["instance"] = instance, ["takenAt"] = DateTime.UtcNow.ToString("o"), ["folders"] = now
@@ -46,7 +56,7 @@ internal sealed class SaveIntegrity(IHarnessBackend backend, IReadOnlyDictionary
             return 0;
         }
 
-        if (mode != "verify") throw new CliError("mode must be baseline or verify");
+        if (mode != "verify") throw new CliError("mode must be baseline, verify or ensure");
         if (!File.Exists(file)) throw new CliError($"No baseline {file}; run with --var mode=baseline first");
         var baseline = JsonNode.Parse(await File.ReadAllTextAsync(file))!;
         var def = Compare(baseline["folders"]?["default"], now["default"]);
