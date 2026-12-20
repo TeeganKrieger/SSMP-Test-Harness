@@ -34,10 +34,26 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var baseline = new Dictionary<string, Dictionary<string, bool?>>();
         foreach (var i in all) baseline[i] = await Read(i, mode, keys);
         var probe = clients[0];
+        // Items of scenes that are not loaded have no SceneData entry yet (value null): load the item's scene on the probe first, then read again.
+        // What is still unreadable afterwards is "skipped (not in scene)", reported separately and not a failure.
+        var notInScene = new List<string>();
+        if (mode == "items" && Hx.BoolVar(vars, "loadItemScenes", true)) {
+            var maxLoads = Hx.IntVar(vars, "maxSceneLoads", 8);
+            var missing = keys.Where(k => baseline[probe].GetValueOrDefault(k) == null).GroupBy(k => k.Split('|', 2)[0]).Take(maxLoads).ToList();
+            foreach (var g in missing) {
+                var ld = await Hx.Call(backend, probe, "scene/load", new JsonObject { ["scene"] = g.Key, ["gate"] = V("itemSceneGate", "left1") }, 60000);
+                if (!Hx.Ok(ld) || await Hx.WaitInScene(backend, probe, g.Key, 30000) != null) continue;
+                await Task.Delay(1500, FlowContext.Ct);
+                var again = await Read(probe, mode, g.ToList());
+                foreach (var (k, v) in again) if (v != null) baseline[probe][k] = v;
+            }
+        }
+
         var target = new Dictionary<string, bool>();
         var skipped = new List<string>();
         foreach (var k in keys) {
             if (baseline[probe].TryGetValue(k, out var b) && b != null) target[k] = !b.Value;
+            else if (mode == "items") notInScene.Add(k);
             else skipped.Add(k);
         }
 
@@ -92,10 +108,11 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 lateDone = true;
                 await Task.Delay(2500, FlowContext.Ct);
                 var now = await Read(probe, mode, keys);
+                var classes = SaveClasses.Load(null, null);
                 foreach (var (k, t) in target) {
                     var cur = now.GetValueOrDefault(k);
-                    var ok = mode == "personal" ? cur == baseline[probe].GetValueOrDefault(k) : cur == t;
-                    if (!ok) { lateBad.Add(k); Fail($"{k}: late joiner {probe} has {cur}, expected {(mode == "personal" ? baseline[probe].GetValueOrDefault(k) : t)}"); }
+                    var (expected, rule) = LateExpectation(mode, k, baseline[probe].GetValueOrDefault(k), t, classes);
+                    if (cur != expected) { lateBad.Add(k); Fail($"{k}: late joiner {probe} has {cur}, expected {expected} ({rule})"); }
                 }
             }
         }
@@ -120,6 +137,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var perKeyMs = batchSw.ElapsedMilliseconds / Math.Max(1, keys.Count);
         foreach (var k in keys) {
             var mine = failures.Where(f => f.StartsWith(k + ":", StringComparison.Ordinal)).ToList();
+            if (notInScene.Contains(k)) continue; // skipped (not in scene): no unit, so the ledger does not count it as passed
             var readable = target.ContainsKey(k);
             var pass = readable && mine.Count == 0 && (!rejoin || lateDone);
             var u = new UnitOutcome {
@@ -135,7 +153,8 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
 
         var errs = await Hx.NewErrors(backend, host, seq, 3);
         foreach (var e in errs) res.Issues.Add("host log: " + e);
-        res.Evidence = $"{mode} batch {keys.Count} keys: live {liveOk}/{target.Count}{(rejoin ? $", late-join {(lateDone ? $"{lateOk}/{target.Count}" : "not run")}" : "")}{(skipped.Count > 0 ? $", {skipped.Count} unreadable" : "")}";
+        res.Evidence = $"{mode} batch {keys.Count} keys: live {liveOk}/{target.Count}{(rejoin ? $", late-join {(lateDone ? $"{lateOk}/{target.Count}" : "not run")}" : "")}{(skipped.Count > 0 ? $", {skipped.Count} unreadable" : "")}{(notInScene.Count > 0 ? $", {notInScene.Count} skipped (not in scene)" : "")}";
+        if (notInScene.Count > 0) res.Metrics["skippedNotInScene"] = new JsonArray(notInScene.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
         res.Metrics["keys"] = keys.Count;
         res.Metrics["liveOk"] = liveOk;
         res.Metrics["lateOk"] = lateOk;
@@ -144,6 +163,24 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         output.WriteLine($"{(failures.Count == 0 ? "PASS" : "FAIL")} {res.Evidence}");
         foreach (var f in failures.Take(10)) output.WriteLine("  - " + f);
         return failures.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// What the rejoining player must show for a world flag, per SSMP's merge rule (WorldMerge / save-field-classes.json): or / bundle (and scene
+    /// item bools): own saved value || server value, so a flag the rejoining save already had True stays True whatever the server was set to;
+    /// setonce, session and anything else (host-authoritative): the server value. Personal flags keep their own saved value.
+    /// </summary>
+    internal static (bool? expected, string rule) LateExpectation(string mode, string key, bool? saved, bool server, SaveClasses? classes) {
+        if (mode == "personal") return (saved, "personal: own value");
+        string? merge = mode == "items" ? "or" : classes != null && classes.PlayerData.TryGetValue(key, out var f) ? f.Merge : null;
+        switch (merge) {
+            case "or": case "bundle": case "union": case "max":
+                return (saved == true || server, $"merge {merge}: saved {(saved?.ToString() ?? "?")} || server {server}");
+            case "setonce":
+                return (server, "merge setonce: host value");
+            default:
+                return (server, $"merge {merge ?? "unknown"}: host/server value");
+        }
     }
 
     private static string SceneCmd(string key, bool value) {

@@ -28,6 +28,7 @@ public static class SelfTest {
         SaveGuardPolicyTests();
         EngageTests();
         KillJudgeTests();
+        LateJoinTests();
         NotSyncedTests();
         OverrideDirs();
         OverlayLabels();
@@ -73,6 +74,19 @@ public static class SelfTest {
         Check(HarnessCli.Flows.NotSynced.Reason("?Black_Thread_Core") != null && HarnessCli.Flows.NotSynced.Reason("?Black_Thread_Core_Citadel") != null
               && HarnessCli.Flows.NotSynced.Reason("?MossBone Cocoon") != null && HarnessCli.Flows.NotSynced.Reason("?Music Box Bell 3") != null, "entity matrix: types SSMP deliberately does not sync are excluded with a reason");
         Check(HarnessCli.Flows.NotSynced.Reason("Mossgrub") == null && HarnessCli.Flows.NotSynced.Reason("?Weird") == null, "entity matrix: other types stay in");
+    }
+
+    private static void LateJoinTests() {
+        var c = HarnessCli.Flows.SaveClasses.Load(null, null);
+        Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("items", "S|x", true, false, c).expected == true, "late join: item bool merges OR (saved True, server False -> True)");
+        Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("personal", "k", true, false, c).expected == true, "late join: personal keeps its own value");
+        Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", "unknownFlag", true, false, null).expected == false, "late join: unknown merge = host value");
+        if (c.Loaded) {
+            var orKey = c.PlayerData.Values.First(f => f.Merge == "or" && f.Type == "bool").Name;
+            Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", orKey, true, false, c).expected == true && HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", orKey, false, true, c).expected == true, "late join: OR flag expects saved || server");
+            var sKey = c.PlayerData.Values.First(f => f.Merge == "session" && f.Type == "bool").Name;
+            Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", sKey, true, false, c).expected == false, "late join: session flag expects the server value");
+        }
     }
 
     private static void KillJudgeTests() {
