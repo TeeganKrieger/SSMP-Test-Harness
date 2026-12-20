@@ -125,7 +125,7 @@ ps_run() {
     local script
     script="$(cygpath -w "$STATE/ps/$1")"
     shift
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" "$@" 2>/dev/null | tr -d '\r'
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" "$@" </dev/null 2>/dev/null | tr -d '\r'
 }
 
 # proc_find <exe basename> [instance]  -> lines "pid<TAB>uptime"
