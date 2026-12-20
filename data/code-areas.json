@@ -1,0 +1,51 @@
+{
+  "_comment": "Coarse map unit kind -> SSMP code areas, used by the ledger to decide whether a PASSED unit is stale (`git diff --name-only <passed commit>..HEAD` in the SSMP repo). Globs are relative to the SSMP repo root; ** crosses directories, * does not. Conservative on purpose: any changed file matching `globs` makes every unit of that kind stale; `registry` additionally makes a unit stale when ITS entry in that json file changed (the file alone does not stale everything). Override with ~/.local/share/ssmp-harness/data/code-areas.json.",
+  "version": 1,
+  "kinds": {
+    "entity": {
+      "globs": [
+        "SSMP/Game/Client/Entity/**",
+        "SSMP/Game/Server/ServerEntity*.cs",
+        "SSMP/Networking/Packet/Data/*Entity*.cs",
+        "SSMP/Resource/action-registry.json"
+      ],
+      "registry": {
+        "file": "SSMP/Resource/entity-registry.json",
+        "field": "type"
+      }
+    },
+    "boss": {
+      "globs": [
+        "SSMP/Game/Client/Entity/**",
+        "SSMP/Game/Client/Save/**",
+        "SSMP/Game/Server/Save/**",
+        "SSMP/Game/Server/ServerEntity*.cs",
+        "SSMP/Game/Client/Difficulty/**",
+        "SSMP/Game/Server/Difficulty/**",
+        "SSMP/Resource/save-data.json",
+        "SSMP/Resource/action-registry.json",
+        "SSMP/Resource/entity-registry.json"
+      ]
+    },
+    "world": {
+      "globs": [
+        "SSMP/Game/Client/Save/**",
+        "SSMP/Game/Server/Save/**",
+        "SSMP/Game/Command/Server/WorldDataCommand.cs",
+        "SSMP/Resource/save-data.json",
+        "SSMP/Util/FastTravelJson.cs"
+      ]
+    },
+    "smoke": {
+      "globs": [
+        "SSMP/Game/Client/ClientManager.cs",
+        "SSMP/Game/Client/Save/**",
+        "SSMP/Game/Server/Save/**",
+        "SSMP/Game/Server/ServerManager.cs",
+        "SSMP/Game/Client/Teleport/**",
+        "SSMP/Game/Server/Teleport/**",
+        "SSMP/Networking/**"
+      ]
+    }
+  }
+}

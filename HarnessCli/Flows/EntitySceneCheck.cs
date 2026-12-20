@@ -1,0 +1,366 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+using Check = HarnessCli.Flows.EntityTypeCheck.Check;
+
+namespace HarnessCli.Flows;
+
+/// <summary>
+/// entity-scene-check: several entity types checked in ONE scene load per pair. Load + god + scene host + settle once; then register / sample
+/// (hp, drift, anim, fsm) concurrently for every type; then damage and kill one type at a time (bosses last, they are read-only here).
+/// Per-type results have the same checks and the same report file as <see cref="EntityTypeCheck"/>; a type that cannot be checked here
+/// (not present on arrival, killed by another kill, scene changed under it) is re-checked on its own in another census scene.
+/// </summary>
+internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, TextWriter output) {
+    private string Host = "", Client = "";
+    private string V(string n, string d = "") => Hx.Var(vars, n, d);
+
+    private sealed class T(string type, string rowId) {
+        public string Type = type, RowId = rowId, Name = "", Path = "";
+        public long? Id;
+        public bool Boss, Done, Retry, Revived, Killed;
+        public string? RetryReason;
+        public string Scene = "";
+        public string Entity = "";
+        public List<Check> Checks = new();
+        public JsonObject Info = new();
+        public int Samples, HpDiff, AnimSame, AnimTotal, FsmTotal, FsmClientEnabled, FsmStateSame, FsmStateTotal, DriftSamples;
+        public double MaxDrift, PrevDrift;
+        public string? HpDetail;
+        public readonly List<string?> HostAnim = new(), ClientAnim = new();
+        public JsonObject? Parity;
+        public int RepeatEvents;
+    }
+
+    public async Task<int> Run() {
+        Host = V("hostInstance", "pc-a");
+        Client = V("clientInstance", "pc-a-2");
+        var scene = V("scene");
+        var gate = V("gate", "left1");
+        var types = Hx.ListVar(vars, "types");
+        if (scene.Length == 0 || types.Count == 0) throw new CliError("entity-scene-check needs --var scene=<scene> --var types=A,B,C");
+        var rowIds = Hx.ListVar(vars, "rowIds");
+        var res = FlowContext.Result;
+        var connected = await Hx.Connected(backend);
+        foreach (var i in new[] { Host, Client }) if (!connected.Contains(i)) throw new CliError($"instance {i} not connected (connected: {string.Join(", ", connected)})");
+
+        var census = CensusLocator.Resolve(V("census"));
+        var censusScene = File.Exists(census) ? (JsonNode.Parse(File.ReadAllText(census))?["scenes"]?[scene] as JsonObject) : null;
+        var censusEnts = (censusScene?["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var states = types.Select((t, i) => new T(t, i < rowIds.Count ? rowIds[i] : "ent-" + t)).ToList();
+        foreach (var t in states) {
+            var best = censusEnts.Where(e => EntityTypeCheck.Matches(e, t.Type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false).OrderByDescending(e => (bool?) e["registered"] == true).FirstOrDefault();
+            t.Path = (string?) best?["path"] ?? "";
+            t.Name = (string?) best?["name"] ?? "";
+            t.Scene = scene;
+        }
+
+        var sw = Stopwatch.StartNew();
+        var batchInfo = new JsonObject { ["scene"] = scene };
+        lock (EntityTypeCheck.Busy) EntityTypeCheck.Busy.Add(scene);
+        try {
+            await RunBatch(states, scene, gate, batchInfo);
+        } finally {
+            lock (EntityTypeCheck.Busy) EntityTypeCheck.Busy.Remove(scene);
+        }
+
+        foreach (var t in states.Where(x => x.Retry)) {
+            output.WriteLine($"  {t.Type}: {t.RetryReason}; checking it on its own in another scene");
+            var sv = new Dictionary<string, string>(vars, StringComparer.Ordinal) { ["type"] = t.Type, ["skipScene"] = scene, ["preferScene"] = "", ["scene"] = "", ["entityPath"] = "", ["entityName"] = "" };
+            var (checks, info, sc, entity, noScene) = await new EntityTypeCheck(backend, sv, output).CheckType(t.Type);
+            t.Retry = false;
+            if (noScene) {
+                t.Checks = [new Check("present", false, $"{t.RetryReason}; no other census scene has this type")];
+                t.Info = new JsonObject();
+            } else {
+                t.Checks = checks;
+                t.Info = info ?? new JsonObject();
+                t.Scene = sc;
+                t.Entity = entity;
+            }
+        }
+
+        var passN = 0;
+        foreach (var t in states) {
+            var failed = t.Checks.Where(c => !c.Pass && !c.Skipped).ToList();
+            var ok = failed.Count == 0 && t.Checks.Count > 0;
+            var fps = t.Info["fps"] ?? batchInfo["fps"];
+            var evidence = $"{t.Type} @ {t.Scene}: {EntityTypeCheck.LineOf(t.Checks)}{(fps != null ? $" fps {fps["host"]}/{fps["client"]}" : "")}";
+            if (t.Info["fps"] == null && fps != null) t.Info["fps"] = fps.DeepClone();
+            var path = EntityTypeCheck.WriteReport(Host, Client, t.Type, t.Scene, t.Checks, t.Info, ok);
+            var u = new UnitOutcome { Id = "entity:" + t.Type, RowId = t.RowId, Name = t.Type, Pass = ok, DurationMs = sw.ElapsedMilliseconds / states.Count, Evidence = evidence, Checks = EntityTypeCheck.ChecksJson(t.Checks), Scene = t.Scene, ReportPath = path };
+            foreach (var f in failed) { u.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); res.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); }
+            res.Units.Add(u);
+            if (ok) passN++;
+            output.WriteLine($"{(ok ? "PASS" : "FAIL")} {evidence}");
+            foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
+        }
+
+        res.Metrics["fps"] = batchInfo["fps"]?.DeepClone();
+        res.Metrics["scene"] = scene;
+        res.Evidence = $"{states.Count} type(s) @ {scene}: {passN} pass, {states.Count - passN} fail ({sw.Elapsed.TotalSeconds:0} s)";
+        return passN == states.Count ? 0 : 1;
+    }
+
+    private async Task<List<JsonObject>> ListAll(string instance) {
+        var r = await Hx.Call(backend, instance, "entities", new JsonObject { ["details"] = true, ["includeInactive"] = true, ["includeDead"] = true }, 20000);
+        if (!Hx.Ok(r)) return [];
+        var list = (Hx.R(r)?["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        list.AddRange((Hx.R(r)?["destroyed"] as JsonArray ?? []).OfType<JsonObject>());
+        return list;
+    }
+
+    private async Task<(string? state, bool? enabled)?> ControlState(string instance, long? id) {
+        if (id == null) return null;
+        var r = await Hx.Call(backend, instance, "fsm/list", new JsonObject { ["ssmpId"] = id, ["fsm"] = "Control" }, 10000);
+        if (!Hx.Ok(r)) return null;
+        var f = (Hx.R(r)?["fsms"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => (string?) x["activeState"] != null);
+        return f == null ? null : ((string?) f["activeState"], (bool?) f["enabled"]);
+    }
+
+    private void RetryAll(List<T> ts, string why) {
+        foreach (var t in ts) { t.Retry = true; t.RetryReason = why; t.Checks.Clear(); }
+    }
+
+    private async Task RunBatch(List<T> ts, string scene, string gate, JsonObject batchInfo) {
+        var seq = await backend.LatestEventSeq();
+        var loadMs = Hx.IntVar(vars, "loadTimeoutMs", 60000);
+        var both = new[] { Host, Client };
+        var loads = await Task.WhenAll(both.Select(async i => (i, r: await Hx.Call(backend, i, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, loadMs))));
+        foreach (var (i, l) in loads) if (!Hx.Ok(l)) { RetryAll(ts, $"{i} load of {scene} failed: {Hx.Err(l)}"); return; }
+        var waits = await Task.WhenAll(both.Select(async i => (i, why: await Hx.WaitInScene(backend, i, scene, 30000))));
+        foreach (var (i, why) in waits) if (why != null) { RetryAll(ts, $"{i}: {why}"); return; }
+
+        if (Hx.BoolVar(vars, "god", true)) await Task.WhenAll(both.Select(i => Hx.Call(backend, i, "hero/godmode", new JsonObject { ["on"] = true }, 10000)));
+        // Exactly one scene host, SSMP connected on both.
+        string? sceneHost = null;
+        var connectedBoth = true;
+        for (var n = 0; n < 30 && sceneHost == null; n++) {
+            var sts = await Task.WhenAll(both.Select(async i => (i, st: await Hx.Call(backend, i, "ssmp/status", null, 10000))));
+            var hosts = new List<string>();
+            connectedBoth = true;
+            foreach (var (i, st) in sts) {
+                if ((bool?) Hx.R(st)?["connected"] != true) connectedBoth = false;
+                if ((bool?) Hx.R(st)?["isSceneHost"] == true) hosts.Add(i);
+            }
+
+            if (hosts.Count == 1 && connectedBoth) sceneHost = hosts[0];
+            else await Task.Delay(500, FlowContext.Ct);
+        }
+
+        batchInfo["sceneHost"] = sceneHost;
+        foreach (var t in ts) {
+            t.Info["scene"] = scene;
+            t.Info["sceneHost"] = sceneHost;
+            t.Checks.Add(new Check("session", sceneHost != null, sceneHost != null ? $"scene host {sceneHost}" : connectedBoth ? "no unique scene host within 15 s" : "SSMP not connected on both instances"));
+            if (sceneHost == null) t.Done = true;
+        }
+
+        if (sceneHost == null) return;
+        await Task.Delay(Hx.IntVar(vars, "settleMs", 2000), FlowContext.Ct);
+
+        var snap = $"esc-{DateTime.UtcNow:HHmmss}";
+        await Task.WhenAll(both.Select(i => Hx.Call(backend, i, "scenedata/get", new JsonObject { ["diff"] = "snapshot", ["snapshot"] = snap }, 20000)));
+        var lists = await Task.WhenAll(both.Select(ListAll));
+        var hostEnts = lists[0];
+        var clientEnts = lists[1];
+        foreach (var t in ts) {
+            var target = (t.Path.Length > 0 ? hostEnts.FirstOrDefault(e => (string?) e["path"] == t.Path && (bool?) e["isDead"] != true) : null) ??
+                         hostEnts.FirstOrDefault(e => EntityTypeCheck.Matches(e, t.Type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false);
+            if (target == null) { t.Retry = true; t.RetryReason = "entity not present/alive in the scene on arrival (already killed?)"; t.Checks.Clear(); continue; }
+            t.Name = (string?) target["name"] ?? "";
+            t.Path = (string?) target["path"] ?? "";
+            t.Id = Hx.Long(target["ssmpId"]);
+            t.Entity = $"{t.Name} id={t.Id?.ToString() ?? "-"} {(string?) target["ssmpType"]}";
+            t.Info["entity"] = t.Entity;
+            t.Boss = (bool?) target["isBossGuess"] == true && !Hx.BoolVar(vars, "allowBoss", false);
+            var cTarget = EntityTypeCheck.Find(clientEnts, t.Id, t.Path);
+            var regHost = t.Id != null;
+            var regClient = cTarget != null && Hx.Long(cTarget["ssmpId"]) != null;
+            t.Checks.Add(new Check("registered", regHost && regClient && Hx.Long(cTarget!["ssmpId"]) == t.Id,
+                regHost ? (cTarget == null ? "host has ssmpId but the client has no such entity" : $"host id {t.Id}, client id {cTarget["ssmpId"]}") : "no ssmpId on the host: entity type is not registered with SSMP"));
+            if (!regHost || cTarget == null) { t.Info["clientHas"] = cTarget != null; t.Done = true; }
+        }
+
+        var live = ts.Where(t => !t.Done && !t.Retry).ToList();
+        if (live.Count > 0) {
+            await Observe(live, sceneHost, batchInfo);
+            await KillPhase(live, scene, seq);
+        }
+
+        var errs = await Hx.NewErrors(backend, Host, seq, 4);
+        errs.AddRange(await Hx.NewErrors(backend, Client, seq, 4));
+        if (errs.Count > 0) foreach (var t in ts) t.Info["logErrors"] = new JsonArray(errs.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+        if (Hx.BoolVar(vars, "restore", true)) await Task.WhenAll(both.Select(i => Hx.Call(backend, i, "scenedata/restore", new JsonObject { ["snapshot"] = snap, ["scene"] = scene }, 20000)));
+    }
+
+    /// <summary>hp / drift / anim / FSM of every live type, sampled together: two entity lists per sample, FSM states every fsmEvery-th sample.</summary>
+    private async Task Observe(List<T> live, string sceneHost, JsonObject batchInfo) {
+        var observeMs = Hx.IntVar(vars, "observeMs", 4000);
+        var sampleMs = Math.Max(250, Hx.IntVar(vars, "sampleMs", 500));
+        var fsmEvery = Math.Max(1, Hx.IntVar(vars, "fsmEvery", 2));
+        var animWindow = Math.Max(3, (int) Math.Ceiling(Hx.IntVar(vars, "animWindowMs", 3000) / (double) sampleMs));
+        var tol = double.TryParse(V("driftTolerance", "1.5"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var tl) ? tl : 1.5;
+        var nonSceneHost = sceneHost == Host ? Client : Host;
+        var gate = new SemaphoreSlim(6);
+        double? fpsH = null, fpsC = null;
+        var sw = Stopwatch.StartNew();
+        for (var n = 0; sw.ElapsedMilliseconds < observeMs || n < 2; n++) {
+            var tick = sw.ElapsedMilliseconds;
+            var lists = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
+            var paired = new List<(T t, JsonObject h, JsonObject c)>();
+            foreach (var t in live) {
+                var h = EntityTypeCheck.Find(lists[0], t.Id, t.Path);
+                var cl = EntityTypeCheck.Find(lists[1], t.Id, t.Path);
+                if (h == null || cl == null) continue;
+                paired.Add((t, h, cl));
+                t.Samples++;
+                var hh = Hx.Num(h["hp"]);
+                var ch = Hx.Num(cl["hp"]);
+                if (hh != null && ch != null && Math.Abs(hh.Value - ch.Value) > 0.01) { t.HpDiff++; t.HpDetail = $"host hp {hh} vs client hp {ch}"; }
+                var d = EntityTypeCheck.Dist(h, cl);
+                t.MaxDrift = Math.Max(t.MaxDrift, d);
+                if (d > tol && t.PrevDrift > tol) t.DriftSamples++;
+                t.PrevDrift = d;
+                string? ah = (string?) h["anim"], ac = (string?) cl["anim"];
+                if (ah != null || ac != null) {
+                    t.HostAnim.Add(ah); t.ClientAnim.Add(ac);
+                    if (t.HostAnim.Count > animWindow) { t.HostAnim.RemoveAt(0); t.ClientAnim.RemoveAt(0); }
+                    t.AnimTotal++;
+                    if (ah == ac || (ac != null && t.HostAnim.Contains(ac)) || (ah != null && t.ClientAnim.Contains(ah))) t.AnimSame++;
+                }
+            }
+
+            if (n % fsmEvery == 0) {
+                await Task.WhenAll(paired.Select(async p => {
+                    await gate.WaitAsync(FlowContext.Ct);
+                    try {
+                        var fh = ControlState(Host, p.t.Id);
+                        var fc = ControlState(Client, p.t.Id);
+                        var (a, b) = (await fh, await fc);
+                        if (a == null || b == null) return;
+                        lock (p.t) {
+                            p.t.FsmTotal++;
+                            if ((nonSceneHost == Host ? a.Value.enabled : b.Value.enabled) == true) p.t.FsmClientEnabled++;
+                            p.t.FsmStateTotal++; if (a.Value.state == b.Value.state) p.t.FsmStateSame++;
+                        }
+                    } finally { gate.Release(); }
+                }));
+            }
+
+            if (fpsH == null && sw.ElapsedMilliseconds > observeMs / 2) {
+                var f = await Task.WhenAll(new[] { Host, Client }.Select(i => Hx.Call(backend, i, "perf", null, 10000)));
+                fpsH = Hx.Num(Hx.R(f[0])?["fpsAvg"]);
+                fpsC = Hx.Num(Hx.R(f[1])?["fpsAvg"]);
+            }
+
+            var left = sampleMs - (sw.ElapsedMilliseconds - tick);
+            if (left > 0 && sw.ElapsedMilliseconds < observeMs) await Task.Delay((int) left, FlowContext.Ct);
+        }
+
+        var fps = new JsonObject { ["host"] = fpsH != null ? Math.Round(fpsH.Value) : null, ["client"] = fpsC != null ? Math.Round(fpsC.Value) : null };
+        batchInfo["fps"] = fps;
+        foreach (var t in live) {
+            t.Info["fps"] = fps.DeepClone();
+            t.Info["samples"] = t.Samples; t.Info["maxDrift"] = Math.Round(t.MaxDrift, 2);
+            t.Checks.Add(new Check("samples", t.Samples >= 2, $"{t.Samples} paired sample(s) in {observeMs} ms"));
+            t.Checks.Add(new Check("hp", t.HpDiff == 0, t.HpDetail ?? $"equal in {t.Samples} samples"));
+            t.Checks.Add(new Check("drift", t.DriftSamples == 0, $"max {Hx.F(t.MaxDrift)} units, {t.DriftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
+            t.Checks.Add(t.AnimTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", t.AnimSame * 5 >= t.AnimTotal, $"same clip (within {animWindow} samples) in {t.AnimSame}/{t.AnimTotal} samples"));
+            // fsm: only the scene host runs an entity's FSMs; the other player's clone must NOT run its Control FSM (state equality is information only). See EntityTypeCheck.
+            t.Checks.Add(t.FsmTotal == 0 ? new Check("fsm", true, "no Control FSM", true)
+                : new Check("fsm", t.FsmClientEnabled * 2 <= t.FsmTotal, $"non-scene-host ({nonSceneHost}) Control FSM enabled in {t.FsmClientEnabled}/{t.FsmTotal} samples (expected disabled); info: states equal in {t.FsmStateSame}/{t.FsmStateTotal} (not expected to match)"));
+        }
+    }
+
+    /// <summary>One type at a time: client hits by 1, then kills; spawn parity window around it. Bosses last (and read-only), types that may change the scene last.</summary>
+    private async Task KillPhase(List<T> live, string scene, long seq) {
+        var postKillMs = Hx.IntVar(vars, "postKillMs", 1500);
+        var sceneChanged = false;
+        foreach (var t in live.OrderBy(x => x.Boss).ThenBy(x => x.Type, StringComparer.Ordinal)) {
+            if (sceneChanged) { t.Retry = true; t.RetryReason = "the scene changed during an earlier kill"; t.Checks.Clear(); continue; }
+            if (t.Boss) {
+                t.Checks.Add(new Check("damage", true, "boss: use boss-matrix (allowBoss=true to hit it here)", true));
+                t.Checks.Add(new Check("kill", true, "boss", true));
+                t.Checks.Add(new Check("spawn-parity", true, "boss: read-only here", true));
+                continue;
+            }
+
+            var now = EntityTypeCheck.Find(await ListAll(Host), t.Id, t.Path);
+            if (EntityTypeCheck.IsDead(now)) { t.Retry = true; t.RetryReason = "the entity died before its turn (killed by another check?)"; t.Checks.Clear(); continue; }
+            SpawnParity? parity = Hx.BoolVar(vars, "spawnParity", true) ? new SpawnParity(backend, [Host, Client], censusPath: V("census").Length > 0 ? V("census") : null) : null;
+            if (parity != null) await parity.Start();
+            var hp0 = Hx.Num(now?["hp"]) ?? 0;
+            if (hp0 <= 1) t.Checks.Add(new Check("damage", true, $"hp {hp0}: the kill step covers it", true));
+            else {
+                var hit = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = t.Id, ["amount"] = 1 }, 15000);
+                if (!Hx.Ok(hit)) t.Checks.Add(new Check("damage", false, "client hit failed: " + Hx.Err(hit)));
+                else {
+                    var after = Hx.Num(Hx.R(hit)?["hpAfter"]) ?? hp0 - 1;
+                    if (after >= hp0) t.Checks.Add(new Check("damage", true, $"hit did not lower hp ({hp0}->{after}): invulnerable/armoured", true));
+                    else {
+                        double? hostHp = null, clientHp = null;
+                        for (var n = 0; n < 12; n++) {
+                            var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
+                            hostHp = Hx.Num(EntityTypeCheck.Find(l[0], t.Id, t.Path)?["hp"]);
+                            clientHp = Hx.Num(EntityTypeCheck.Find(l[1], t.Id, t.Path)?["hp"]);
+                            if (hostHp != null && Math.Abs(hostHp.Value - after) < 0.01 && clientHp != null && Math.Abs(clientHp.Value - after) < 0.01) break;
+                            await Task.Delay(300, FlowContext.Ct);
+                        }
+
+                        t.Checks.Add(new Check("damage", hostHp != null && Math.Abs(hostHp.Value - after) < 0.01, $"client hit {hp0}->{after}; host hp {hostHp}, client hp {clientHp}"));
+                    }
+                }
+            }
+
+            var kill = await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = t.Id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
+            if (!Hx.Ok(kill)) t.Checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
+            else {
+                bool hd = false, cd = false;
+                for (var n = 0; n < 25 && !(hd && cd); n++) {
+                    var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
+                    hd = EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[0], t.Id, t.Path));
+                    cd = EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[1], t.Id, t.Path));
+                    if (!(hd && cd)) await Task.Delay(300, FlowContext.Ct);
+                }
+
+                t.Killed = true;
+                t.Checks.Add(new Check("kill", hd && cd, $"dead on host {hd}, on client {cd} (killed by {Client})"));
+            }
+
+            // Spawns right after the kill (death effects, summons) belong to this type's window.
+            if (t.Killed) await Task.Delay(postKillMs, FlowContext.Ct);
+            if (parity != null) t.Parity = await parity.Stop(Host, Client);
+            // Did anything leave the scene (a kill can trigger a transition)? Then the remaining types are re-checked on their own.
+            foreach (var i in new[] { Host, Client }) {
+                var g = Hx.R(await Hx.Call(backend, i, "status", null, 10000))?["game"];
+                if ((string?) g?["scene"] != scene || (bool?) g?["isInSceneTransition"] == true) sceneChanged = true;
+            }
+        }
+
+        // No repeated death / revival: one wait for everyone killed.
+        var killed = live.Where(t => t.Killed && !t.Retry).ToList();
+        if (killed.Count > 0) {
+            await Task.Delay(Hx.IntVar(vars, "repeatWaitMs", 2000), FlowContext.Ct);
+            var events = new List<JsonObject>();
+            foreach (var i in new[] { Host, Client }) {
+                var ev = await backend.Events(i, seq, 1000, "ssmp-test");
+                events.AddRange((ev["events"] as JsonArray ?? []).OfType<JsonObject>().Where(e => (string?) e["name"] == "entity_repeated_death"));
+            }
+
+            string? Obj(JsonObject e) => (string?) e["object"] ?? (string?) e["data"]?["object"] ?? (string?) e["fields"]?["object"];
+            var unattributed = events.Count(e => Obj(e) == null || !killed.Any(t => Obj(e) == t.Name));
+            var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
+            foreach (var t in killed) {
+                var repeats = events.Count(e => Obj(e) == t.Name) + unattributed;
+                var revived = !EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[0], t.Id, t.Path)) || !EntityTypeCheck.IsDead(EntityTypeCheck.Find(l[1], t.Id, t.Path));
+                t.Checks.Add(new Check("no-repeat-death", repeats == 0 && !revived, $"{repeats} entity_repeated_death event(s){(revived ? ", entity alive again" : "")}"));
+            }
+        }
+
+        foreach (var t in live.Where(x => x.Parity != null && !x.Retry)) {
+            t.Info["spawnParity"] = t.Parity!.DeepClone();
+            t.Checks.Add(new Check("spawn-parity", (bool?) t.Parity["ok"] == true, SpawnParity.Summary(t.Parity)));
+        }
+    }
+}

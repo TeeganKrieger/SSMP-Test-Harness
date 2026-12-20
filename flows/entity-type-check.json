@@ -13,7 +13,7 @@
   "builtin": "entity-type-check",
   "multiInstance": true,
   "description": "One entity type, host + client in a census scene: registered, hp, drift, anim/FSM, damage and kill by the client, no repeated death.",
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "type": "", "census": "", "scene": "", "preferScene": "", "gate": "left1", "entityPath": "", "entityName": "",
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "type": "", "census": "", "scene": "", "preferScene": "", "skipScene": "", "gate": "left1", "entityPath": "", "entityName": "",
             "observeMs": "10000", "sampleMs": "1000", "driftTolerance": "1.5", "god": "true", "tries": "3", "settleMs": "3000", "loadTimeoutMs": "60000",
-            "allowBoss": "false", "restore": "true" }
+            "allowBoss": "false", "animWindowMs": "3000", "restore": "true" }
 }

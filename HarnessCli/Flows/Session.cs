@@ -39,6 +39,12 @@ internal sealed class Session {
     private readonly SemaphoreSlim _checkpointGate = new(1, 1);
     private bool _retryFailed;
     private HashSet<string>? _only;
+    // results ledger (null with --no-ledger / dry run) and what this session recorded
+    private LedgerStore? _ledger;
+    private Provenance _prov = new(null, null, null, null);
+    private bool _noSkipUp;
+    private readonly Dictionary<string, List<string>> _unitSteps = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unitDone = new(StringComparer.Ordinal);
     /// <summary>Steps whose flow keeps its own per-item state (census): --retry-failed re-runs them even when finished, so they retry their failed items.</summary>
     private readonly HashSet<string> _itemRetrySteps = new();
 
@@ -67,6 +73,15 @@ internal sealed class Session {
         var text = File.ReadAllText(planPath);
         _plan = JsonNode.Parse(text, documentOptions: new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
                 ?? throw new UsageException("plan must be a JSON object");
+        if (a.Option("tier") is { } tierOpt) {
+            // Regenerate the plan for another tier from the arguments gen-plan stored in it (the batches depend on what is selected).
+            if (_plan["generator"] is not JsonObject gen) throw new UsageException("--tier needs a plan made by `harness gen-plan` (this plan has no generator); regenerate it with gen-plan --tier " + tierOpt);
+            var argv = (gen["argv"] as JsonArray ?? []).Select(x => x!.ToString()).ToList();
+            argv.Add("--tier"); argv.Add(tierOpt);
+            if (a.Option("pairs") is { } po) { argv.Add("--pairs"); argv.Add(po); }
+            _plan = PlanGen.Build(new Args(argv));
+        }
+
         var name = (string?) _plan["name"] ?? Path.GetFileNameWithoutExtension(planPath);
         foreach (var (k, v) in _plan["vars"] as JsonObject ?? new JsonObject()) _vars[k] = Str(v);
         foreach (var kv in a.Options("var")) {
@@ -110,6 +125,26 @@ internal sealed class Session {
             return 0;
         }
 
+        _noSkipUp = a.Flag("no-skip-up");
+        if (!a.Flag("no-ledger")) {
+            _ledger = LedgerStore.Open(a.Option("ledger"));
+            string? plugin = null;
+            try {
+                var first = (_plan["instances"] as JsonArray)?.FirstOrDefault()?.ToString();
+                plugin = (string?) (await backend.Instances()).OfType<JsonObject>().FirstOrDefault(i => (string?) i["instance"] == first)?["hello"]?["harnessCommit"];
+            } catch (Exception e) when (e is HttpRequestException or HubException) {
+                // no daemon info: provenance without the plugin commit
+            }
+
+            _prov = new Provenance(GitChangeSource.Locate(a.Option("ssmp-repo"))?.Head ?? (string?) _plan["tier"]?["ssmpHead"], SSMPTestHarness.Shared.BuildInfo.Commit, plugin, name + " " + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm"));
+        }
+
+        foreach (var st1 in steps) if ((string?) st1["ledgerUnit"] is { } lu) { if (!_unitSteps.TryGetValue(lu, out var l)) _unitSteps[lu] = l = []; l.Add((string) st1["id"]!); }
+        if (_plan["tier"] is JsonObject tm) {
+            output.WriteLine($"tier {tm["name"]}: {tm["selected"]} unit(s) to run, {tm["skipped"]} skipped; estimated {tm["estimateMinutes"]} min (a full run is about {tm["fullEstimateMinutes"]} min; skipping saves about {tm["skippedMinutes"]} min)" +
+                             $"{(tm["byReason"] is JsonObject br && br.Count > 0 ? " [" + string.Join(", ", br.Select(kv => $"{kv.Value} {kv.Key}")) + "]" : "")}");
+        }
+
         if (a.Flag("resume") && File.Exists(_statePath)) {
             _state = (JsonNode.Parse(File.ReadAllText(_statePath)) as JsonObject)!;
             if ((string?) _state["planHash"] != hash && !a.Flag("force")) throw new CliError($"state file {_statePath} belongs to a different plan version ({_state["planHash"]} vs {hash}); --force to resume anyway");
@@ -117,9 +152,10 @@ internal sealed class Session {
             _out.WriteLine($"resuming {name}: {((JsonObject) _state["steps"]!).Count(kv => Terminal.Contains((string?) kv.Value?["status"] ?? ""))} step(s) already finished; dead instances: {(_dead.Count == 0 ? "none" : string.Join(",", _dead))}");
         } else {
             if (File.Exists(_statePath)) File.Move(_statePath, _statePath + ".bak", true);
-            _state = new JsonObject { ["plan"] = name, ["planHash"] = hash, ["startedAt"] = DateTime.UtcNow.ToString("o"), ["vars"] = JsonSerializeVars(), ["dead"] = new JsonArray(), ["steps"] = new JsonObject() };
+            _state = new JsonObject { ["plan"] = name, ["planHash"] = hash, ["startedAt"] = DateTime.UtcNow.ToString("o"), ["vars"] = JsonSerializeVars(), ["dead"] = new JsonArray(), ["steps"] = new JsonObject(), ["units"] = new JsonObject() };
         }
 
+        _state["units"] ??= new JsonObject();
         _total = steps.Count;
         _planName = name;
         var sw = Stopwatch.StartNew();
@@ -147,7 +183,7 @@ internal sealed class Session {
         Save();
         WriteReports(sw.Elapsed);
         var counts = Counts();
-        _out.WriteLine($"session {name}: {counts}; report {_reportBase}.md");
+        _out.WriteLine($"session {name}: {counts}{(UnitsSummary() is { Length: > 0 } us2 ? "; " + us2 : "")}; report {_reportBase}.md");
         OverlayLabel.Set(_backend, null, new JsonObject {
             ["title"] = name, ["phase"] = $"Session finished: {counts}", ["description"] = null, ["eta"] = null,
             ["progress"] = $"{_total}/{_total}", ["toast"] = $"Session {name} finished: {counts}", ["toastSeconds"] = 20
@@ -291,6 +327,13 @@ internal sealed class Session {
         var timeoutMs = (int?) step["timeoutMs"] ?? _defaultTimeoutMs;
         var recover = (bool?) step["recover"] ?? _recoverDefault;
         var sw = Stopwatch.StartNew();
+        if ((bool?) step["skipIfUp"] == true && !_noSkipUp && await AlreadyUp(step) is { } upNote) {
+            // Reuse the joined session: no main-menu round trip, no re-join (--no-skip-up forces the bring-up).
+            Finish(raw, unit, "pass", sw.ElapsedMilliseconds, upNote, [], null, null);
+            lock (_lock) _executed++;
+            return false;
+        }
+
         var st = StepState(id);
         lock (_lock) {
             st["status"] = "running";
@@ -303,7 +346,7 @@ internal sealed class Session {
         for (var attempt = 0; ; attempt++) {
             var (status, fr) = await Execute(step, local, timeoutMs, ct);
             if (status == "pass" || !recover || instances.Count == 0) {
-                Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt);
+                Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt, fr.Units);
                 lock (_lock) _executed++;
                 return false;
             }
@@ -312,18 +355,33 @@ internal sealed class Session {
             var nowDead = instances.Where(_dead.Contains).ToList();
             if (nowDead.Count > 0) {
                 fr.Issues.Add($"recovery: instance(s) {string.Join(",", nowDead)} marked dead");
-                Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt);
+                Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt, fr.Units);
                 lock (_lock) _executed++;
                 return true;
             }
 
             if (attempt >= ((int?) step["retries"] ?? 1) || !rec) {
-                Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt);
+                Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt, fr.Units);
                 lock (_lock) _executed++;
                 return false;
             }
 
             _out.WriteLine($"       {id}: recovered, retrying once");
+        }
+    }
+
+    /// <summary>A host/join bring-up step whose instance is already in gameplay with SSMP connected (hosting, for the host): the note to report, else null.</summary>
+    private async Task<string?> AlreadyUp(JsonObject step) {
+        try {
+            var inst = (string?) step["instance"];
+            if (string.IsNullOrEmpty(inst)) return null;
+            if (await Health(inst) != null) return null;
+            var st = await Hx.Call(_backend, inst, "ssmp/status", null, 10000);
+            if (!Hx.Ok(st) || (bool?) Hx.R(st)?["connected"] != true) return null;
+            if ((string?) step["flow"] == "host" && (bool?) Hx.R(st)?["hostingServer"] != true) return null;
+            return $"already up ({inst} {((string?) step["flow"] == "host" ? "hosting" : "connected")}): bring-up skipped";
+        } catch (Exception e) when (e is HttpRequestException or HubException or OperationCanceledException) {
+            return null;
         }
     }
 
@@ -511,7 +569,7 @@ internal sealed class Session {
     }
 
     // --- results -----------------------------------------------------------------------------------------------------
-    private void Finish(JsonObject raw, Unit? unit, string status, long ms, string? evidence, List<string> issues, string? report, JsonObject? metrics, int attempts = 0) {
+    private void Finish(JsonObject raw, Unit? unit, string status, long ms, string? evidence, List<string> issues, string? report, JsonObject? metrics, int attempts = 0, List<UnitOutcome>? units = null) {
         var id = (string) raw["id"]!;
         var st = StepState(id);
         lock (_lock) {
@@ -532,9 +590,61 @@ internal sealed class Session {
             var done = ((JsonObject) _state["steps"]!).Count(kv => Terminal.Contains((string?) kv.Value?["status"] ?? ""));
             _out.WriteLine($"[{done,3}/{_total}] {tag} {(unit != null ? unit.Name + " " : "")}{Hx.Trunc((string?) raw["name"] ?? id, 30),-30} {ms / 1000.0,5:0.0}s  {Hx.Trunc(evidence, 110)}");
             if (status is "fail" or "timeout" or "error") foreach (var iss in issues.Take(2)) _out.WriteLine($"           ! {Hx.Trunc(iss, 150)}");
+            // Per-unit rows (entity types of a scene batch, ...): same row shape as one step per unit, printed and kept in the state/report.
+            var rows = new JsonArray();
+            foreach (var u in units ?? []) {
+                if (u.RowId == null) continue;
+                rows.Add(new JsonObject { ["id"] = u.RowId, ["unit"] = u.Id, ["name"] = u.Name, ["status"] = u.Pass ? "pass" : "fail", ["durationMs"] = u.DurationMs, ["evidence"] = u.Evidence,
+                    ["issues"] = new JsonArray(u.Issues.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["report"] = u.ReportPath, ["scene"] = u.Scene });
+                _out.WriteLine($"           {(u.Pass ? "PASS" : "FAIL")} {Hx.Trunc(u.Evidence, 130)}");
+                if (!u.Pass) foreach (var iss in u.Issues.Take(2)) _out.WriteLine($"             ! {Hx.Trunc(iss, 150)}");
+            }
+
+            st["rows"] = rows;
+            if (status is "pass" or "fail") foreach (var u in units ?? []) NoteUnit(u.Id, u.Pass, u.DurationMs, u, raw);
+            NoteStepUnit(raw);
         }
 
         Save();
+    }
+
+    /// <summary>A unit finished (call under _lock): remember it in the state and append it to the ledger.</summary>
+    private void NoteUnit(string unitId, bool pass, long ms, UnitOutcome? outcome, JsonObject raw) {
+        ((JsonObject) _state["units"]!)[unitId] = new JsonObject { ["pass"] = pass, ["durationMs"] = ms };
+        if (_ledger == null) return;
+        try {
+            _ledger.Record(outcome ?? new UnitOutcome { Id = unitId, Name = unitId, Pass = pass, DurationMs = ms }, _prov);
+        } catch (Exception e) when (e is IOException or CliError or UnauthorizedAccessException) {
+            _out.WriteLine($"       ledger: could not record {unitId}: {e.Message}");
+        }
+    }
+
+    /// <summary>Steps tagged with "ledgerUnit" make one unit (e.g. a boss/killer group, the join check): recorded once all its steps are final.</summary>
+    private void NoteStepUnit(JsonObject raw) {
+        if ((string?) raw["ledgerUnit"] is not { } unit || _unitDone.Contains(unit) || !_unitSteps.TryGetValue(unit, out var ids)) return;
+        var steps = (JsonObject) _state["steps"]!;
+        string Status(string id) => (string?) (steps[id] as JsonObject)?["status"] ?? "";
+        var counted = ids.Where(id => _plan["steps"] is JsonArray all && all.OfType<JsonObject>().FirstOrDefault(x => (string?) x["id"] == id) is { } d && (string?) d["ledgerRole"] != "cleanup").ToList();
+        if (counted.Any(id => !Terminal.Contains(Status(id)))) return;
+        _unitDone.Add(unit);
+        if (counted.Any(id => Status(id) is "skipped-dead" or "skipped-abort")) return; // infrastructure, not a verdict on the product
+        var bad = counted.Where(id => Status(id) != "pass").ToList();
+        long ms = ids.Sum(id => (long?) Hx.Num((steps[id] as JsonObject)?["durationMs"]) ?? 0);
+        var o = new UnitOutcome {
+            Id = unit, Name = unit, Pass = bad.Count == 0, DurationMs = ms,
+            Evidence = bad.Count == 0 ? $"{counted.Count} step(s) passed" : $"{bad[0]}: {(string?) (steps[bad[0]] as JsonObject)?["evidence"]}",
+            Checks = new JsonArray(counted.Select(id => (JsonNode) new JsonObject { ["name"] = id, ["pass"] = Status(id) == "pass", ["skipped"] = false, ["detail"] = Hx.Trunc((string?) (steps[id] as JsonObject)?["evidence"], 160) }).ToArray())
+        };
+        foreach (var id in bad) foreach (var i in (steps[id] as JsonObject)?["issues"] as JsonArray ?? []) o.Issues.Add($"{id}: {i}");
+        NoteUnit(unit, o.Pass, ms, o, raw);
+    }
+
+    private string UnitsSummary() {
+        var units = (_state["units"] as JsonObject)?.Select(kv => (kv.Key, pass: (bool?) kv.Value?["pass"] == true)).ToList() ?? [];
+        if (units.Count == 0 && _plan["tier"] == null) return "";
+        var line = $"units: {units.Count} run, {units.Count(u => u.pass)} passed, {units.Count(u => !u.pass)} failed";
+        if (_plan["tier"] is JsonObject tm) line += $"; tier {tm["name"]}: {tm["skipped"]} skipped (up to date), saves about {tm["skippedMinutes"]} min of about {tm["fullEstimateMinutes"]} min for a full run";
+        return line;
     }
 
     private void WriteReports(TimeSpan elapsed) {
@@ -556,9 +666,16 @@ internal sealed class Session {
             ["summary"] = Counts(), ["dead"] = _state["dead"]?.DeepClone(), ["fpsPerUnit"] = fpsJson, ["issues"] = issues,
             ["steps"] = new JsonArray(steps.Select(s => (JsonNode) new JsonObject {
                 ["id"] = s.id, ["name"] = s.st["name"]?.DeepClone(), ["status"] = s.st["status"]?.DeepClone(), ["unit"] = s.st["unit"]?.DeepClone(), ["durationMs"] = s.st["durationMs"]?.DeepClone(),
-                ["evidence"] = s.st["evidence"]?.DeepClone(), ["issues"] = s.st["issues"]?.DeepClone(), ["report"] = s.st["report"]?.DeepClone()
+                ["evidence"] = s.st["evidence"]?.DeepClone(), ["issues"] = s.st["issues"]?.DeepClone(), ["report"] = s.st["report"]?.DeepClone(), ["rows"] = s.st["rows"]?.DeepClone()
             }).ToArray())
         };
+        json["unitsSummary"] = UnitsSummary();
+        json["units"] = _state["units"]?.DeepClone();
+        if (_plan["tier"] is JsonObject tm0) {
+            var t2 = (JsonObject) tm0.DeepClone();
+            t2.Remove("run"); t2.Remove("skippedUnits");
+            json["tier"] = t2;
+        }
         Hx.WriteAtomic(_reportBase + ".json", json.ToJsonString(Json.Pretty));
         var sb = new StringBuilder();
         sb.AppendLine($"# Session {_state["plan"]}");
@@ -570,10 +687,14 @@ internal sealed class Session {
                           string.Join("; ", fpsJson.Select(kv => $"{kv.Key} avg {kv.Value!["avg"]} min {kv.Value["min"]} (n={kv.Value["samples"]})")));
         }
 
+        if (UnitsSummary() is { Length: > 0 } us) { sb.AppendLine(); sb.AppendLine(us + "."); }
         sb.AppendLine();
         sb.AppendLine("| Step | Status | Unit | s | Evidence |");
         sb.AppendLine("| --- | --- | --- | --- | --- |");
-        foreach (var (id, st) in steps) sb.AppendLine($"| {Hx.Md(id)} | {st["status"]} | {st["unit"]} | {Hx.F((Hx.Num(st["durationMs"]) ?? 0) / 1000.0)} | {Hx.Md(Hx.Trunc((string?) st["evidence"], 160))} |");
+        foreach (var (id, st) in steps) {
+            sb.AppendLine($"| {Hx.Md(id)} | {st["status"]} | {st["unit"]} | {Hx.F((Hx.Num(st["durationMs"]) ?? 0) / 1000.0)} | {Hx.Md(Hx.Trunc((string?) st["evidence"], 160))} |");
+            foreach (var r in st["rows"] as JsonArray ?? []) sb.AppendLine($"| {Hx.Md((string?) r?["id"])} | {r?["status"]} | {st["unit"]} | {Hx.F((Hx.Num(r?["durationMs"]) ?? 0) / 1000.0)} | {Hx.Md(Hx.Trunc((string?) r?["evidence"], 160))} |");
+        }
         if (issues.Count > 0) {
             sb.AppendLine();
             sb.AppendLine("## Issues");

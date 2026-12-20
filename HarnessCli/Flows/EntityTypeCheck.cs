@@ -9,7 +9,7 @@ namespace HarnessCli.Flows;
 /// reaches the host, a kill by the client kills it on both and nothing dies twice.
 /// </summary>
 internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, TextWriter output) {
-    private sealed record Check(string Name, bool Pass, string Detail, bool Skipped = false);
+    internal sealed record Check(string Name, bool Pass, string Detail, bool Skipped = false);
     private string Host = "", Client = "";
     private string V(string n, string d = "") => Hx.Var(vars, n, d);
 
@@ -22,13 +22,56 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var connected = await Hx.Connected(backend);
         foreach (var i in new[] { Host, Client }) if (!connected.Contains(i)) throw new CliError($"instance {i} not connected (connected: {string.Join(", ", connected)})");
 
-        var candidates = PickCandidates(type);
-        if (candidates.Count == 0) {
+        var (checks, last, scene, entity, noScene) = await CheckType(type);
+        if (noScene) {
             res.Evidence = $"{type}: no census scene contains this type";
             res.Issues.Add(res.Evidence);
             output.WriteLine($"FAIL {type}: {res.Evidence}");
+            res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = false, Evidence = res.Evidence });
             return 1;
         }
+
+        var failed = checks.Where(c => !c.Pass && !c.Skipped).ToList();
+        var line = LineOf(checks);
+        var fps = last?["fps"];
+        res.Evidence = $"{type} @ {scene}: {line}{(fps != null ? $" fps {fps["host"]}/{fps["client"]}" : "")}";
+        foreach (var f in failed) res.Issues.Add($"{type}: {f.Name}: {f.Detail}");
+        if (last != null) {
+            res.Metrics["fps"] = fps?.DeepClone();
+            res.Metrics["scene"] = scene;
+            res.Metrics["entity"] = entity;
+        }
+
+        var ok = failed.Count == 0 && checks.Count > 0;
+        var path = WriteReport(Host, Client, type, scene, checks, last, ok);
+        res.ReportPath = path;
+        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path });
+        output.WriteLine($"{(ok ? "PASS" : "FAIL")} {res.Evidence}");
+        foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
+        return ok ? 0 : 1;
+    }
+
+    internal static string LineOf(List<Check> checks) => string.Join(" ", checks.Select(c => $"{c.Name}={(c.Skipped ? "skip" : c.Pass ? "ok" : "FAIL")}"));
+    internal static JsonArray ChecksJson(List<Check> checks) => new(checks.Select(c => (JsonNode) new JsonObject { ["name"] = c.Name, ["pass"] = c.Pass, ["skipped"] = c.Skipped, ["detail"] = c.Detail }).ToArray());
+
+    /// <summary>Writes &lt;report dir&gt;/entity-checks/&lt;type&gt;-&lt;ts&gt;.json (same shape for single and scene-batched checks).</summary>
+    internal static string WriteReport(string host, string client, string type, string scene, List<Check> checks, JsonObject? info, bool pass) {
+        var report = new JsonObject {
+            ["kind"] = "entity-type-check", ["type"] = type, ["scene"] = scene, ["host"] = host, ["client"] = client, ["at"] = DateTime.UtcNow.ToString("o"),
+            ["pass"] = pass, ["checks"] = ChecksJson(checks), ["info"] = info?.DeepClone()
+        };
+        var dir = Path.Combine(Program.ReportDir(), "entity-checks");
+        var path = Path.Combine(dir, $"{System.Text.RegularExpressions.Regex.Replace(type, @"[^A-Za-z0-9_.-]", "_")}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}.json");
+        Hx.WriteAtomic(path, report.ToJsonString(Json.Pretty));
+        return path;
+    }
+
+    /// <summary>Checks one type in its best census scene (falling back to the others); no session/report side effects.</summary>
+    internal async Task<(List<Check> checks, JsonObject? info, string scene, string entity, bool noScene)> CheckType(string type) {
+        Host = V("hostInstance", "pc-a");
+        Client = V("clientInstance", "pc-a-2");
+        var candidates = PickCandidates(type);
+        if (candidates.Count == 0) return ([], null, "", "", true);
 
         // Two pairs must not test in the same room at once (a third/fourth player changes scene host and hp scaling).
         var tries = Hx.IntVar(vars, "tries", 3);
@@ -55,32 +98,10 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             output.WriteLine($"  {type}: {scene}: {info["reason"]}; trying the next scene");
         }
 
-        var failed = checks.Where(c => !c.Pass && !c.Skipped).ToList();
-        var line = string.Join(" ", checks.Select(c => $"{c.Name}={(c.Skipped ? "skip" : c.Pass ? "ok" : "FAIL")}"));
-        var fps = last?["fps"];
-        res.Evidence = $"{type} @ {scene}: {line}{(fps != null ? $" fps {fps["host"]}/{fps["client"]}" : "")}";
-        foreach (var f in failed) res.Issues.Add($"{type}: {f.Name}: {f.Detail}");
-        if (last != null) {
-            res.Metrics["fps"] = fps?.DeepClone();
-            res.Metrics["scene"] = scene;
-            res.Metrics["entity"] = entity;
-        }
-
-        var report = new JsonObject {
-            ["kind"] = "entity-type-check", ["type"] = type, ["scene"] = scene, ["host"] = Host, ["client"] = Client, ["at"] = DateTime.UtcNow.ToString("o"),
-            ["pass"] = failed.Count == 0 && checks.Count > 0, ["checks"] = new JsonArray(checks.Select(c => (JsonNode) new JsonObject { ["name"] = c.Name, ["pass"] = c.Pass, ["skipped"] = c.Skipped, ["detail"] = c.Detail }).ToArray()),
-            ["info"] = last?.DeepClone()
-        };
-        var dir = Path.Combine(Program.ReportDir(), "entity-checks");
-        var path = Path.Combine(dir, $"{System.Text.RegularExpressions.Regex.Replace(type, @"[^A-Za-z0-9_.-]", "_")}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
-        Hx.WriteAtomic(path, report.ToJsonString(Json.Pretty));
-        res.ReportPath = path;
-        output.WriteLine($"{(failed.Count == 0 && checks.Count > 0 ? "PASS" : "FAIL")} {res.Evidence}");
-        foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
-        return failed.Count == 0 && checks.Count > 0 ? 0 : 1;
+        return (checks, last, scene, entity, false);
     }
 
-    private static readonly HashSet<string> Busy = new(StringComparer.Ordinal);
+    internal static readonly HashSet<string> Busy = new(StringComparer.Ordinal);
 
     /// <summary>Candidates not in use by another running check first; if all are busy, wait (max 60 s) for the first to free up.</summary>
     private async Task<List<Cand>> ReserveOrder(List<Cand> candidates) {
@@ -96,7 +117,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return candidates;
     }
 
-    private sealed record Cand(string scene, string gate, string path, string name, int sceneEntities);
+    internal sealed record Cand(string scene, string gate, string path, string name, int sceneEntities);
 
     private List<Cand> PickCandidates(string type) {
         if (V("scene").Length > 0) return [new Cand(V("scene"), V("gate", "left1"), V("entityPath"), V("entityName"), 0)];
@@ -106,7 +127,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var res = new List<(Cand c, int score)>();
         var slow = Hx.BoolVar(vars, "includeSlow", false) ? new Dictionary<string, string>() : SlowScenes.Load();
         foreach (var (sname, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
-            if (node is not JsonObject r || (string?) r["status"] != "ok" || slow.ContainsKey(sname)) continue;
+            if (node is not JsonObject r || (string?) r["status"] != "ok" || slow.ContainsKey(sname) || sname == V("skipScene")) continue;
             var ents = (r["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
             var match = ents.Where(e => Matches(e, type) && (bool?) e["isDead"] != true && (bool?) e["active"] != false).ToList();
             if (match.Count == 0) continue;
@@ -123,7 +144,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return ordered;
     }
 
-    private static bool Matches(JsonObject e, string type) =>
+    internal static bool Matches(JsonObject e, string type) =>
         string.Equals((string?) e["type"], type, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["ssmpType"], type, StringComparison.OrdinalIgnoreCase) ||
         string.Equals((string?) e["baseName"], type, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["name"], type, StringComparison.OrdinalIgnoreCase);
 
@@ -140,7 +161,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
     // The entities list holds BOTH SSMP objects of an entity (ssmpRole "host" = the original, "client" = SSMP's clone; see SSMP Entity.cs).
     // On the scene host the original is live and the clone is hidden; on every other player the clone is shown and the original is
     // inactive. Compare the LIVE (active) object of each instance, never an arbitrary one of the pair.
-    private static JsonObject? Find(List<JsonObject> list, long? id, string path) {
+    internal static JsonObject? Find(List<JsonObject> list, long? id, string path) {
         if (id != null) {
             var byId = list.Where(e => Hx.Long(e["ssmpId"]) == id).ToList();
             var pick = byId.Where(e => (bool?) e["destroyed"] != true).OrderByDescending(e => (bool?) e["active"] == true).FirstOrDefault() ?? byId.FirstOrDefault();
@@ -150,9 +171,9 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return list.FirstOrDefault(e => (string?) e["path"] == path && (bool?) e["destroyed"] != true);
     }
 
-    private static bool IsDead(JsonObject? e) => e == null || (bool?) e["isDead"] == true || (bool?) e["active"] == false || (bool?) e["destroyed"] == true;
+    internal static bool IsDead(JsonObject? e) => e == null || (bool?) e["isDead"] == true || (bool?) e["active"] == false || (bool?) e["destroyed"] == true;
 
-    private static double Dist(JsonObject a, JsonObject b) {
+    internal static double Dist(JsonObject a, JsonObject b) {
         double? ax = Hx.Num(a["position"]?["x"]), ay = Hx.Num(a["position"]?["y"]), bx = Hx.Num(b["position"]?["x"]), by = Hx.Num(b["position"]?["y"]);
         return ax == null || ay == null || bx == null || by == null ? 0 : Math.Sqrt((ax.Value - bx.Value) * (ax.Value - bx.Value) + (ay.Value - by.Value) * (ay.Value - by.Value));
     }
@@ -162,13 +183,14 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var info = new JsonObject { ["scene"] = c.scene };
         var seq = await backend.LatestEventSeq();
         var loadMs = Hx.IntVar(vars, "loadTimeoutMs", 60000);
-        foreach (var i in new[] { Host, Client }) {
-            var l = await Hx.Call(backend, i, "scene/load", new JsonObject { ["scene"] = c.scene, ["gate"] = c.gate }, loadMs);
+        // Both instances load at the same time (it used to be host, then client: one scene load of waiting per type).
+        var loads = await Task.WhenAll(new[] { Host, Client }.Select(async i => (i, r: await Hx.Call(backend, i, "scene/load", new JsonObject { ["scene"] = c.scene, ["gate"] = c.gate }, loadMs))));
+        foreach (var (i, l) in loads) {
             if (!Hx.Ok(l)) { checks.Add(new Check("load", false, $"{i}: {Hx.Err(l)}")); info["retry"] = true; info["reason"] = $"{i} load failed"; return (checks, info); }
         }
 
-        foreach (var i in new[] { Host, Client }) {
-            var why = await Hx.WaitInScene(backend, i, c.scene, 30000);
+        var waits = await Task.WhenAll(new[] { Host, Client }.Select(async i => (i, why: await Hx.WaitInScene(backend, i, c.scene, 30000))));
+        foreach (var (i, why) in waits) {
             if (why != null) { checks.Add(new Check("load", false, $"{i}: {why}")); info["retry"] = true; info["reason"] = why; return (checks, info); }
         }
 
@@ -236,7 +258,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         int samples = 0, hpDiff = 0, animSame = 0, animTotal = 0, fsmTotal = 0, fsmClientEnabled = 0, fsmStateSame = 0, fsmStateTotal = 0, driftSamples = 0;
         var nonSceneHost = sceneHost == Host ? Client : Host;
         var hostAnimHist = new List<string?>(); var clientAnimHist = new List<string?>();
-        const int AnimWindow = 3; // samples of tolerance: the other side may be a few samples behind/ahead (UDP latency, a clip that just ended)
+        // Tolerance: the other side may be a few samples behind/ahead (UDP latency, a clip that just ended): animWindowMs (3 s) worth of samples, at least 3.
+        var animWindow = Math.Max(3, (int) Math.Ceiling(Hx.IntVar(vars, "animWindowMs", 3000) / (double) sampleMs));
         double maxDrift = 0;
         double prevDrift = 0;
         double? fpsH = null, fpsC = null;
@@ -255,11 +278,11 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             if (d > tol && prevDrift > tol) driftSamples++;
             prevDrift = d;
             // anim: SSMP forwards clip changes (tk2dSpriteAnimator.Play hook -> UpdateAnimation on the clone), so the live objects must show the same
-            // clip; a sample matches when the clip equals one the other side showed within the last AnimWindow samples (sampling is 1 s, clips are short).
+            // clip; a sample matches when the clip equals one the other side showed within the last animWindow samples (sampling is 1 s, clips are short).
             string? ah = (string?) h["anim"], ac = (string?) cl["anim"];
             if (ah != null || ac != null) {
                 hostAnimHist.Add(ah); clientAnimHist.Add(ac);
-                if (hostAnimHist.Count > AnimWindow) { hostAnimHist.RemoveAt(0); clientAnimHist.RemoveAt(0); }
+                if (hostAnimHist.Count > animWindow) { hostAnimHist.RemoveAt(0); clientAnimHist.RemoveAt(0); }
                 animTotal++;
                 if (ah == ac || (ac != null && hostAnimHist.Contains(ac)) || (ah != null && clientAnimHist.Contains(ah))) animSame++;
             }
@@ -289,7 +312,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         checks.Add(new Check("drift", driftSamples == 0, $"max {Hx.F(maxDrift)} units, {driftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
         // anim: SSMP guarantees clip changes of the scene host's entity are played on the other players' clone, so the live clips must agree
         // (within a sample window, see above). Fails only when they (almost) never agree.
-        checks.Add(animTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", animSame * 5 >= animTotal, $"same clip (within {AnimWindow} samples) in {animSame}/{animTotal} samples"));
+        checks.Add(animTotal == 0 ? new Check("anim", true, "no animator on the entity", true) : new Check("anim", animSame * 5 >= animTotal, $"same clip (within {animWindow} samples) in {animSame}/{animTotal} samples"));
         // fsm: comparing the active Control state of host and client is INVALID by design. In SSMP (like HKMP) only the scene host runs an entity's
         // PlayMaker FSMs; every other player shows a clone whose FSMs are disabled (Entity.ProcessClientFsm sets fsm.enabled = false) and which
         // is driven by synced action data, animation and position packets, so its FSM's active state is just the initial/stale one (0/9 matches

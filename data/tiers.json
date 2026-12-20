@@ -1,0 +1,45 @@
+{
+  "_comment": "Test tiers (quick / normal / full) and timing defaults. Override with ~/.local/share/ssmp-harness/data/tiers.json. Durations are only used for estimates until the ledger has real timings.",
+  "version": 1,
+  "canaryPercent": 5,
+  "bringupSecondsPerInstance": 60,
+  "defaultSecondsPerUnit": {
+    "entity": 8,
+    "boss": 75,
+    "world": 3,
+    "smoke": 45
+  },
+  "worldBatchOverheadSeconds": 20,
+  "worldRejoinSeconds": 70,
+  "entitySceneOverheadSeconds": 25,
+  "entityBatch": {
+    "maxTypesPerScene": 10
+  },
+  "samples": {
+    "observeMs": 4000,
+    "sampleMs": 500,
+    "settleMs": 2000,
+    "fsmEvery": 2,
+    "animWindowMs": 3000,
+    "postKillMs": 1500,
+    "repeatWaitMs": 2000
+  },
+  "rejoinEvery": {
+    "full": 1,
+    "normal": 3,
+    "quick": 0
+  },
+  "quick": {
+    "_comment": "Smoke tier (~15 min): bring-up + save-integrity, one entity type per major mechanism (fsm-name signature groups of entity-registry.json, largest first, or the explicit `entities` list), a couple of bosses, one world-flag batch with a late joiner, one teleport (/tp) check.",
+    "entityMechanisms": 6,
+    "entities": [],
+    "bosses": [
+      "moorwing",
+      "lugoli"
+    ],
+    "bossCount": 2,
+    "worldFlags": 5,
+    "teleport": true,
+    "teleportScene": "Bone_04"
+  }
+}

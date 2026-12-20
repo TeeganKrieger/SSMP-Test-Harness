@@ -45,11 +45,13 @@ public static class Program {
           harness map [instance] [--json] [--rle] [--cell 1] [--width 40] [--height 20] [--radius 30] [--daemon URL]
               ASCII grid of the scene around the hero (default) or the compact JSON map (--json); --rle writes
               runs as X{n}. The estimated text-token cost goes to stderr.
-          harness session <plan.json> [--resume] [--retry-failed] [--state FILE] [--out DIR] [--var k=v]... [--only ID,ID] [--dry-run]
+          harness session <plan.json> [--tier quick|normal|full] [--no-ledger] [--resume] [--retry-failed] [--state FILE] [--out DIR] [--var k=v]... [--only ID,ID] [--dry-run]
               Run a validation session plan: ordered flow/command steps, resumable state file, per-step timeouts,
               auto-recovery (/unstick, to-main-menu, mark instance dead), save-integrity checkpoints, one-line-per-step
               console output and a final .md/.json report. Exit 0 all passed, 1 failures, 3 default saves changed.
-          harness gen-plan <entity-matrix|boss-matrix|world-matrix|bringup> [options]
+          harness ledger show [unit|kind|glob] | stale [kind] | reset <unit|glob>|--all   [--ssmp-repo DIR]
+              Results ledger (~/.local/state/ssmp-harness/ledger.json): what passed/failed, at which commits, and what is stale.
+          harness gen-plan <entity-matrix|boss-matrix|world-matrix|bringup> [--tier quick|normal|full] [options]
               Generate session plans (see README "Comprehensive validation"); common: --pairs A:B,C:D --out FILE.
           harness scenes-gen [instance] [--out DIR] [--census census.json]
               Regenerate all-scenes.txt from the game's real loadable (Addressables) scenes and write
@@ -98,6 +100,7 @@ public static class Program {
                 "token" => TokenCommand(args),
                 "session" => await Flows.Session.Command(args),
                 "gen-plan" => Flows.PlanGen.Command(args),
+                "ledger" => Flows.LedgerCommand.Command(args),
                 "scenes-gen" => await Flows.ScenesGen.Command(args),
                 "summoner-table" => Flows.SummonerTable.Command(args),
                 "--version" or "version" => PrintVersion(),
@@ -755,6 +758,7 @@ public static class Program {
         builtin switch {
             "census" => await new Flows.Census(backend, vars, output).Run(),
             "entity-type-check" => await new Flows.EntityTypeCheck(backend, vars, output).Run(),
+            "entity-scene-check" => await new Flows.EntitySceneCheck(backend, vars, output).Run(),
             "world-flag-batch" => await new Flows.WorldFlagBatch(backend, vars, output).Run(),
             "ensure-usernames" => await Flows.Usernames.RunFlow(backend, vars, output),
             _ => null
@@ -1108,12 +1112,15 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "no-batch"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
+    /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>
+    public List<string> Raw { get; }
 
     public Args(IEnumerable<string> argv) {
         var list = argv.ToList();
+        Raw = list.ToList();
         for (var i = 0; i < list.Count; i++) {
             var arg = list[i];
             if (!arg.StartsWith("--")) {

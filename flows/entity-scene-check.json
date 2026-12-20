@@ -1,0 +1,18 @@
+// Built-in flow (HarnessCli/Flows/EntitySceneCheck.cs): several entity types in ONE scene load per pair (scene-batched entity-type-check).
+// Both instances load {scene} once (in parallel), god mode, one unique scene host, settle. Then ALL types are sampled together for {observeMs}
+// every {sampleMs} (registered on both, hp equal, drift, anim clip, Control FSM disabled on the non-scene-host; FSM sampled every {fsmEvery}-th
+// sample), then one type at a time: the CLIENT hits it by 1 (host must show the same hp), the CLIENT kills it (dead on both), spawn parity
+// around it ({postKillMs} after the kill); one {repeatWaitMs} wait at the end for entity_repeated_death / revival. Bosses (isBossGuess) are read-only
+// and last. A type that is not present on arrival, died before its turn, or whose scene changed under it is re-checked alone elsewhere.
+// Per-type checks, reports (<report dir>/entity-checks/<type>-<ts>.json) and ledger units are the same as entity-type-check's.
+// Sample defaults (tiers.json "samples"): observeMs 4000, sampleMs 500 (8 samples), settleMs 2000, fsmEvery 2, animWindowMs 3000.
+//   harness flow entity-scene-check --var scene=Bone_04 --var types=Aknid,Barnak [--var census=FILE]
+{
+  "name": "entity-scene-check",
+  "builtin": "entity-scene-check",
+  "multiInstance": true,
+  "description": "Several entity types of one census scene checked in one scene load: sample together, damage/kill one by one.",
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "left1", "types": "", "rowIds": "", "census": "",
+            "observeMs": "4000", "sampleMs": "500", "settleMs": "2000", "fsmEvery": "2", "animWindowMs": "3000", "postKillMs": "1500", "repeatWaitMs": "2000",
+            "driftTolerance": "1.5", "god": "true", "loadTimeoutMs": "60000", "allowBoss": "false", "restore": "true", "spawnParity": "true", "tries": "3", "includeSlow": "false" }
+}

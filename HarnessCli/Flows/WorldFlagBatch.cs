@@ -22,6 +22,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         if (keys.Count == 0) throw new CliError("world-flag-batch needs --var keys=a,b,c");
         var rejoin = Hx.BoolVar(vars, "rejoin", mode != "personal");
         var res = FlowContext.Result;
+        var batchSw = System.Diagnostics.Stopwatch.StartNew();
         var connected = await Hx.Connected(backend);
         var all = new List<string> { host };
         all.AddRange(clients);
@@ -113,6 +114,23 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                     }
                 }
             }
+        }
+
+        // Per-flag outcomes for the results ledger: a flag passes when it reached every client live (and, with a rejoin, the late joiner).
+        var perKeyMs = batchSw.ElapsedMilliseconds / Math.Max(1, keys.Count);
+        foreach (var k in keys) {
+            var mine = failures.Where(f => f.StartsWith(k + ":", StringComparison.Ordinal)).ToList();
+            var readable = target.ContainsKey(k);
+            var pass = readable && mine.Count == 0 && (!rejoin || lateDone);
+            var u = new UnitOutcome {
+                Id = $"world:{mode}:{k}", Name = k, Pass = pass, DurationMs = perKeyMs,
+                Evidence = pass ? $"{mode}: live ok{(rejoin ? ", late-join ok" : "")}" : !readable ? $"{mode}: unreadable on {probe}" : mine.Count > 0 ? mine[0] : "late join did not run",
+                Checks = new JsonArray(
+                    new JsonObject { ["name"] = "live", ["pass"] = readable && !liveBad.Contains(k), ["skipped"] = false, ["detail"] = readable ? (liveBad.Contains(k) ? "not as expected on a client" : "as expected on every client") : "unreadable" },
+                    new JsonObject { ["name"] = "late-join", ["pass"] = !rejoin || (lateDone && !lateBad.Contains(k)), ["skipped"] = !rejoin, ["detail"] = !rejoin ? "no rejoin in this batch" : lateDone ? (lateBad.Contains(k) ? "late joiner differs" : "late joiner ok") : "rejoin failed or did not run" })
+            };
+            foreach (var m in mine.Take(3)) u.Issues.Add(m);
+            res.Units.Add(u);
         }
 
         var errs = await Hx.NewErrors(backend, host, seq, 3);

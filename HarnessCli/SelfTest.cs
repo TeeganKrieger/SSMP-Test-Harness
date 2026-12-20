@@ -28,6 +28,7 @@ public static class SelfTest {
         OverrideDirs();
         OverlayLabels();
         _failures += ValidationSelfTest.Run();
+        _failures += TierSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }

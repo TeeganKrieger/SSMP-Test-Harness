@@ -10,6 +10,8 @@ public sealed class FlowResult {
     public List<string> Issues { get; } = new();
     public JsonObject Metrics { get; } = new();
     public string? ReportPath { get; set; }
+    /// <summary>Per-unit outcomes (entity types of a scene batch, world flags ...): session rows + results ledger.</summary>
+    public List<UnitOutcome> Units { get; } = new();
     public JsonObject ToJson() => new() {
         ["evidence"] = Evidence, ["issues"] = new JsonArray(Issues.Select(i => (JsonNode) JsonValue.Create(i)!).ToArray()),
         ["metrics"] = Metrics.DeepClone(), ["report"] = ReportPath

@@ -58,7 +58,7 @@ test.
 | `SSMPTestHarness/` | BepInEx 5 plugin (netstandard2.1). Soft dependency on SSMP (reflection only). |
 | `HarnessCli/` | `harness` console app (net9.0): daemon, scenario runner, ad-hoc client. |
 | `SSMPTestHarness/Shared/` | Unity-free logic (UI row labels, geometry, ASCII grid) compiled into both; `harness selftest` tests it. |
-| `scenes/`, `data/` | `scenes/all-scenes.txt` (census scene list), `data/bosses.json` (boss matrix table); shipped next to the binary. `tools/` generates them (`gen_scenes.py`, `gen_bosses.py`, `DllScan`). |
+| `scenes/`, `data/` | `scenes/all-scenes.txt` (census scene list), `data/bosses.json` (boss matrix table), `data/code-areas.json` (unit kind -> SSMP code areas for staleness), `data/tiers.json` (tier timings, sample windows, quick smoke set); shipped next to the binary. `tools/` generates them (`gen_scenes.py`, `gen_bosses.py`, `DllScan`). |
 | `plans/` | Ready-made session plans (`plans/census-full.json`); shipped next to the binary. |
 | `flows/` | Reusable, state-verified flows (`harness flow NAME`, list: `harness flows`). Shipped next to the binary. |
 | `scenarios/` | Example scenarios (JSON with comments). `scenarios/common/` holds shared step lists. |
@@ -273,6 +273,7 @@ harness session plan.json                 # run; state in <report dir>/sessions/
 harness session plan.json --resume        # after a crash/restart: finished steps are skipped, running ones re-run
 harness session plan.json --resume --retry-failed   # also re-run failed/timed-out/skipped-dead steps
 harness session plan.json --pairs pc-a:pc-a-2,pc-a-3:pc-a-4   # replace the plan's pool of pairs
+harness session plan.json --tier quick|normal|full            # regenerate a gen-plan plan for another tier (also --no-ledger, --no-skip-up)
 harness session plan.json --only ent-003-Mossgrub,ent-004-Aknid --var k=v --state FILE --out DIR --dry-run
 ```
 
@@ -306,6 +307,80 @@ step marked `always` runs even if an earlier one in the group failed, e.g. resto
 (and the step it was on) to the other units; with no live unit left they become `skipped-dead`. Per-pair fps (from
 `entity-type-check`) is in the report: compare pair A/B and a 2-instance run to see whether 4 instances overload the PC.
 
+### Test tiers & speed
+
+Routine sessions skip what already passed; a full end-to-end run stays available as the release gate.
+
+| Tier | Runs | Typical time (2 pairs) |
+| --- | --- | --- |
+| `quick` | smoke: bring-up + save-integrity + join check, one `/tp` teleport check, one entity type per major mechanism (6), 2 bosses (first killer), one world-flag batch (5 flags + late joiner) | about 15 min for the three plans together (entity ~5, boss ~5, world ~5 incl. one bring-up each; a session that finds the instances already up skips the bring-up) |
+| `normal` (default) | every unit never run, whose last run failed, or that is **stale** (below), plus a random 5% of the passed ones as canaries (`--canary-pct`, `--seed`) | nothing changed: about 10 min for all three; after a change to generic entity code every entity type and boss is stale (about the full time) |
+| `full` | everything, no skipping (release gate; drivers run it before real play) | entity about 35 min, boss about 30 min, world about 85 min (estimates from `tiers.json` defaults; replaced by real timings from the ledger) |
+
+```sh
+harness gen-plan entity-matrix --tier normal --out ent.json      # prints: N of M units to run, estimated X min, a full run about Y min
+harness session ent.json                                         # prints the estimate again, then runs
+harness session ent.json --tier full                             # regenerates the plan for another tier (the plan stores its gen-plan arguments)
+harness gen-plan boss-matrix --tier quick ... ; harness gen-plan world-matrix --tier normal ...
+```
+
+`--tier` works on `entity-matrix`, `boss-matrix` and `world-matrix` (`gen-plan` and `session`). Default pairs are now
+`pc-a:pc-a-2,pc-a-3:pc-a-4` (slots 1-4); `--pairs` overrides. Pairs take work from **one shared queue**: whichever pair is free takes the
+next batch/boss group (work stealing, no static split), longest entity batches first so the tail is short.
+
+**What is a unit.** `entity:<type>`, `boss:<id>/<killer>`, `world:<mode>:<flag>`, `smoke:integrity|join|teleport`. A unit result is a set of checks
+(`registered hp drift anim fsm damage kill ...`).
+
+**Results ledger** (`~/.local/state/ssmp-harness/ledger.json`; `HARNESS_LEDGER` or `--ledger FILE` override; `harness session --no-ledger` to not record).
+Every session appends each unit it ran: pass/fail, per-check details, time, average duration, and provenance: SSMP repo commit (HEAD of the SSMP checkout
+at the time: `--ssmp-repo`, `HARNESS_SSMP_REPO`, `SSMP_REPO`, else `/srv/workspace/repos/SSMP/SSMP`), harness (CLI) commit, plugin commit (from the plugin hello), session.
+The last **pass** is kept separately (with its commits), so a later failure still knows what the last good commit was.
+Infrastructure failures (dead instance, skipped steps) are not recorded as unit results.
+
+```sh
+harness ledger show                      # per kind: units, last passed/failed, never passed, total average time; the failing units
+harness ledger show entity               # a kind, or a glob (boss:moorwing/*), or one unit (full JSON with checks and history)
+harness ledger stale [entity]            # which passed units are stale now, and why
+harness ledger reset entity:Aknid        # forget a unit (glob ok: world:world:*); --all forgets everything (then normal == full)
+```
+
+**Staleness** (`data/code-areas.json`, override in `~/.local/share/ssmp-harness/data/`): coarse and conservative. A passed unit is stale when
+`git -C <SSMP repo> diff --name-only <its pass commit>..HEAD` touches a glob of its kind (entity: `SSMP/Game/Client/Entity/**`, server entity data,
+entity packets, `action-registry.json`; boss: Entity/**, `Save/**`, difficulty, `save-data.json`, `entity-registry.json`; world: `Save/**` (client and server, incl. WorldMerge),
+`WorldDataCommand`, `save-data.json`; smoke: client manager/save/teleport/networking), or, for an entity type, when its own entry in
+`entity-registry.json` changed (the registry file alone does not stale every type). Unknown commit, no recorded commit, no SSMP repo, a kind
+without a mapping: stale. Uncommitted SSMP changes are not seen (the diff is `<commit>..HEAD`). A change of the harness' own check logic is not detected:
+`harness ledger reset 'entity:*'` (or run `--tier full`) after changing a check.
+
+**Scene-batched entity checks.** `gen-plan entity-matrix` groups types by scene with a greedy set cover over the census (the scene holding the most
+still-unplanned active types first; ties: fewer other active enemies, faster load; at most `entityBatch.maxTypesPerScene` = 10 per scene, rarest types first) and
+emits one `entity-scene-check` step per scene (`--no-batch`: the old one `entity-type-check` step per type). In one scene load per pair: load (both
+instances at the same time), god mode, unique scene host, settle; then registered/hp/drift/anim/fsm are sampled **together** for all types; then damage and
+kill one type at a time (bosses are read-only and last; a spawn-parity window around each kill; one wait at the end for `entity_repeated_death`/revival).
+A type that is missing on arrival, died before its turn or whose scene changed under it is re-checked alone in another scene. Per-type checks, the
+`entity-checks/<type>-<ts>.json` files and the session report rows (`ent-NNN-Type`, numbered over all candidates so ids do not change with the tier) have the same shape as before.
+On the real census (204 active types) the cover needs 88 scene loads instead of 204 (47 types are alone in their scenes).
+
+**Sample windows** (`data/tiers.json` `samples`, or `--observe-ms --sample-ms --settle-ms --fsm-every --anim-window-ms --post-kill-ms --repeat-wait-ms`):
+
+| Setting | Old | Now | Why |
+| --- | --- | --- | --- |
+| `observeMs` / `sampleMs` | 10000 / 1000 (10 samples) | 4000 / 500 (8 samples) | hp equality is deterministic (one mismatch fails); drift needs two consecutive samples over tolerance (0.5 s steps still catch it); anim passes at >= 20% matches, 8 samples resolve 12.5% |
+| `animWindowMs` | 3 samples at 1 s | 3000 ms (6 samples at 0.5 s) | the "other side may lag by a clip" tolerance stays 3 s whatever the interval |
+| `fsmEvery` | every sample | every 2nd | the check is whether the non-scene-host's Control FSM is enabled, which is constant after the clone is set up |
+| `settleMs` | 3000 | 2000 | paid once per scene now, not once per type |
+| `postKillMs` / `repeatWaitMs` | 3000 per type | 1500 per type / 2000 per scene | repeated death needs 10 host deaths to log; the revival check also runs at the end |
+
+Both instances of a pair now also load the scene concurrently (also in the single-type check).
+
+**Less idle time.** The bring-up steps (`host`, `join`) are skipped when the instance is already in gameplay with SSMP connected (and hosting, for the host): `up-... already up`;
+`--no-skip-up` forces them. World batches re-join the first client (late-join check, the slowest part: main menu + join) every batch in `full`, every 3rd in `normal`, never in
+`quick` (`--rejoin-every N` overrides; `tiers.json` `rejoinEvery`). The session keeps the joined session across steps; only recovery goes via the main menu.
+
+**Reports.** The session prints the tier line at the start (units to run/skipped, estimated minutes from ledger timings, minutes a full run would take), per-type
+rows under each batch step, and at the end `units: N run, P passed, F failed; tier normal: S skipped (up to date), saves about M min of about T min for a full run`
+(also in `<plan>.report.md`/`.json`: `unitsSummary`, `tier`, `units`, per-step `rows`).
+
 ### Phases (what the driver agent runs)
 
 1. **Bring-up + plan generation.** All instances connected to the **one** SSMP server (first instance hosts, others join with
@@ -331,7 +406,7 @@ step marked `always` runs even if an earlier one in the group failed, e.g. resto
    (finished scenes stay in `census/census.json`; `--var`-free; failed scenes: `--resume --retry-failed`). Change instance names or
    scene file by editing the plan's `instances` / census `vars`. The census records per-scene and per-instance fps (`fpsAvg`, `fpsMin`;
    table "Performance per instance" in census.md, `perInstance` in census.json).
-3. **Entity matrix.** `harness gen-plan entity-matrix --census census.json --pairs pc-a:pc-a-2,pc-a-3:pc-a-4 --out ent.json`
+3. **Entity matrix.** `harness gen-plan entity-matrix --tier normal --census census.json --out ent.json` (see [Test tiers & speed](#test-tiers--speed); scene-batched, `--no-batch` for one step per type; default pairs `pc-a:pc-a-2,pc-a-3:pc-a-4`)
    (`--types A,B`, `--only-registered`, `--skip-boss`, `--observe-ms 10000`) then `harness session ent.json`. One step per ACTIVE type (inactive-only types are listed under `unplanned`), ordered by type, with one representative scene each (fewest other active enemies, fastest load; passed as `preferScene`, other census scenes are the fallback), running
    `entity-type-check` (below), pooled over the pairs, each pair in a different room (an in-process room lock prevents two pairs in the
    same room). Failures list the check: `registered`, `hp`, `drift`, `anim`, `fsm`, `damage`, `kill`, `no-repeat-death`.
@@ -530,6 +605,11 @@ wrapped lines), **phase**, **progress** (`cur/total` plus a bar), **ETA** (count
 - Overlay code is fully wrapped; styles/textures are cached and the text is rebuilt at most once a second.
 
 ## Driver guide: fixing blocked scenarios live (reflect, overrides, recipes)
+
+**Which tier to run.** Drivers run `--tier normal` for routine sessions (`gen-plan ... --tier normal`, or `harness session PLAN --tier normal`): it skips what passed and is
+unchanged since, re-runs what is new/failed/stale and a 5% canary sample. Use `--tier quick` for a 15-minute smoke after a small change, and **`--tier full` before real play**
+(release gate, nothing skipped). Check `harness ledger stale` / `ledger show` to see why a unit runs; a unit that keeps failing is rerun every time until it passes. Do not
+`ledger reset` to hide a failure; reset only after the check itself changed. See [Test tiers & speed](#test-tiers--speed).
 
 When a flow is blocked by something the harness does not know yet (an unskippable cutscene, a boss trigger that never fires, a
 scripted gate), the driver fixes it during the session with generic commands, and makes the fix permanent as data. No plugin build,

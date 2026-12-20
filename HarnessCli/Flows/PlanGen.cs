@@ -4,7 +4,8 @@ namespace HarnessCli.Flows;
 
 /// <summary>`harness gen-plan bringup|entity-matrix|boss-matrix|world-matrix`: writes session plans (see README "Comprehensive validation").</summary>
 internal static class PlanGen {
-    public static int Command(Args a) {
+    /// <summary>Builds a plan (also used by `session --tier`, which regenerates the plan from the stored generator arguments).</summary>
+    internal static JsonObject Build(Args a) {
         var kind = a.Positional.FirstOrDefault() ?? throw new UsageException("gen-plan needs a kind: bringup | entity-matrix | boss-matrix | world-matrix");
         var plan = kind switch {
             "bringup" => Bringup(a),
@@ -13,6 +14,21 @@ internal static class PlanGen {
             "world-matrix" => WorldMatrix(a),
             _ => throw new UsageException($"unknown plan kind '{kind}'")
         };
+        // Stored so `harness session PLAN --tier X` can regenerate the plan for another tier (without --out; the options are re-parsed).
+        var argv = new JsonArray();
+        for (var i = 0; i < a.Raw.Count; i++) {
+            if (a.Raw[i] is "--out" or "--tier") { i++; continue; }
+            if (a.Raw[i].StartsWith("--out=") || a.Raw[i].StartsWith("--tier=")) continue;
+            argv.Add(a.Raw[i]);
+        }
+
+        plan["generator"] = new JsonObject { ["kind"] = kind, ["argv"] = argv };
+        return plan;
+    }
+
+    public static int Command(Args a) {
+        var kind = a.Positional.FirstOrDefault() ?? "";
+        var plan = Build(a);
         var outPath = a.Option("out") ?? Path.Combine(Program.ReportDir(), "plans", $"{kind}.json");
         Hx.WriteAtomic(outPath, plan.ToJsonString(Json.Pretty));
         var steps = (plan["steps"] as JsonArray)?.Count ?? 0;
@@ -22,8 +38,11 @@ internal static class PlanGen {
     }
 
     // --- shared ---------------------------------------------------------------------------------------------------
+    /// <summary>Both pairs by default (slots 1-4 are allowed; work is taken from one shared queue, so the faster pair does more).</summary>
+    internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
+
     private static (List<(string name, string host, string client)> pairs, List<string> all) PairsOf(Args a) {
-        var pairs = Pairs.Parse(a.Option("pairs") ?? "pc-a:pc-a-2");
+        var pairs = Pairs.Parse(a.Option("pairs") ?? DefaultPairs);
         var all = pairs.SelectMany(p => new[] { p.host, p.client }).ToList();
         return (pairs, all);
     }
@@ -80,13 +99,29 @@ internal static class PlanGen {
         return (steps, rebring);
     }
 
-    private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a, string? slots = null) {
+    private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a, string? slots = null, TierCtx? tier = null) {
         // ensure: verify against the EXISTING baseline; only when there is none a baseline is taken (loud message). --reset-baseline re-takes it on purpose.
-        steps.Add(new JsonObject { ["id"] = "integrity-baseline", ["name"] = a.Flag("reset-baseline") ? "save-integrity baseline (RESET on purpose)" : "save-integrity: verify against existing baseline (created only if none)", ["checkpoint"] = "save-integrity", ["mode"] = a.Flag("reset-baseline") ? "baseline" : "ensure", ["instance"] = all[0] });
+        steps.Add(new JsonObject { ["id"] = "integrity-baseline", ["name"] = a.Flag("reset-baseline") ? "save-integrity baseline (RESET on purpose)" : "save-integrity: verify against existing baseline (created only if none)", ["checkpoint"] = "save-integrity", ["mode"] = a.Flag("reset-baseline") ? "baseline" : "ensure", ["instance"] = all[0], ["ledgerUnit"] = "smoke:integrity" });
         if (a.Flag("no-bringup")) return;
         var (b, rb) = BringupSteps(all, a, slots);
-        foreach (var s in b) steps.Add(s);
+        foreach (var s in b) {
+            // Reuse a session that is already up (host hosting / client connected in gameplay): no main-menu round trip, no re-join.
+            if ((string?) s["flow"] is "host" or "join") s["skipIfUp"] = true;
+            if ((string?) s["flow"] == "check-pair") s["ledgerUnit"] = "smoke:join";
+            steps.Add(s);
+        }
+
         plan["rebring"] = rb;
+        if (tier != null && all.Count >= 2 && (bool?) tier.Cfg.Quick["teleport"] != false) {
+            var smoke = new HashSet<string>(StringComparer.Ordinal) { "smoke:teleport" };
+            var pick = TierSelector.Select(["smoke:teleport"], tier.Tier, tier.Ledger, tier.Areas, tier.Src, 0, tier.Rng, smoke);
+            if (pick.Any(c => c.Run)) {
+                var st = FlowStep("smoke-teleport", "teleport check (/tp into the host's scene)", "same-scene", new JsonObject {
+                    ["hostInstance"] = all[0], ["clientInstance"] = all[1], ["scene"] = (string?) tier.Cfg.Quick["teleportScene"] ?? "Bone_04" }, null, 240000);
+                st["ledgerUnit"] = "smoke:teleport";
+                steps.Add(st);
+            }
+        }
     }
 
     private static JsonObject BringupPlan(Args a) {
@@ -102,22 +137,27 @@ internal static class PlanGen {
 
     // --- entity matrix ---------------------------------------------------------------------------------------------
     /// <summary>
-    /// One step per ACTIVE entity type (active at census sample time), ordered by type. Representative scene per type: an
-    /// entity of the type active there, few other active enemies, loaded fast (census "ms"); registered ones preferred. The
-    /// scene is passed as preferScene (entity-type-check falls back to other census scenes if it fails there).
+    /// Types are grouped by SCENE (greedy set cover over the census: the scene that holds the most still-unplanned active types first; ties: fewer
+    /// other active enemies, faster load) and each group is ONE `entity-scene-check` step = one scene load per pair. The tier (quick / normal /
+    /// full) decides which types are planned at all (see TierSelector); the cover runs over those only. Per-type report rows keep their ids
+    /// (ent-NNN-Type, numbered over all candidate types so they do not change with the tier). --no-batch: one entity-type-check step per type.
     /// </summary>
     private static JsonObject EntityMatrix(Args a) {
         var census = CensusLocator.Resolve(a.Option("census"));
         if (!File.Exists(census)) throw new CliError($"census file {census} not found (run `harness flow census` first, or pass --census FILE)");
         var doc = JsonNode.Parse(File.ReadAllText(census))!;
         var (pairs, all) = PairsOf(a);
+        var tier = TierCtx.Make(a);
         var plan = Skeleton("entity-matrix", a, pairs, all, true);
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a);
+        Prelude(plan, steps, all, a, null, tier);
         var only = (a.Option("types") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unplanned = new JsonArray();
         // type -> best (scene, entity) by (registered first, fewest other active entities, fastest load).
         var best = new SortedDictionary<string, (string scene, string gate, JsonObject ent, int others, long ms, bool reg)>(StringComparer.Ordinal);
+        var typesByScene = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var sceneCost = new Dictionary<string, (int active, long ms)>(StringComparer.Ordinal);
+        var sceneGate = new Dictionary<string, string>(StringComparer.Ordinal);
         var inactiveOnly = new HashSet<string>(StringComparer.Ordinal);
         var slow = a.Flag("include-slow") ? new Dictionary<string, string>() : SlowScenes.Load();
         foreach (var (sname, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
@@ -125,37 +165,116 @@ internal static class PlanGen {
             var ents = (r["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList();
             var active = ents.Where(e => (bool?) e["active"] != false && (bool?) e["isDead"] != true).ToList();
             long ms = (long?) r["ms"] ?? long.MaxValue;
+            sceneCost[sname] = (active.Count, ms);
+            sceneGate[sname] = (string?) r["gate"] ?? "left1";
             foreach (var e in ents) {
                 var type = (string?) e["type"] ?? "?";
                 if (!active.Contains(e)) { inactiveOnly.Add(type); continue; }
+                if (!typesByScene.TryGetValue(sname, out var set)) typesByScene[sname] = set = new HashSet<string>(StringComparer.Ordinal);
+                set.Add(type);
                 var cand = (sname, (string?) r["gate"] ?? "left1", e, active.Count - 1, ms, (bool?) e["registered"] == true);
                 if (!best.TryGetValue(type, out var cur) || Better(cand, cur)) best[type] = cand;
             }
         }
 
         foreach (var t in inactiveOnly.Where(t => !best.ContainsKey(t)).OrderBy(x => x, StringComparer.Ordinal)) unplanned.Add(new JsonObject { ["type"] = t, ["reason"] = "never active in the census (inactive/pooled only)" });
-        var n = 0;
         var bossGuess = new HashSet<string>((doc["types"] as JsonArray ?? []).OfType<JsonObject>().Where(t => (bool?) t["bossGuess"] == true).Select(t => (string) t["type"]!));
+        // candidate types after the explicit filters; ids numbered over this list (stable across tiers)
+        var candidates = new List<string>();
+        var rowId = new Dictionary<string, string>(StringComparer.Ordinal);
+        var n = 0;
         foreach (var (type, b) in best) {
             if (only.Count > 0 && !only.Contains(type)) continue;
             if (a.Flag("only-registered") && !b.reg) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not registered (--only-registered)" }); continue; }
             if (a.Flag("skip-boss") && bossGuess.Contains(type)) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "boss (use boss-matrix)" }); continue; }
-            var id = $"ent-{++n:000}-{System.Text.RegularExpressions.Regex.Replace(type, @"[^A-Za-z0-9]", "")}";
-            steps.Add(FlowStep(id, $"{type} @ {b.scene}", "entity-type-check", new JsonObject {
-                ["type"] = type, ["census"] = Path.GetFullPath(census), ["preferScene"] = b.scene, ["gate"] = b.gate, ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}",
-                ["observeMs"] = a.Option("observe-ms") ?? "10000"
-            }, null, int.Parse(a.Option("step-timeout") ?? "240000"), "pairs"));
+            candidates.Add(type);
+            rowId[type] = $"ent-{++n:000}-{System.Text.RegularExpressions.Regex.Replace(type, @"[^A-Za-z0-9]", "")}";
         }
 
-        var perCheckS = (int.Parse(a.Option("observe-ms") ?? "10000") / 1000.0) + 45; // 2 scene loads + settle + observe + damage/kill + 3 s no-repeat check
-        var bring = a.Flag("no-bringup") ? 0 : 240.0 * all.Count;
-        var estMin = (bring + n * perCheckS / pairs.Count) / 60.0;
-        plan["description"] = $"{plan["description"]} {n} ACTIVE entity type(s), one representative scene each, ordered by type; {pairs.Count} pair(s); estimated {estMin:0} min (about {perCheckS:0} s per type per pair + bring-up).";
-        plan["estimate"] = new JsonObject { ["types"] = n, ["pairs"] = pairs.Count, ["secondsPerTypePerPair"] = Math.Round(perCheckS), ["minutes"] = Math.Round(estMin) };
+        var smoke = tier.Tier == Tier.Quick ? QuickEntities(tier, candidates, best.ToDictionary(kv => kv.Key, kv => (kv.Value.others, kv.Value.ms, kv.Value.reg), StringComparer.Ordinal)) : null;
+        var runTypes = tier.Choose(candidates.Select(t => "entity:" + t), smoke?.Select(t => "entity:" + t).ToHashSet(StringComparer.Ordinal)).Select(u => u[7..]).OrderBy(t => t, StringComparer.Ordinal).ToList();
+        var maxBatch = int.TryParse(a.Option("max-batch"), out var mb) ? mb : tier.Cfg.MaxTypesPerScene;
+        var stepTimeout = int.Parse(a.Option("step-timeout") ?? "240000");
+        var overhead = tier.Cfg.EntitySceneOverheadSeconds;
+        double Secs(IEnumerable<string> ts) => ts.Sum(t => tier.Seconds("entity:" + t));
+        var byScene = typesByScene.ToDictionary(kv => kv.Key, kv => (IReadOnlySet<string>) kv.Value, StringComparer.Ordinal);
+        var runBatchesSeconds = 0.0;
+        var batches = new List<SceneBatch>();
+        if (a.Flag("no-batch")) {
+            foreach (var type in runTypes) {
+                var b = best[type];
+                steps.Add(FlowStep(rowId[type], $"{type} @ {b.scene}", "entity-type-check", new JsonObject {
+                    ["type"] = type, ["census"] = Path.GetFullPath(census), ["preferScene"] = b.scene, ["gate"] = b.gate, ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}",
+                    ["observeMs"] = a.Option("observe-ms") ?? "10000"
+                }, null, stepTimeout, "pairs"));
+                runBatchesSeconds += Secs([type]) + overhead;
+            }
+        } else {
+            var (grouped, uncovered) = SceneCover.Group(byScene, sceneCost, runTypes, maxBatch);
+            foreach (var t in uncovered) unplanned.Add(new JsonObject { ["type"] = t, ["reason"] = "no census scene to batch it in" });
+            // longest batches first: the shared queue then balances the pairs (work stealing) with small batches at the end
+            batches = grouped.OrderByDescending(g => g.Types.Count).ThenBy(g => g.Scene, StringComparer.Ordinal).ToList();
+            var k = 0;
+            foreach (var g in batches) {
+                var vars = new JsonObject {
+                    ["scene"] = g.Scene, ["gate"] = sceneGate.GetValueOrDefault(g.Scene, "left1"), ["types"] = string.Join(",", g.Types), ["rowIds"] = string.Join(",", g.Types.Select(t => rowId[t])),
+                    ["census"] = Path.GetFullPath(census), ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}"
+                };
+                foreach (var (opt, v) in new[] { ("observe-ms", "observeMs"), ("sample-ms", "sampleMs"), ("settle-ms", "settleMs"), ("fsm-every", "fsmEvery"), ("anim-window-ms", "animWindowMs"), ("post-kill-ms", "postKillMs"), ("repeat-wait-ms", "repeatWaitMs") }) {
+                    var val = a.Option(opt) ?? tier.Cfg.Doc["samples"]?[v]?.ToString();
+                    if (!string.IsNullOrEmpty(val)) vars[v] = val;
+                }
+
+                runBatchesSeconds += overhead + Secs(g.Types);
+                var step = FlowStep($"entb-{++k:000}-{System.Text.RegularExpressions.Regex.Replace(g.Scene, @"[^A-Za-z0-9]", "")}", $"{g.Scene}: {g.Types.Count} type(s)", "entity-scene-check", vars, null,
+                    Math.Max(stepTimeout, 120000 + g.Types.Count * 60000), "pairs");
+                steps.Add(step);
+            }
+        }
+
+        // Estimates: ledger timings per type where known, else tiers.json defaults; full = the same cover over every candidate type.
+        var fullBatches = SceneCover.Group(byScene, sceneCost, candidates, maxBatch).Batches;
+        var fullSeconds = fullBatches.Sum(g => overhead + Secs(g.Types));
+        var bring = a.Flag("no-bringup") ? 0 : tier.Cfg.BringupSecondsPerInstance * all.Count;
+        var estMin = (bring + runBatchesSeconds / pairs.Count) / 60.0;
+        var fullMin = (bring + fullSeconds / pairs.Count) / 60.0;
+        var skippedMin = tier.Choices.Where(c => !c.Run).Sum(c => tier.Seconds(c.Unit)) / pairs.Count / 60.0;
+        plan["description"] = $"{plan["description"]} {tier.Describe("entity-matrix", estMin, fullMin)}; {batches.Count} scene batch(es), {pairs.Count} pair(s).";
+        plan["estimate"] = new JsonObject { ["types"] = runTypes.Count, ["batches"] = batches.Count, ["pairs"] = pairs.Count, ["minutes"] = Math.Round(estMin), ["fullMinutes"] = Math.Round(fullMin) };
+        plan["tier"] = tier.Meta(estMin, fullMin, skippedMin);
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
-        Console.WriteLine($"entity-matrix: {n} active type(s), {pairs.Count} pair(s), estimated duration about {estMin:0} min ({estMin / 60:0.0} h)");
+        Console.WriteLine(tier.Describe("entity-matrix", estMin, fullMin) + $"; {batches.Count} scene batch(es) on {pairs.Count} pair(s)");
         return plan;
+    }
+
+    /// <summary>Quick-tier entity smoke set: tiers.json quick.entities if given, else one type per major mechanism (fsm-name signature groups of the SSMP entity registry, largest first), cheapest scene first.</summary>
+    internal static List<string> QuickEntities(TierCtx tier, List<string> candidates, IReadOnlyDictionary<string, (int others, long ms, bool reg)> cost) {
+        var explicitList = tier.Cfg.QuickList("entities").Where(candidates.Contains).ToList();
+        if (explicitList.Count > 0) return explicitList;
+        var n = (int?) tier.Cfg.Quick["entityMechanisms"] ?? 6;
+        var registered = candidates.Where(t => cost[t].reg).ToList();
+        var reg = tier.Src?.FileAt("HEAD", "SSMP/Resource/entity-registry.json");
+        var sig = new Dictionary<string, string>(StringComparer.Ordinal);
+        try {
+            foreach (var e in (reg != null ? JsonNode.Parse(reg) as JsonArray : null) ?? []) {
+                if (e is not JsonObject o || (string?) o["type"] is not { } t) continue;
+                var s = string.Join("+", (o["fsm_names"] as JsonArray ?? []).Select(x => x?.ToString() ?? "").OrderBy(x => x, StringComparer.Ordinal)) + "/" + string.Join("+", (o["components"] as JsonArray ?? []).Select(x => x?.ToString() ?? "").OrderBy(x => x, StringComparer.Ordinal));
+                sig.TryAdd(t, s);
+            }
+        } catch (System.Text.Json.JsonException) {
+            sig.Clear();
+        }
+
+        return PickMechanisms(registered, sig, cost, n);
+    }
+
+    /// <summary>One type per mechanism signature (largest group first, then name); the cheapest census scene wins inside a group. Without signatures: the cheapest types.</summary>
+    internal static List<string> PickMechanisms(List<string> registered, IReadOnlyDictionary<string, string> signature, IReadOnlyDictionary<string, (int others, long ms, bool reg)> cost, int n) {
+        int Order(string t) => cost[t].others;
+        if (signature.Count == 0) return registered.OrderBy(Order).ThenBy(t => cost[t].ms).ThenBy(t => t, StringComparer.Ordinal).Take(n).ToList();
+        return registered.GroupBy(t => signature.GetValueOrDefault(t, "?" + t)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Take(n)
+            .Select(g => g.OrderBy(Order).ThenBy(t => cost[t].ms).ThenBy(t => t, StringComparer.Ordinal).First()).ToList();
     }
 
     private static bool Better((string scene, string gate, JsonObject ent, int others, long ms, bool reg) a, (string scene, string gate, JsonObject ent, int others, long ms, bool reg) b) {
@@ -223,9 +342,11 @@ internal static class PlanGen {
         var doc = JsonNode.Parse(File.ReadAllText(file))!;
         var (pairs, all) = PairsOf(a);
         var (slotsCsv, warnings) = BossSlots(a, all.Count);
+        var tier = TierCtx.Make(a);
         var plan = Skeleton("boss-matrix", a, pairs, all, true);
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a, slotsCsv);
+        Prelude(plan, steps, all, a, slotsCsv, tier);
+        var pending = new List<(string unit, string id, Action add)>();
         plan["slots"] = slotsCsv;
         if (warnings.Count > 0) plan["warnings"] = new JsonArray(warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray());
         var only = (a.Option("bosses-only") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -269,6 +390,8 @@ internal static class PlanGen {
             var enc = a.Flag("reset-encountered") ? (b["encounteredFlags"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "" : "";
             foreach (var killer in killers) {
                 var g = $"boss-{id}-{killer}";
+                var unitId = $"boss:{id}/{killer}";
+                pending.Add((unitId, id, () => {
                 var start = new JsonObject {
                     ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["bossId"] = id, ["world"] = world, ["god"] = "true", ["serverReset"] = (resetId.Length > 0 || !string.IsNullOrEmpty(flag) || enc.Length > 0) ? "true" : "false",
                     ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
@@ -296,11 +419,33 @@ internal static class PlanGen {
 
                 s4["always"] = true;
                 s1["notes"] = string.Join(" | ", new[] { (string?) b["notes"] }.Concat((b["prerequisites"] as JsonArray ?? []).Select(p => p?.ToString())).Where(x => !string.IsNullOrEmpty(x)));
-                foreach (var s in new[] { s1, s2, s3, s4 }) steps.Add(s);
+                foreach (var s in new[] { s1, s2, s3, s4 }) { s["ledgerUnit"] = unitId; steps.Add(s); }
+                s4["ledgerRole"] = "cleanup";
+                }));
             }
 
             planned++;
         }
+
+        // Tier: which boss/killer groups run at all (quick = a couple of bosses, first killer only).
+        HashSet<string>? smoke = null;
+        if (tier.Tier == Tier.Quick) {
+            var ids = pending.Select(p => p.id).Distinct().ToList();
+            var chosen = tier.Cfg.QuickList("bosses").Where(ids.Contains).ToList();
+            foreach (var i in ids) if (chosen.Count < ((int?) tier.Cfg.Quick["bossCount"] ?? 2) && !chosen.Contains(i)) chosen.Add(i);
+            smoke = pending.Where(p => chosen.Contains(p.id) && p.unit.EndsWith("/" + killers[0], StringComparison.Ordinal)).Select(p => p.unit).ToHashSet(StringComparer.Ordinal);
+        }
+
+        var run = tier.Choose(pending.Select(p => p.unit), smoke);
+        foreach (var p in pending.Where(p => run.Contains(p.unit))) p.add();
+        planned = pending.Where(p => run.Contains(p.unit)).Select(p => p.id).Distinct().Count();
+        var bring = a.Flag("no-bringup") ? 0 : tier.Cfg.BringupSecondsPerInstance * all.Count;
+        var estMin = (bring + pending.Where(p => run.Contains(p.unit)).Sum(p => tier.Seconds(p.unit)) / pairs.Count) / 60.0;
+        var fullMin = (bring + pending.Sum(p => tier.Seconds(p.unit)) / pairs.Count) / 60.0;
+        var skippedMin = tier.Choices.Where(c => !c.Run).Sum(c => tier.Seconds(c.Unit)) / pairs.Count / 60.0;
+        plan["tier"] = tier.Meta(estMin, fullMin, skippedMin);
+        plan["estimate"] = new JsonObject { ["bosses"] = planned, ["pairs"] = pairs.Count, ["minutes"] = Math.Round(estMin), ["fullMinutes"] = Math.Round(fullMin) };
+        Console.WriteLine(tier.Describe("boss-matrix", estMin, fullMin));
 
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
@@ -316,20 +461,25 @@ internal static class PlanGen {
         var (pairs, all) = PairsOf(a);
         var host = all[0];
         var clients = all.Skip(1).ToList();
+        var tier = TierCtx.Make(a);
         var plan = Skeleton("world-matrix", a, pairs, all, false);
         plan["defaults"]!["checkpointEvery"] = int.Parse(a.Option("checkpoint-every") ?? "10");
         plan["notes"] = "Server-wide /worlddata sets reach every connected instance (all pairs): these batches run strictly one after the other, " +
                         "and every assertion is scoped to the batch's own keys and the listed clients.";
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a);
+        Prelude(plan, steps, all, a, null, tier);
         var batch = int.Parse(a.Option("batch") ?? "25");
-        var rejoinEvery = int.Parse(a.Option("rejoin-every") ?? "1");
+        // Late-join check (to-main-menu + join) per batch is the slow part: every batch in full, every 3rd in normal, none in quick unless --rejoin-every says otherwise.
+        var rejoinEvery = int.Parse(a.Option("rejoin-every") ?? tier.Cfg.RejoinEvery(tier.Tier).ToString());
         var kinds = (a.Option("kinds") ?? "world,personal,items").Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
         var includeSession = a.Flag("include-session");
         var personalCats = new HashSet<string> { "ability", "collectible", "map", "npc", "shop", "story", "inventory" };
         var unplanned = new JsonArray();
 
-        void AddBatches(string mode, List<string> keys, string label) {
+        var groups = new List<(string mode, string label, List<string> keys)>();
+        void AddBatches(string mode, List<string> keys, string label) => groups.Add((mode, label, keys));
+        double batchSeconds = 0;
+        void Emit(string mode, List<string> keys, string label) {
             for (var i = 0; i * batch < keys.Count; i++) {
                 var chunk = keys.Skip(i * batch).Take(batch).ToList();
                 var rejoin = rejoinEvery > 0 && (i % rejoinEvery == 0) ? "true" : "false";
@@ -337,6 +487,7 @@ internal static class PlanGen {
                     ["mode"] = mode, ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["keys"] = string.Join(",", chunk), ["rejoin"] = rejoin,
                     ["rejoinSlot"] = a.Option("rejoin-slot") ?? "2"
                 }, null, 900000));
+                batchSeconds += tier.Cfg.WorldBatchOverheadSeconds + chunk.Sum(k => tier.Seconds($"world:{mode}:{k}")) + (rejoin == "true" ? tier.Cfg.WorldRejoinSeconds : 0);
             }
         }
 
@@ -374,6 +525,24 @@ internal static class PlanGen {
             AddBatches("items", picked, "items-world");
         }
 
+        // Tier: choose among every flag of every planned kind, then batch what runs.
+        var allUnits = groups.SelectMany(g => g.keys.Select(k => $"world:{g.mode}:{k}")).ToList();
+        HashSet<string>? smoke = null;
+        if (tier.Tier == Tier.Quick) {
+            var worldKeys = groups.Where(g => g.mode == "world").SelectMany(g => g.keys.Select(k => $"world:world:{k}")).Take((int?) tier.Cfg.Quick["worldFlags"] ?? 5);
+            smoke = worldKeys.ToHashSet(StringComparer.Ordinal);
+        }
+
+        var run = tier.Choose(allUnits, smoke);
+        foreach (var g in groups) Emit(g.mode, g.keys.Where(k => run.Contains($"world:{g.mode}:{k}")).ToList(), g.label);
+        var bring = a.Flag("no-bringup") ? 0 : tier.Cfg.BringupSecondsPerInstance * all.Count;
+        var estMin = (bring + batchSeconds) / 60.0; // server-wide sets: batches are strictly sequential
+        var fullSec = allUnits.Sum(u => tier.Seconds(u)) + groups.Sum(g => Math.Ceiling(g.keys.Count / (double) batch)) * (tier.Cfg.WorldBatchOverheadSeconds + tier.Cfg.WorldRejoinSeconds / Math.Max(1, tier.Cfg.RejoinEvery(Tier.Full)));
+        var fullMin = (bring + fullSec) / 60.0;
+        var skippedMin = tier.Choices.Where(c => !c.Run).Sum(c => tier.Seconds(c.Unit)) / 60.0;
+        plan["tier"] = tier.Meta(estMin, fullMin, skippedMin);
+        plan["estimate"] = new JsonObject { ["flags"] = run.Count, ["minutes"] = Math.Round(estMin), ["fullMinutes"] = Math.Round(fullMin) };
+        Console.WriteLine(tier.Describe("world-matrix", estMin, fullMin));
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
         return plan;

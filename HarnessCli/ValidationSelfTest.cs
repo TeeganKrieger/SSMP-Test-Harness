@@ -38,7 +38,9 @@ internal static class ValidationSelfTest {
             ];
         }
 
-        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) { lock (this) return CallCore(instance, command, args); }
+
+        private Task<JsonObject> CallCore(string instance, string command, JsonObject? args) {
             if (Disconnected.Contains(instance)) throw new HttpRequestException("no such instance");
             JsonObject Ok(JsonNode? r = null) => new() { ["ok"] = true, ["result"] = r ?? new JsonObject() };
             JsonObject Err(string c, string m) => new() { ["ok"] = false, ["error"] = new JsonObject { ["code"] = c, ["message"] = m } };
@@ -158,7 +160,7 @@ internal static class ValidationSelfTest {
 
         // 4. gen-plan entity-matrix with two pairs, then a session on 4 instances
         var plan = Path.Combine(tmp, "plan.json");
-        var rc = PlanGen.Command(new Args(["entity-matrix", "--census", Path.Combine(census, "census.json"), "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--out", plan, "--no-bringup", "--observe-ms", "3000"]));
+        var rc = PlanGen.Command(new Args(["entity-matrix", "--census", Path.Combine(census, "census.json"), "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--out", plan, "--no-bringup", "--observe-ms", "3000", "--no-batch", "--tier", "full", "--ledger", Path.Combine(tmp, "l4.json")]));
         var planDoc = JsonNode.Parse(File.ReadAllText(plan))!;
         Check(rc == 0 && (planDoc["steps"] as JsonArray)!.Count(s => s!["pool"] != null) == 2 && (planDoc["pools"]!["pairs"] as JsonArray)!.Count == 2, "gen-plan entity-matrix: one pooled step per type, 2 pairs");
         // patch the plan so the fake runs quickly
@@ -175,6 +177,31 @@ internal static class ValidationSelfTest {
         var resumed = new StringWriter();
         await new Session().Run(fake2, new Args([plan, "--state", Path.Combine(tmp, "state.json"), "--resume"]), resumed);
         Check(System.Text.RegularExpressions.Regex.IsMatch(resumed.ToString(), @"[34] step\(s\) already finished"), "session --resume skips finished steps");
+
+        // 4b. batched plan through a session: one batch step, per-type rows in the report, results in the ledger, `session --tier` regenerates the plan
+        {
+            var lp = Path.Combine(tmp, "l4b.json");
+            var planB = Path.Combine(tmp, "planb.json");
+            var cfB = Path.Combine(census, "census.json");
+            var stdout0 = Console.Out;
+            Console.SetOut(TextWriter.Null);
+            try { PlanGen.Command(new Args(["entity-matrix", "--census", cfB, "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--out", planB, "--no-bringup", "--tier", "full", "--ledger", lp, "--ssmp-repo", Path.Combine(tmp, "nope"), "--observe-ms", "1500", "--settle-ms", "10", "--post-kill-ms", "50", "--repeat-wait-ms", "50"])); } finally { Console.SetOut(stdout0); }
+            var fakeS = new FakeGame("pc-a", "pc-a-2", "pc-a-3", "pc-a-4");
+            var outB = new StringWriter();
+            var codeS = await new Session().Run(fakeS, new Args([planB, "--state", Path.Combine(tmp, "stateb.json"), "--ledger", lp]), outB);
+            var repB = JsonNode.Parse(File.ReadAllText(Path.Combine(tmp, "entity-matrix.report.json")))!;
+            var batchSteps = (repB["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => ((string) x["id"]!).StartsWith("entb-")).ToList();
+            var rowsB = batchSteps.SelectMany(x => (x["rows"] as JsonArray ?? []).OfType<JsonObject>()).ToList();
+            Check(batchSteps.Count >= 1 && rowsB.Count == 2 && rowsB.Any(r => (string?) r["id"] == "ent-002-Mossgrub" && (string?) r["status"] == "pass") && rowsB.Any(r => (string?) r["status"] == "fail") && codeS == 1,
+                $"session: scene-batch step expands to per-type rows ({rowsB.Count} rows, exit {codeS})");
+            Check(outB.ToString().Contains("tier full:") && ((string?) repB["unitsSummary"])?.StartsWith("units: 3 run, 2 passed, 1 failed") == true, $"session: tier line at the start, units summary in the report ({repB["unitsSummary"]})");
+            var lg = LedgerStore.Open(lp);
+            Check(lg.Get("entity:Mossgrub")?["pass"]?.GetValue<bool>() == true && lg.Get("entity:?Weird")?["pass"]?.GetValue<bool>() == false && lg.Get("entity:?Weird")?["lastPass"] == null && (string?) lg.Get("entity:Mossgrub")?["harness"] != null,
+                "ledger: the session appended both types with pass/fail and provenance");
+            var dry = new StringWriter();
+            await new Session().Run(fakeS, new Args([planB, "--tier", "quick", "--dry-run", "--ledger", lp]), dry);
+            Check(dry.ToString().Contains("types=Mossgrub") && !dry.ToString().Contains("?Weird"), "session --tier quick regenerates the plan (smoke set only)");
+        }
 
         // 5. dead pair: pair B's host is stuck forever -> to-main-menu cannot run in the fake? it can; so disconnect it instead
         var fake3 = new FakeGame("pc-a", "pc-a-2", "pc-a-3", "pc-a-4");
@@ -259,12 +286,31 @@ internal static class ValidationSelfTest {
             var cf = Path.Combine(tmp, "census-mini.json");
             File.WriteAllText(cf, new JsonObject { ["scenes"] = scenes }.ToJsonString());
             var mp = Path.Combine(tmp, "em.json");
-            PlanGen.Command(new Args(["entity-matrix", "--census", cf, "--out", mp, "--no-bringup"]));
+            PlanGen.Command(new Args(["entity-matrix", "--census", cf, "--out", mp, "--no-bringup", "--no-batch", "--tier", "full", "--ledger", Path.Combine(tmp, "l8.json")]));
             var md = JsonNode.Parse(File.ReadAllText(mp))!;
             var ms2 = (md["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "entity-type-check").ToList();
             var bugScene = (string?) ms2.FirstOrDefault(x => (string?) x["vars"]!["type"] == "Bug")?["vars"]?["preferScene"];
             Check(ms2.Select(x => (string?) x["vars"]!["type"]).SequenceEqual(["Bug", "Fly"]) && bugScene == "A_02", $"entity-matrix: active types only ({string.Join(",", ms2.Select(x => (string?) x["vars"]!["type"]))}), Bug in A_02 (fewest other enemies)");
             Check((md["unplanned"] as JsonArray)!.Count == 2, "entity-matrix: inactive-only types listed as unplanned");
+            var mpb = Path.Combine(tmp, "emb.json");
+            PlanGen.Command(new Args(["entity-matrix", "--census", cf, "--out", mpb, "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "l8.json")]));
+            var mb = (JsonNode.Parse(File.ReadAllText(mpb))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "entity-scene-check").ToList();
+            Check(mb.Count == 1 && (string?) mb[0]["vars"]!["types"] == "Bug,Fly" && (string?) mb[0]["vars"]!["scene"] == "A_01" && (string?) mb[0]["vars"]!["rowIds"] == "ent-001-Bug,ent-002-Fly",
+                $"entity-matrix (batched): both types in ONE scene step ({mb.Count} step, scene {(string?) mb.FirstOrDefault()?["vars"]?["scene"]}), per-type row ids kept");
+
+            // entity-scene-check against the simulated game: one scene load per instance for several types; per-type results in the usual shape
+            var fakeB = new FakeGame("pc-a", "pc-a-2");
+            var evB = V(("hostInstance", "pc-a"), ("clientInstance", "pc-a-2"), ("scene", "Bay_01"), ("types", "Mossgrub,?Weird"), ("rowIds", "ent-001-Mossgrub,ent-002-Weird"), ("census", Path.Combine(census, "census.json")),
+                ("observeMs", "1500"), ("sampleMs", "500"), ("settleMs", "10"), ("postKillMs", "50"), ("repeatWaitMs", "50"), ("god", "false"));
+            FlowContext.Current = new FlowResult();
+            var codeB = await Program.RunNewBuiltin("entity-scene-check", evB, null, fakeB, sink);
+            var ur = FlowContext.Result.Units;
+            Check(fakeB.Loads["pc-a"] == 1 && fakeB.Loads["pc-a-2"] == 1, $"entity-scene-check: ONE scene load per instance for 2 types (pc-a {fakeB.Loads.GetValueOrDefault("pc-a")}, pc-a-2 {fakeB.Loads.GetValueOrDefault("pc-a-2")})");
+            var mg1 = ur.FirstOrDefault(x => x.Id == "entity:Mossgrub");
+            var wd1 = ur.FirstOrDefault(x => x.Id == "entity:?Weird");
+            Check(codeB == 1 && mg1 is { Pass: true, RowId: "ent-001-Mossgrub" } && wd1 is { Pass: false } && wd1.Issues.Any(i => i.Contains("registered")), $"entity-scene-check: Mossgrub passes, unregistered ?Weird fails 'registered' ({mg1?.Evidence})");
+            var names = mg1?.Checks?.OfType<JsonObject>().Select(c => (string?) c["name"]).ToList() ?? [];
+            Check(names.SequenceEqual(["session", "registered", "samples", "hp", "drift", "anim", "fsm", "damage", "kill", "no-repeat-death", "spawn-parity"]), "entity-scene-check: same check rows as entity-type-check (" + string.Join(",", names) + ")");
         }
 
         // 9. loadable scene list / census todo, default usernames, summoner aggregation + CSV
