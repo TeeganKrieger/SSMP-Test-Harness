@@ -28,10 +28,10 @@
   "description": "Kill the boss with both players in the scene; boss_defeat_shared on the server and the defeated flag true on both.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
-              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
+              "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "damagePct": "${damagePct}", "hitIntervalMs": "${hitIntervalMs}", "dyingHits": "${dyingHits}", "unstickAfterMs": "${unstickAfterMs}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
               "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__" },
+            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "10", "unstickAfterMs": "10000", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
@@ -59,7 +59,9 @@
     // logged in this run and the later waitEvent would fail misleadingly (session 14: the event of the previous run was found only there).
     { "do": "assert", "name": "precondition: ${param.bossName} alive on ${${param._}k} (else run boss-start / boss-restore first)",
       "that": [ { "path": "${param._}b0.result.entities[?isDead=false]", "op": "exists" } ] },
-    // hasSpecialDeath bosses: at hp<=0 they only get a ZERO HP FSM event and die later (isDead false meanwhile, entity "dying"=true; SSMP logs entity_die_deferred):
+    // damagePct (bosses.json defeatCriteria.damagePct): hit for that percent of the boss max hp (+1) instead of {damage}, about one hit per hitIntervalMs (multi-phase bosses: grandmothersilk, phantom
+// get many small hits instead of one overkill that skips their phase logic).
+// hasSpecialDeath bosses: at hp<=0 they only get a ZERO HP FSM event and die later (isDead false meanwhile, entity "dying"=true; SSMP logs entity_die_deferred):
     // stop hitting once dying, keep waiting for isDead/disappearance.
     // Phase 1 (killer): hit until the boss is dead OR at hp<=0 ("dying"). A killer that is NOT the scene host only holds SSMP's clone, whose FSM is disabled: it reaches hp<=0
     // but never isDead (s18: savagebeastfly, belleater, voltvyrm, groal, lostlace, grandmothersilk all sat at hp -64..-240, dying=true, until the 60 s timeout). The death
@@ -71,8 +73,8 @@
                             { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" } ], "message": "boss dead, at hp<=0, or in its defeat state (${param.defeatState})" } ],
       "meanwhile": [ { "when": [ { "path": "result.entities[?isDead=false]", "op": "exists" }, { "path": "result.entities[?dying=true]", "op": "notExists" },
                                  { "path": "result.entities[?controlState=${param.defeatState}]", "op": "notExists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "notExists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "notExists" } ], "command": "entities/damage", "maxRuns": "${=${param.hits}}",
-                       "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
-      "timeoutMs": "${=${param.timeoutMs} * 2}", "intervalMs": 750 },
+                       "args": { "name": "${param.bossName}", "amount": "${=if(${param.damagePct}, floor(${${param._}b0.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}", "ignoreInvulnerable": true, "ignoreBlock": true, "method": "hit" } } ],
+      "timeoutMs": "${=${param.timeoutMs} * 2}", "intervalMs": "${=${param.hitIntervalMs}}" },
     // hp trajectory / state of every object of the boss on both players (includes the inactive original and clone, phase objects): printed so a failure shows what was hit.
     { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "${param.bossName}: state after the hits (hp, dying, invincible, role) on both players",
       "args": { "name": "${param.bossName}", "includeInactive": true, "includeDead": true }, "print": "result.entities", "optional": true },
@@ -81,6 +83,22 @@
       "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.client}.result.isSceneHost" } ], "timeoutMs": 10000 },
     { "do": "set", "saveAs": "${param._}shost", "value": "${param.host}", "if": { "path": "${param._}sh2.${param.host}.result.isSceneHost", "value": true } },
     { "do": "set", "saveAs": "${param._}shost", "value": "${param.client}", "if": { "path": "${param._}sh2.${param.client}.result.isSceneHost", "value": true } },
+    // Phase 1b: a hasSpecialDeath boss gets only ONE 'ZERO HP' FSM event from HealthManager.Die; if its FSM was in a state that ignores it the event is lost (savagebeastfly, belleater, groal,
+    // phantom, grandmothersilk, lostlace sat at hp<0 forever). A real player keeps hitting: keep hitting while the boss is dying (hp<=0, not dead), ~1 hit/s, at most {dyingHits} hits, until it dies
+    // or reaches its defeat state, for at most {unstickAfterMs}. Not a failure on its own (optional); phase 2 is the verdict.
+    { "do": "waitFor", "on": "${${param._}k}", "command": "entities", "name": "${${param._}k}: keep hitting ${param.bossName} while dying (hp<=0, not dead; max ${param.dyingHits} hits, ${param.unstickAfterMs} ms)", "optional": true,
+      "args": { "name": "${param.bossName}", "includeInactive": false },
+      "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
+                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" } ], "message": "boss dead or in its defeat state" } ],
+      "meanwhile": [ { "when": [ { "path": "result.entities[?isDead=false]", "op": "exists" }, { "path": "result.entities[?dying=true]", "op": "exists" },
+                                 { "path": "result.entities[?controlState=${param.defeatState}]", "op": "notExists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "notExists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "notExists" } ], "command": "entities/damage", "maxRuns": "${=${param.dyingHits}}",
+                       "args": { "name": "${param.bossName}", "amount": "${=if(${param.damagePct}, floor(${${param._}b0.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}", "ignoreInvulnerable": true, "ignoreBlock": true, "method": "hit" } } ],
+      "timeoutMs": "${=${param.unstickAfterMs}}", "intervalMs": 1000 },
+    // Unstick: still alive after the hitting: read the boss's own Control FSM (fsm/list: active state + transitions + global events) on the scene host's real object and send its non-denied
+    // transition events once each (END/WALL/ZERO HP ..., never RESET/CANCEL/QUIT ...), at most 12, stopping when the boss dies; every send is logged (event, state before -> after) as evidence.
+    // Nothing is sent when the boss died by itself. Needs the unstick step (this harness version); bounded, never fails by itself.
+    { "do": "unstick", "on": "${${param._}shost}", "bossName": "${param.bossName}", "graceMs": 1000, "maxEvents": 12, "name": "${${param._}shost}: unstick ${param.bossName} (events of its Control FSM, once each) if it is still not dead",
+      "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ], "optional": true },
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): ${param.bossName} dead (real object; waits up to ${param.deathWaitMs} ms for the death sequence)",
       "args": { "name": "${param.bossName}", "includeInactive": false },
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },

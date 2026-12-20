@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -545,6 +545,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             // engage: on, bossName, [boss=id for the recipe name], [battleScene], [waitMs=60000], [writeRecipe=true], [walk=true], [events=true]. Starts a boss fight that did not
             // start by itself (walk into the triggers, then send start-like FSM events that exist in the FSMs' current states) and verifies it; see Flows/Engage.cs.
             "engage" => await EngageStep(step),
+            // unstick: on, bossName, [graceMs=10000], [maxEvents=12], [endStates=[...]]. A boss that stays alive after graceMs (lost ZERO HP event): sends the non-denied transition events
+            // of its own Control FSM once each (evidence logged); never fails (the following death wait is the verdict); see Flows/Unstick.cs.
+            "unstick" => await UnstickStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
     }
@@ -906,6 +909,23 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
 
         var summary = string.Join("; ", results.OfType<JsonObject>().Select(r => $"engaged={r["engaged"]} ({r["method"]})"));
         return failed.Count == 0 ? StepOutcome.Pass(results, null, summary) : StepOutcome.Fail($"fight not engaged ({string.Join("; ", failed)}); evidence above", null, results);
+    }
+
+    private static int IntOf(JsonNode? n, int def) => n != null && int.TryParse(n.ToString(), out var v) ? v : def;
+
+    private async Task<StepOutcome> UnstickStep(JsonObject step) {
+        var name = (string?) step["bossName"] ?? throw new ScenarioException("unstick needs bossName");
+        var ends = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var n in step["endStates"] as JsonArray ?? []) if (n?.ToString() is { Length: > 0 } es && es != "__none__") ends.Add(es);
+        var results = new JsonArray();
+        foreach (var t in Targets(step)) {
+            var inst = ResolveInstance(t);
+            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct);
+            foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > {inst}: {l}");
+            results.Add(r);
+        }
+
+        return StepOutcome.Pass(results, null, string.Join("; ", results.OfType<JsonObject>().Select(r => (bool?) r["needed"] == true ? $"needed, sent {(r["sent"] as JsonArray)?.Count ?? 0} event(s)" : "not needed")));
     }
 
     private async Task<StepOutcome> SleepStep(JsonObject step) {

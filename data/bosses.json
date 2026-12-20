@@ -2493,7 +2493,12 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Phantom",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "damagePct": 5,
+    "hits": 80,
+    "timeoutMs": 120000,
+    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [
@@ -2689,7 +2694,12 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Silk Boss",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "damagePct": 5,
+    "hits": 80,
+    "timeoutMs": 120000,
+    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [],

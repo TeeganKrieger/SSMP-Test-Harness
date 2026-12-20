@@ -4,7 +4,7 @@
 Keys per boss id:
   prefer   -> preferSceneHost: instances or 'slot:N' whose SAVE satisfies the arena (the pair host is the scene host); the plan then only runs the boss on such a pair
   req      -> requiredFlags {PlayerData bool: value}: PERSONAL flags set on the scene host before entry (fallback when no pair host matches), reverted by boss-restore
-  defeat   -> merged into defeatCriteria (controlStates = FSM end states that count as defeated, hpZeroOnOther = hp<=0 on the clone counts on the non-scene-host)
+  defeat   -> merged into defeatCriteria (controlStates = FSM end states that count as defeated, hpZeroOnOther = hp<=0 on the clone counts on the non-scene-host; damagePct = percent of max hp per hit, ~1 hit/s)
   notes    -> appended to notes
 """
 import json, os, sys
@@ -24,6 +24,11 @@ PATCH = {
                                'cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner).'),
     'garmondzaza': dict(req={'garmondInLibrary': True, 'garmondLibrarySeen': True, 'garmondLibraryMet': True, 'garmondLibraryOffered': True}, notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host.'),
     'karmelita': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host.'),
+    # damagePct: percent of the boss max hp per hit (+1), ~1 hit/s, instead of 200-damage hits (multi-phase bosses: many small hits keep their phase logic running).
+    'grandmothersilk': dict(defeat={'damagePct': 5, 'hits': 80, 'timeoutMs': 120000,
+                                    'note': 'multi-phase: hit for 5% of max hp about once a second instead of an overkill hit.'}),
+    'phantom': dict(defeat={'damagePct': 5, 'hits': 80, 'timeoutMs': 120000,
+                            'note': 'multi-phase: hit for 5% of max hp about once a second instead of an overkill hit.'}),
     'voltvyrm': dict(defeat={'controlStates': ['Open Arena'],
                              'note': 's19: death completes through the FSM: the solo kill reached "Open Arena" and set defeatedZapCoreEnemy with isDead false.'}),
     'captainblueblood': dict(defeat={'hpZeroOnOther': True,
