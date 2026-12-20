@@ -203,7 +203,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             var fv = new Dictionary<string, string> { ["instance"] = probe, ["slot"] = slot, ["username"] = names[probe], ["address"] = V("address", "127.0.0.1"), ["port"] = V("port", "26960") };
             var r1 = await Program.RunFlowInline(backend, "to-main-menu", new Dictionary<string, string> { ["instance"] = probe }, TextWriter.Null);
             if (r1 == "passed" && saveMerge) preFile = await ReadSave(probe, slot, mode, keys, "after leaving, before the late join");
-            var r2 = r1 == "passed" ? await Program.RunFlowInline(backend, "join", fv, TextWriter.Null) : "skipped";
+            var r2 = r1 == "passed" ? await JoinWithRetry(probe, fv, "late join") : "skipped";
             if (r1 != "passed" || r2 != "passed") Fail($"late join of {probe} failed (to-main-menu {r1}, join {r2})");
             else {
                 lateDone = true;
@@ -230,7 +230,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                     var r3 = await Program.RunFlowInline(backend, "to-main-menu", new Dictionary<string, string> { ["instance"] = probe }, TextWriter.Null);
                     if (r3 == "passed") postFile = await ReadSave(probe, slot, mode, keys, "after the late-join save");
                     else Fail($"save of {probe} (to-main-menu) failed: {r3}");
-                    var r4 = await Program.RunFlowInline(backend, "join", fv, TextWriter.Null);
+                    var r4 = await JoinWithRetry(probe, fv, "rejoin after save");
                     if (r4 != "passed") Fail($"rejoin of {probe} after the save check failed: {r4}");
                     else await Task.Delay(2500, FlowContext.Ct);
                 }
@@ -279,7 +279,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             if (r5 == "passed") finalFile = await ReadSave(probe, slot, mode, keys, "after the restore save");
             else Fail($"save of {probe} after the restore failed: {r5}");
             var fv2 = new Dictionary<string, string> { ["instance"] = probe, ["slot"] = slot, ["username"] = names[probe], ["address"] = V("address", "127.0.0.1"), ["port"] = V("port", "26960") };
-            var r6 = await Program.RunFlowInline(backend, "join", fv2, TextWriter.Null);
+            var r6 = await JoinWithRetry(probe, fv2, "rejoin after restore");
             if (r6 != "passed") Fail($"rejoin of {probe} after the restore save failed: {r6}");
             else await Task.Delay(2500, FlowContext.Ct);
             var changedOnDisk = new List<string>();
@@ -348,6 +348,48 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         output.WriteLine($"{(failures.Count == 0 ? "PASS" : "FAIL")} {res.Evidence}");
         foreach (var f in failures.Take(10)) output.WriteLine("  - " + f);
         return failures.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The join flow right after to-main-menu failed twice in a live run (menu not settled / save-folder swap pending is the suspect). Wait until the instance really is at the
+    /// main menu, offline (bounded), then join; on failure log the instance state as evidence and retry (at most 3 attempts, growing pause). Returns the last result.
+    /// </summary>
+    private async Task<string> JoinWithRetry(string instance, Dictionary<string, string> joinVars, string what) {
+        string r = "";
+        for (var attempt = 1; attempt <= 3; attempt++) {
+            var settled = await WaitMenuSettled(instance, 20000);
+            if (settled != null) FlowContext.Result.Issues.Add($"{what} of {instance}, attempt {attempt}: menu not settled before join ({settled})");
+            r = await Program.RunFlowInline(backend, "join", new Dictionary<string, string>(joinVars), TextWriter.Null);
+            if (r == "passed") {
+                if (attempt > 1) FlowContext.Result.Issues.Add($"{what} of {instance} passed on attempt {attempt} (earlier attempt(s) failed, see issues above)");
+                return r;
+            }
+
+            var st = Hx.R(await Hx.Call(backend, instance, "status", null, 10000));
+            FlowContext.Result.Issues.Add($"{what} of {instance}, attempt {attempt}/3 failed ({r}); state: {(string?) st?["game"]?["gameState"]} scene {(string?) st?["game"]?["scene"]}, connected {(string?) st?["ssmp"]?["connected"]}, saveFolder {(string?) st?["ssmp"]?["saveFolder"] ?? (string?) st?["game"]?["saveFolder"]}");
+            await Task.Delay(5000 * attempt, FlowContext.Ct);
+        }
+
+        return r;
+    }
+
+    /// <summary>Waits (bounded) until the instance is at the main menu with no SSMP session, then a short settle; null = settled, else what was seen last.</summary>
+    private async Task<string?> WaitMenuSettled(string instance, int timeoutMs) {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        var last = "no status";
+        while (DateTime.UtcNow < deadline) {
+            var st = await Hx.Call(backend, instance, "status", null, 10000);
+            if (Hx.Ok(st)) {
+                var g = Hx.R(st)?["game"];
+                var gs = (string?) g?["gameState"];
+                var conn = (bool?) Hx.R(st)?["ssmp"]?["connected"] == true;
+                last = $"{gs}{(conn ? ", still connected" : "")}{((bool?) g?["isInSceneTransition"] == true ? ", transition" : "")}";
+                if (gs == "MAIN_MENU" && !conn && (bool?) g?["isInSceneTransition"] != true) { await Task.Delay(2000, FlowContext.Ct); return null; }
+            } else last = Hx.Err(st);
+            await Task.Delay(1000, FlowContext.Ct);
+        }
+
+        return last;
     }
 
     /// <summary>Loads the scene of an item on an instance (once per batch) so its SceneData entry exists / is readable.</summary>
