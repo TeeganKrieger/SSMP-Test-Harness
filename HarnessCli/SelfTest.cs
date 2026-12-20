@@ -556,5 +556,8 @@ public static class SelfTest {
         var diff = HarnessCli.Flows.SaveIntegrity.Compare(F(("user1.dat", "a"), ("user2.dat", "b")), F(("user1.dat", "x"), ("user3.dat", "c")));
         Check(diff.Count == 3 && diff.Any(l => l.StartsWith("changed user1.dat")) && diff.Any(l => l.StartsWith("added user3.dat")) &&
               diff.Any(l => l.StartsWith("removed user2.dat")), $"changed/added/removed: {string.Join("; ", diff)}");
+        var sh = HarnessCli.Flows.SaveIntegrity.Compare(F(("shared.dat", "a"), ("user1.dat", "a"), ("restore_points1.dat", "r")), F(("shared.dat", "b"), ("user1.dat", "a"), ("restore_points1.dat", "q")));
+        Check(sh.Count == 2 && sh.Count(HarnessCli.Flows.SaveIntegrity.IsSharedDatChange) == 1 && !HarnessCli.Flows.SaveIntegrity.IsSharedDatChange(sh.First(l => l.Contains("restore_points"))) &&
+              !HarnessCli.Flows.SaveIntegrity.IsSharedDatChange("changed user1.dat (size 1 -> 2)") && !HarnessCli.Flows.SaveIntegrity.IsSharedDatChange("removed shared.dat"), "shared.dat change is a warning-only line; slot files, restore points and a removal still fail");
     }
 }

@@ -61,18 +61,35 @@ internal sealed class SaveIntegrity(IHarnessBackend backend, IReadOnlyDictionary
         var baseline = JsonNode.Parse(await File.ReadAllTextAsync(file))!;
         var def = Compare(baseline["folders"]?["default"], now["default"]);
         var mp = Compare(baseline["folders"]?["multiplayer"], now["multiplayer"]);
+        // shared.dat is game-wide data the game rewrites on any save: a change confined to it is a warning (alerts log), not a failure. user*.dat / restore points still fail.
+        var sharedOnly = def.Where(IsSharedDatChange).ToList();
+        def = def.Where(l => !IsSharedDatChange(l)).ToList();
         var failed = def.Count > 0;
         output.WriteLine($"{(failed ? "FAILED" : "PASSED")} save-integrity on {instance} ({machine}) vs baseline of {baseline["takenAt"]}");
+        if (sharedOnly.Count > 0) {
+            output.WriteLine($"  WARNING: default folder shared.dat changed (game-wide data, not a slot file{(failed ? "" : "; not failing")}): {string.Join("; ", sharedOnly)}");
+            SaveWatch.Warn(output, "save-integrity verify: shared.dat only" + (failed ? " (plus slot/other changes)" : ", not aborting"), machine, sharedOnly);
+        }
+
         foreach (var l in def) output.WriteLine($"  DEFAULT (single-player) folder: {l}");
         foreach (var l in mp) output.WriteLine($"  multiplayer folder (info): {l}");
-        if (!failed && mp.Count == 0) output.WriteLine("  no changes in either folder");
+        if (!failed && mp.Count == 0 && sharedOnly.Count == 0) output.WriteLine("  no changes in either folder");
         var report = Path.Combine(Program.ReportDir(), $"save-integrity-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
         await File.WriteAllTextAsync(report, new JsonObject {
-            ["result"] = failed ? "failed" : "passed", ["baseline"] = file, ["defaultChanges"] = new JsonArray(def.Select(x => (JsonNode) x).ToArray()),
+            ["result"] = failed ? "failed" : "passed", ["baseline"] = file, ["defaultChanges"] = new JsonArray(def.Select(x => (JsonNode) x).ToArray()), ["sharedDatWarnings"] = new JsonArray(sharedOnly.Select(x => (JsonNode) x).ToArray()),
             ["multiplayerChanges"] = new JsonArray(mp.Select(x => (JsonNode) x).ToArray()), ["now"] = now
         }.ToJsonString(Json.Pretty));
         output.WriteLine($"  report: {report}");
         return failed ? 1 : 0;
+    }
+
+    /// <summary>"changed shared.dat (...)" / "added shared.dat (...)" (exactly the file shared.dat in the folder root; a removal still fails).</summary>
+    internal static bool IsSharedDatChange(string line) {
+        var sp = line.IndexOf(' ');
+        if (sp < 0 || line[..sp] is not ("changed" or "added")) return false;
+        var rest = line[(sp + 1)..];
+        var name = rest.Contains(" (") ? rest[..rest.IndexOf(" (", StringComparison.Ordinal)] : rest;
+        return string.Equals(name.Trim(), "shared.dat", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int Count(JsonNode? folder) => (folder?["files"] as JsonArray)?.Count ?? 0;
