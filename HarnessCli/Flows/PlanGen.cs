@@ -42,6 +42,16 @@ internal static class PlanGen {
     internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
 
     private static (List<(string name, string host, string client)> pairs, List<string> all) PairsOf(Args a) {
+        // --instances A,B,C,...: ALL instances joined to ONE server (first = host/slot 1, the others are clients; bring-up is always one server, see BringupSteps).
+        // The consecutive pairs derived from it are only the work pools of pooled plans; world-matrix uses just the host and the client list.
+        if (a.Option("instances") is { Length: > 0 } inst) {
+            var list = inst.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToList();
+            if (list.Count < 2) throw new CliError("--instances needs at least two instances (host first)");
+            var derived = new List<(string name, string host, string client)>();
+            for (var i = 0; i + 1 < list.Count; i += 2) derived.Add((((char) ('A' + derived.Count)).ToString(), list[i], list[i + 1]));
+            return (derived, list);
+        }
+
         var pairs = Pairs.Parse(a.Option("pairs") ?? DefaultPairs);
         var all = pairs.SelectMany(p => new[] { p.host, p.client }).ToList();
         return (pairs, all);
@@ -457,6 +467,19 @@ internal static class PlanGen {
         return plan;
     }
 
+    /// <summary>
+    /// Save slot the late joiner (the first client, all[1]) rejoins with: its own bring-up slot, which must not be the host's slot (one server, one
+    /// save per slot); --rejoin-slot overrides. Slots follow --slots / the default 1..n of the bring-up.
+    /// </summary>
+    internal static string RejoinSlot(Args a, int instances) {
+        var slots = (a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        string Slot(int i) => i < slots.Count ? slots[i] : (i + 1).ToString();
+        var host = Slot(0);
+        var pick = a.Option("rejoin-slot") ?? Slot(1);
+        if (pick == host) pick = Enumerable.Range(1, 4).Select(n => n.ToString()).Concat(Enumerable.Range(0, instances).Select(Slot)).First(s => s != host && int.TryParse(s, out var n) && n is >= 1 and <= 4);
+        return pick;
+    }
+
     // --- world flag matrix -----------------------------------------------------------------------------------------
     private static JsonObject WorldMatrix(Args a) {
         var classes = SaveClasses.Load(a.Option("classes"), a.Option("registry"), m => Console.Error.WriteLine("warning: " + m));
@@ -472,6 +495,7 @@ internal static class PlanGen {
         var steps = new JsonArray();
         Prelude(plan, steps, all, a, null, tier);
         var batch = int.Parse(a.Option("batch") ?? "25");
+        var rejoinSlot = RejoinSlot(a, all.Count);
         // Late-join check (to-main-menu + join) per batch is the slow part: every batch in full, every 3rd in normal, none in quick unless --rejoin-every says otherwise.
         var rejoinEvery = int.Parse(a.Option("rejoin-every") ?? tier.Cfg.RejoinEvery(tier.Tier).ToString());
         var kinds = (a.Option("kinds") ?? "world,personal,items").Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
@@ -488,7 +512,7 @@ internal static class PlanGen {
                 var rejoin = rejoinEvery > 0 && (i % rejoinEvery == 0) ? "true" : "false";
                 steps.Add(FlowStep($"wf-{label}-{i + 1:000}", $"{label} {i + 1} ({chunk.Count})", "world-flag-batch", new JsonObject {
                     ["mode"] = mode, ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["keys"] = string.Join(",", chunk), ["rejoin"] = rejoin,
-                    ["rejoinSlot"] = a.Option("rejoin-slot") ?? "2"
+                    ["rejoinSlot"] = rejoinSlot
                 }, null, 900000));
                 batchSeconds += tier.Cfg.WorldBatchOverheadSeconds + chunk.Sum(k => tier.Seconds($"world:{mode}:{k}")) + (rejoin == "true" ? tier.Cfg.WorldRejoinSeconds : 0);
             }

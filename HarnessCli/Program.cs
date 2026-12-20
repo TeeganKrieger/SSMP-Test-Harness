@@ -643,10 +643,21 @@ public static class Program {
         if ((string?) flowObj?["builtin"] is { } builtin) return await RunBuiltinFlow(builtin, flowObj!, flowName, backend, instances, a, multi);
         if (instances["game"] == null && !multi) {
             var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
-            if (connected.Count != 1) {
-                throw new CliError(connected.Count == 0
-                    ? "No game instance connected"
-                    : $"Several instances connected ({string.Join(", ", connected)}); pass --instance NAME");
+            if (connected.Count == 0) throw new CliError("No game instance connected");
+            if (connected.Count > 1) {
+                // Several instances (one SSMP server, everyone joined): the instance that hosts the server is the default target (boss-start etc.).
+                var hosts = new List<string>();
+                foreach (var c in connected) {
+                    try {
+                        if ((bool?) Flows.Hx.R(await Flows.Hx.Call(backend, c, "ssmp/status", null, 8000))?["hostingServer"] == true) hosts.Add(c);
+                    } catch (Exception e) when (e is HttpRequestException or TimeoutException or CliError) {
+                        // an unreachable instance is just not the host
+                    }
+                }
+
+                if (hosts.Count != 1) throw new CliError($"Several instances connected ({string.Join(", ", connected)}); pass --instance NAME" + (hosts.Count > 1 ? $" (more than one hosts a server: {string.Join(", ", hosts)})" : " (none is hosting a server)"));
+                Console.Error.WriteLine($"note: several instances connected; using the hosting instance {hosts[0]} (override with --instance NAME)");
+                connected = hosts;
             }
 
             instances["game"] = connected[0];

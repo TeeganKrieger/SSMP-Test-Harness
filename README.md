@@ -327,6 +327,7 @@ harness gen-plan boss-matrix --tier quick ... ; harness gen-plan world-matrix --
 `--tier` works on `entity-matrix`, `boss-matrix` and `world-matrix` (`gen-plan` and `session`). Default pairs are now
 `pc-a:pc-a-2,pc-a-3:pc-a-4` (slots 1-4); `--pairs` overrides. Pairs take work from **one shared queue**: whichever pair is free takes the
 next batch/boss group (work stealing, no static split), longest entity batches first so the tail is short.
+All instances always join ONE server (first = host, slot 1). `--instances pc-a,pc-a-2,pc-a-3` names them directly (host first; instead of `--pairs`); `world-matrix` uses the host and the client list, and the late joiner rejoins with its own bring-up slot (never the host's; `--rejoin-slot` overrides). `harness flow <non-multi flow>` without `--instance` picks the instance that hosts the server when several are connected.
 
 **What is a unit.** `entity:<type>`, `boss:<id>/<killer>`, `world:<mode>:<flag>`, `smoke:integrity|join|teleport`. A unit result is a set of checks
 (`registered hp drift anim fsm damage kill ...`).
