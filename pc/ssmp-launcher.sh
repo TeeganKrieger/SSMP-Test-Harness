@@ -399,7 +399,8 @@ http() {
     local out=$1
     shift
     local code
-    code="$(curl -sS -K "$(to_mixed "$CURL_CFG")" -o "$out" -w '%{http_code}' "$@" 2>>"$LOG")" || code="000"
+    # Windows paths for curl.exe: do not rely on the MSYS path conversion (off when MSYS_NO_PATHCONV is set)
+    code="$(curl -sS -K "$(to_mixed "$CURL_CFG")" -o "$(to_mixed "$out")" -w '%{http_code}' "$@" 2>>"$LOG")" || code="000"
     printf '%s' "$code"
 }
 
