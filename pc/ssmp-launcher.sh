@@ -386,6 +386,9 @@ init_http() {
         printf 'header = "X-Launcher-Token: %s"\n' "$LAUNCHER_TOKEN"
         if [ -n "$CA_CERT" ]; then printf 'cacert = "%s"\n' "$(to_mixed "$CA_CERT")"; fi
         printf 'connect-timeout = 15\n'
+        # Windows curl may use Schannel, which fails on an internal CA without a reachable revocation list
+        # (CRYPT_E_NO_REVOCATION_CHECK); other TLS backends ignore this option.
+        if [ "$PLATFORM" = windows ]; then printf 'ssl-no-revoke\n'; fi
     } >>"$CURL_CFG"
     MACHINE="${COMPUTERNAME:-$(hostname)}"
     MACHINE="${MACHINE//[^A-Za-z0-9._-]/_}"
