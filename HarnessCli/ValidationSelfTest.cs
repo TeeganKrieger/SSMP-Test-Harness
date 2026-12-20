@@ -257,6 +257,9 @@ internal static class ValidationSelfTest {
             PlanGen.Command(new Args(["world-matrix", "--out", wp, "--kinds", "world,personal", "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--batch", "25"]));
             var wd = JsonNode.Parse(File.ReadAllText(wp))!;
             var wsteps = (wd["steps"] as JsonArray)!.OfType<JsonObject>().Where(s => (string?) s["flow"] == "world-flag-batch").ToList();
+            var wall = (wd["steps"] as JsonArray)!.OfType<JsonObject>().ToList();
+            Check(wall.FindIndex(s => (string?) s["id"] == "wf-shard-snapshot") is var si and >= 0 && si < wall.FindIndex(s => (string?) s["flow"] == "world-flag-batch")
+                && (string?) wall[^1]["id"] == "wf-shard-verify" && (string?) wall[^1]["vars"]!["name"] == (string?) wall[si]["vars"]!["name"], "world-matrix: shard snapshot step first, shard verification step last (same snapshot name)");
             Check(wsteps.Count > 5 && wsteps.All(s => s["pool"] == null) && wsteps.All(s => ((string) s["vars"]!["clients"]!).Split(',').Length == 3), $"world-matrix: {wsteps.Count} serialized batches, clients = all other instances");
         }
 
@@ -380,8 +383,12 @@ internal static class ValidationSelfTest {
             Check(csv.StartsWith("type,prefab,spawnedType,mechanism") && csv.Contains("Queen,Minion,MinionT,pool,SpawnObjectFromGlobalPool,Control,Spawn,self,2,S_01"), "summoner-table: CSV row");
         }
 
+        // 7c. broad diff filters: timers/noise never count as unplanned changes, world flags do
+        Check(WorldDiff.NoisePd.IsMatch("currentArea") && WorldDiff.NoisePd.IsMatch("FisherWalkerTimer") && WorldDiff.NoisePd.IsMatch("belltownCrowd") && !WorldDiff.NoisePd.IsMatch("fixerBridgeBreaking") && !WorldDiff.NoisePd.IsMatch("defeatedMossMother"),
+            "world diff: game noise filtered, world flags (fixerBridgeBreaking) are not");
+
         // validate the shipped flows
-        foreach (var f in new[] { "census", "entity-type-check", "world-flag-batch", "ensure-usernames", "four-player-up" }) {
+        foreach (var f in new[] { "census", "entity-type-check", "world-flag-batch", "world-snapshot", "ensure-usernames", "four-player-up" }) {
             Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "flows", f + ".json")), $"flow {f}.json shipped");
         }
     }

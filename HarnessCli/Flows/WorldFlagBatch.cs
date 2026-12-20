@@ -58,7 +58,8 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var keys = Hx.ListVar(vars, "keys");
         if (keys.Count == 0) throw new CliError("world-flag-batch needs --var keys=a,b,c");
         var types = Hx.ListVar(vars, "types");
-        string TypeOf(int i) => i < types.Count ? types[i] : "bool";
+        // no (or too short) `types`: the twin suffix of an item key ("Scene|id|int") still names its type; reading the bool twin of an int item is how a restore goes wrong
+        string TypeOf(int i) => i < types.Count ? types[i] : keys[i].EndsWith("|int", StringComparison.Ordinal) ? "int" : "bool";
         var vtypes = keys.Select((k, i) => (k, t: TypeOf(i))).ToDictionary(x => x.k, x => x.t, StringComparer.Ordinal);
         // timer-like PlayerData keys drift on their own: no exact comparison (plans generated before the exclusion may still list them)
         var drift = IsItems(mode) ? [] : keys.Where(WorldModel.DriftKeys.Contains).ToList();
@@ -109,6 +110,11 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 foreach (var (k, v) in again) if (v != null) baseline[host][k] = v;
             }
         }
+
+        // broad before-snapshot on every instance: all PlayerData + all SceneData; diffed after the restore (unplanned side effects)
+        var diffCheck = Hx.BoolVar(vars, "diffCheck", true) && Hx.BoolVar(vars, "restore", true);
+        var snapName = "wfb-" + host;
+        if (diffCheck) foreach (var p in await WorldDiff.Take(backend, all, snapName)) { res.Issues.Add("before-snapshot: " + p); diffCheck = false; }
 
         var slot = V("rejoinSlot", "2");
         var saveMerge = rejoin && Hx.BoolVar(vars, "saveMerge", true);
@@ -246,6 +252,20 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             if (restoreBad.Count > 0) { await Task.Delay(1500, FlowContext.Ct); restoreBad = await RestoreJournal(journal, host, names); }
             if (restoreBad.Count == 0) { try { File.Delete(jpath); } catch (IOException) { } }
             else foreach (var rb in restoreBad.Take(10)) Fail("RESTORE MISMATCH (journal kept at " + jpath + "): " + rb);
+        }
+
+        // ---- everything else that differs from the before-snapshot (side effects of a planned key, values the game reset, per-player values) ----
+        if (diffCheck && entries.Count > 0) {
+            var planned = entries.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+            var excPd = IsItems(mode) ? new HashSet<string>() : planned;
+            var excSd = IsItems(mode) ? entries.Select(e => { var (sc, id) = ItemParts(e.Key); return $"{sc}|{id}|{e.VType}"; }).ToHashSet(StringComparer.Ordinal) : new HashSet<string>();
+            var scenes = IsItems(mode) ? entries.Select(e => ItemParts(e.Key).scene).ToHashSet(StringComparer.Ordinal) : new HashSet<string>();
+            var d = await WorldDiff.Check(backend, host, names, all, snapName, WorldDiff.LoadMapping(), excPd, excSd, scenes, Hx.BoolVar(vars, "unplannedRestore", true), Hx.IntVar(vars, "propagateMs", 3500), FlowContext.Ct);
+            foreach (var er in d.Errors) res.Issues.Add("unplanned-change check: " + er);
+            foreach (var c in d.Changes.Take(15)) res.Issues.Add($"UNPLANNED CHANGE ({(d.Remaining.Contains(c) ? "NOT restored" : "restored")}): {c}");
+            if (d.Changes.Count > 15) res.Issues.Add($"... and {d.Changes.Count - 15} more unplanned change(s)");
+            res.Metrics["unplannedChanges"] = d.Changes.Count;
+            foreach (var r in d.Remaining.Take(10)) Fail("unplanned change not restored: " + r);
         }
 
         // ---- save-merge verdicts per key (file after the late-join save) ----
@@ -428,11 +448,24 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                     }
                 } else await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = SceneCmd(e.key, Fmt(B(e.before, host))) }, 10000);
             }
+
+            if (mode == "items") {
+                // The server command above sets ONE value on every instance. Each player's own save can hold a different value (slot 2 is a copy of slot 1 that
+                // diverged): put every other instance back to ITS journalled value, locally (scenedata/set), or it keeps the host's.
+                await Task.Delay(Hx.IntVar(vars, "propagateMs", 3500), FlowContext.Ct);
+                foreach (var inst in names.Keys.Where(n => n != host)) {
+                    foreach (var g in entries.Where(e => B(e.before, inst) != null).GroupBy(e => (scene: ItemParts(e.key).scene, type: e.type))) {
+                        var values = new JsonObject();
+                        foreach (var e in g) values[ItemParts(e.key).id] = e.before[inst]?.DeepClone();
+                        await Hx.Call(backend, inst, "scenedata/set", new JsonObject { ["scene"] = g.Key.scene, ["values"] = values }, 30000);
+                    }
+                }
+            }
         }
 
         await Task.Delay(Hx.IntVar(vars, "propagateMs", 3500), FlowContext.Ct);
         var keys = entries.Select(e => e.key).ToList();
-        var insts = mode == "world" ? names.Keys.ToList() : [host];
+        var insts = mode is "world" or "items" ? names.Keys.ToList() : [host];
         foreach (var inst in insts) {
             var now = await Read(inst, mode, keys);
             foreach (var e in entries) {

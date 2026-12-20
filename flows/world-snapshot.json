@@ -1,0 +1,10 @@
+// Built-in flow (HarnessCli/Flows/WorldSnapshot.cs): shard-level guard of a world-matrix session.
+//   action=take: stores a snapshot of all PlayerData + SceneData on host and clients (plugin-side).
+//   action=verify: lists every synced key that differs from it (not WorldModel.DriftKeys / game noise), restores it (restore=true) and fails if something still differs.
+{
+  "name": "world-snapshot",
+  "builtin": "world-snapshot",
+  "multiInstance": true,
+  "description": "World-matrix shard guard: snapshot all PlayerData/SceneData at the start, verify + restore at the end.",
+  "vars": { "action": "take", "hostInstance": "pc-a", "clients": "", "name": "", "restore": "true", "propagateMs": "3500" }
+}

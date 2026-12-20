@@ -784,6 +784,7 @@ public static class Program {
             "entity-type-check" => await new Flows.EntityTypeCheck(backend, vars, output).Run(),
             "entity-scene-check" => await new Flows.EntitySceneCheck(backend, vars, output).Run(),
             "world-flag-batch" => await new Flows.WorldFlagBatch(backend, vars, output).Run(),
+            "world-snapshot" => await new Flows.WorldSnapshot(backend, vars, output).Run(),
             "ensure-usernames" => await Flows.Usernames.RunFlow(backend, vars, output),
             _ => null
         };

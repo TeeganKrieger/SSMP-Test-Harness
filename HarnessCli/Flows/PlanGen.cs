@@ -713,6 +713,13 @@ internal static class PlanGen {
             planned.Add(new WorldChunk(c.Mode, c.Label, c.Index, ks));
         }
 
+        // shard guard: snapshot of everything before the first batch, verification (+ restore) after the last one
+        if (planned.Count > 0 && !a.Flag("no-shard-check")) {
+            var snapName = $"world-shard-{shardI}of{shardN}-{host}";
+            steps.Add(FlowStep("wf-shard-snapshot", "shard snapshot (all PlayerData + SceneData, before)", "world-snapshot", new JsonObject {
+                ["action"] = "take", ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["name"] = snapName }, null, 300000));
+        }
+
         foreach (var c in planned) {
             var rejoin = rejoinEvery > 0 && (c.Index % rejoinEvery == 0) ? "true" : "false";
             steps.Add(FlowStep($"wf-{c.Label}-{c.Index + 1:000}", $"{c.Label} {c.Index + 1} ({c.Keys.Count})", "world-flag-batch", new JsonObject {
@@ -720,6 +727,10 @@ internal static class PlanGen {
                 ["types"] = string.Join(",", c.Keys.Select(k => k.VType)), ["rejoin"] = rejoin, ["rejoinSlot"] = rejoinSlot
             }, null, c.Mode is "items" or "pitems" ? 1800000 : 900000));
         }
+
+        if (planned.Count > 0 && !a.Flag("no-shard-check"))
+            steps.Add(FlowStep("wf-shard-verify", "shard verification (differences from the pre-shard snapshot)", "world-snapshot", new JsonObject {
+                ["action"] = "verify", ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["name"] = $"world-shard-{shardI}of{shardN}-{host}" }, null, 600000));
 
         batchSeconds = WorldModel.EstimateSeconds(planned, tier.Ledger, tier.Cfg, rejoinEvery, clients.Count);
         var bring = a.Flag("no-bringup") ? 0 : tier.Cfg.BringupSecondsPerInstance * all.Count;

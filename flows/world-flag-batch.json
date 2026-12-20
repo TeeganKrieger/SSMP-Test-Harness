@@ -14,5 +14,5 @@
   "description": "Batch of world/personal flags or scene items: set on the host/server, assert on clients and a late joiner (personal must not sync).",
   "vars": { "mode": "world", "hostInstance": "pc-a", "clients": "", "clientInstance": "pc-a-2", "keys": "", "rejoin": "", "rejoinSlot": "2", "address": "127.0.0.1",
             "port": "26960", "propagateMs": "3500", "restore": "true", "types": "", "itemSceneGate": "left1", "saveMerge": "true",
-            "saveRestoreCheck": "true", "adoptStory": "false" }
+            "saveRestoreCheck": "true", "adoptStory": "false", "diffCheck": "true", "unplannedRestore": "true" }
 }
