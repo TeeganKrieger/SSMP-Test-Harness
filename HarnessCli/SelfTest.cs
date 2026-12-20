@@ -123,6 +123,17 @@ public static class SelfTest {
         var c = HarnessCli.Flows.SaveClasses.Load(null, null);
         Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("items", "S|x", true, false, c).expected == false, "late join: item bool live value = host world (OR merge applies on save only)");
         Check(HarnessCli.Flows.WorldFlagBatch.SavedMergeExpectation("or", true, false) == true, "saved merge: or = saved || server");
+        {
+            object? E(string mode, string? m, bool adopt, object? own, object? srv, object? live) => HarnessCli.Flows.WorldFlagBatch.SavedExpectation(mode, m, adopt, own, srv, live);
+            Check(Equals(E("world", "or", false, true, false, null), true) && Equals(E("world", "or", false, false, true, null), true) && Equals(E("world", "or", false, false, false, null), false), "save merge: or = own || server");
+            Check(Equals(E("world", "or", false, null, true, null), true), "save merge: missing own counts as false");
+            Check(Equals(E("world", "max", false, 3.0, 5.0, null), 5.0) && Equals(E("world", "max", false, 7.0, 5.0, null), 7.0), "save merge: max");
+            Check(Equals(E("world", "session", false, true, false, null), false), "save merge: session = session value");
+            Check(Equals(E("world", "bundle", false, true, false, null), true) && Equals(E("world", "bundle", false, false, true, null), false) && Equals(E("world", "bundle", true, false, true, null), true), "save merge: bundle = own unless adopted (then own || server)");
+            Check(Equals(E("personal", null, false, true, false, false), false) && Equals(E("pitems", null, false, true, false, true), true), "save merge: personal = live");
+            Check(Equals(E("items", null, false, false, true, null), true) && Equals(E("items", null, false, 2.0, 1.0, null), 2.0), "save merge: scene items bool or / int max");
+            Check(E("world", "setonce", false, true, false, null) == null && E("world", null, false, true, false, null) == null, "save merge: unknown rule = no expectation");
+        }
         Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("personal", "k", true, false, c).expected == true, "late join: personal keeps its own value");
         Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", "unknownFlag", true, false, null).expected == false, "late join: unknown merge = host value");
         if (c.Loaded) {

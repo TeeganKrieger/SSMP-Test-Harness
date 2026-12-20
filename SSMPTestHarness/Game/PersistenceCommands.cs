@@ -95,6 +95,14 @@ internal sealed class PersistenceCommands {
             "sets created are removed). Args: snapshot=NAME (changes after that diff snapshot / undo/mark) | all=true, " +
             "dryRun=false, allowDefaultSaves=false (same guard as the sets). Also lists the undo log.",
             Undo);
+        d.RegisterSync("save/read",
+            "READ-ONLY: decode a save slot file of SSMP's MULTIPLAYER save folder (user<slot>.dat; refused if the multiplayer folder is " +
+            "unknown or is the default folder; never writes, never touches game state) the way the game does (GameManager.GetJsonForSaveBytesStatic + " +
+            "SaveDataUtility.DeserializeSaveData<SaveGameData>) and return values from it. Args: slot (required, 0..9), names? [PlayerData fields] (simple " +
+            "fields as values; absent in the file = the game's default), match? (regex on PlayerData field names, simple fields), scenes? [scene names] and " +
+            "ids? [item ids] (SceneData persistent bools/ints of those scenes; items missing from the file are listed in missingItems for ids given as 'Scene|id'). " +
+            "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value}, counts; at most 1500 entries (truncated=true).",
+            SaveRead);
         d.RegisterSync("undo/mark", "Mark the current undo log position. Args: name.", req => {
             var name = req.RequireStr("name");
             Marks[name] = _undoCounter;
@@ -103,6 +111,107 @@ internal sealed class PersistenceCommands {
         });
     }
 
+
+    private const int SaveReadMax = 1500;
+
+    private JToken SaveRead(CommandRequest req) {
+        var slot = req.Int("slot") ?? throw new HarnessException("bad_args", "save/read needs slot");
+        if (slot < 0 || slot > 9) throw new HarnessException("bad_args", "slot must be 0..9");
+        var info = _plugin.Ssmp.SaveInfo();
+        var mp = (string?) info["multiplayerSaveDir"];
+        if (string.IsNullOrEmpty(mp)) throw new HarnessException(SaveGuard.Code, "save/read refused: SSMP's multiplayer save folder is unknown (it only ever reads that folder)", info);
+        var mpFull = System.IO.Path.GetFullPath(mp!).TrimEnd('\\', '/');
+        string? defDir = null;
+        try { defDir = (Platform.Current as DesktopPlatform)?.saveDirPath; } catch { /* ignore */ }
+        if (defDir != null && string.Equals(System.IO.Path.GetFullPath(defDir).TrimEnd('\\', '/'), mpFull, StringComparison.OrdinalIgnoreCase))
+            throw new HarnessException(SaveGuard.Code, "save/read refused: the multiplayer save folder equals the default save folder", info);
+        var file = System.IO.Path.GetFullPath(System.IO.Path.Combine(mpFull, slot == 0 ? "user.dat" : $"user{slot}.dat"));
+        if (!string.Equals(System.IO.Path.GetDirectoryName(file), mpFull, StringComparison.OrdinalIgnoreCase)) throw new HarnessException("bad_args", "path escapes the multiplayer folder");
+        var result = new JObject { ["slot"] = slot, ["file"] = file };
+        if (!System.IO.File.Exists(file)) { result["exists"] = false; return result; }
+        byte[] bytes;
+        System.IO.FileInfo fi;
+        try {
+            fi = new System.IO.FileInfo(file);
+            using var fs = new System.IO.FileStream(file, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+            using var ms = new System.IO.MemoryStream();
+            fs.CopyTo(ms);
+            bytes = ms.ToArray();
+        } catch (Exception e) {
+            throw new HarnessException("io_error", "save/read: " + e.Message);
+        }
+
+        result["exists"] = true;
+        result["size"] = bytes.Length;
+        result["mtimeUtc"] = fi.LastWriteTimeUtc.ToString("o");
+        result["sha256"] = BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        SaveGameData data;
+        try {
+            data = SaveDataUtility.DeserializeSaveData<SaveGameData>(GameManager.GetJsonForSaveBytesStatic(bytes));
+        } catch (Exception e) {
+            throw new HarnessException("decode_error", $"save/read: could not decode {file}: {e.GetType().Name}: {e.Message}");
+        }
+
+        var pd = data?.playerData;
+        var sd = data?.sceneData;
+        var total = 0;
+        var truncated = false;
+        var values = new JObject();
+        if (pd != null) {
+            var fields = pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
+            var names = (req.Args["names"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
+            var missing = new JArray();
+            if (names != null) {
+                foreach (var n in names) {
+                    var f = fields.FirstOrDefault(x => x.Name == n);
+                    if (f == null) missing.Add(n);
+                    else values[n] = Summarise(f.GetValue(pd));
+                }
+            }
+
+            if (req.Str("match") is { } m) {
+                var rx = SSMPTestHarness.Shared.MatchPattern.Make(m);
+                foreach (var f in fields.OrderBy(x => x.Name, StringComparer.Ordinal)) {
+                    if (TypeName(f.FieldType) == null || !rx.IsMatch(f.Name)) continue;
+                    if (total >= SaveReadMax) { truncated = true; break; }
+                    values[f.Name] = Summarise(f.GetValue(pd));
+                    total++;
+                }
+            }
+
+            if (missing.Count > 0) result["unknown"] = missing;
+        }
+
+        var items = new JObject();
+        var scenes = (req.Args["scenes"] as JArray)?.Select(n => (string?) n).OfType<string>().ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>();
+        var ids = (req.Args["ids"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
+        // ids given as "Scene|id" also select their scene
+        if (ids != null) foreach (var i in ids) if (i.Contains('|')) scenes.Add(i.Split('|', 2)[0]);
+        var idSet = ids?.Select(i => i.Contains('|') ? i.Split('|', 2)[1] : i).ToHashSet(StringComparer.Ordinal);
+        var counts = new JObject();
+        void Add<T>(PersistentItemData<T> item, string tn) {
+            if (item == null) return;
+            counts[tn] = (int?) counts[tn] + 1 ?? 1;
+            if (!scenes.Contains(item.SceneName ?? "")) return;
+            if (idSet != null && !idSet.Contains(item.ID ?? "")) return;
+            if (total >= SaveReadMax) { truncated = true; return; }
+            items[$"{item.SceneName}|{item.ID}"] = JToken.FromObject(item.Value!);
+            total++;
+        }
+
+        sd?.PersistentBools?.Mutate(i => Add(i, "bool"));
+        sd?.PersistentInts?.Mutate(i => Add(i, "int"));
+        if (ids != null) {
+            var missingItems = new JArray(ids.Where(i => i.Contains('|') && items[i] == null));
+            if (missingItems.Count > 0) result["missingItems"] = missingItems;
+        }
+
+        result["values"] = values;
+        result["items"] = items;
+        result["counts"] = counts;
+        if (truncated) result["truncated"] = true;
+        return result;
+    }
 
     private const string DefaultPdIgnore = "^(playTime|health|healthBlue|maxHealth.*|silk.*|geo|ShellShards|rosaries|version|.*Pos[XY]?|.*Position.*|respawn.*|.*[Tt]ime|mapZone|date.*|lastSaved.*)$";
 
@@ -242,7 +351,7 @@ internal sealed class PersistenceCommands {
     private static string? TypeName(Type t) =>
         t == typeof(bool) ? "bool" : t == typeof(int) ? "int" : t == typeof(float) ? "float" : t == typeof(string) ? "string" : null;
 
-    private static JToken? Summarise(object? v) {
+    internal static JToken? Summarise(object? v) {
         switch (v) {
             case null: return null;
             case bool or int or float or string: return JToken.FromObject(v);

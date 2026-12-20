@@ -12,6 +12,9 @@ namespace HarnessCli.Flows;
 ///  mode=items: persistent scene items of class world (keys "Scene|id"): server /worlddata set; clients live + late joiner = server value. Keys are grouped by scene:
 ///    a scene is loaded at most once per batch and instance (only where SceneData has no entry yet).
 ///  mode=pitems: personal-class scene items: scenedata/set on the host only; clients unaffected live and after the rejoin.
+/// With a rejoin and saveMerge (default true) the late joiner also SAVES (to-main-menu) and its slot file is read back with the plugin's read-only save/read:
+/// per key the written value must equal the design's merge (own || server for or/bundle-adopted/items bools, max, session value, own for bundle not adopted,
+/// the live value for personal) = the `save-merge` check; after the restore the joiner saves once more and the file is verified again (`save-restore` check).
 /// Every changed key's before-value is journalled to disk first (world-journal/HOST.json) and restored exactly afterwards; a journal left by a crashed run is restored
 /// before the next batch starts. Server-wide sets affect every pair: run these batches one after the other (the session plan does not pool them).
 /// </summary>
@@ -86,6 +89,14 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 foreach (var (k, v) in again) if (v != null) baseline[host][k] = v;
             }
         }
+
+        var slot = V("rejoinSlot", "2");
+        var saveMerge = rejoin && Hx.BoolVar(vars, "saveMerge", true);
+        var adopt = Hx.BoolVar(vars, "adoptStory", false);
+        var saveClasses = SaveClasses.Load(null, null);
+        SaveSnap? file0 = null, preFile = null, postFile = null, finalFile = null;
+        Dictionary<string, object?>? lateNow = null;
+        if (saveMerge) file0 = await ReadSave(probe, slot, mode, keys, "batch start");
 
         var entries = new List<Entry>();
         var skipped = new List<string>();
@@ -169,9 +180,9 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var lateBad = new HashSet<string>();
         var lateDone = false;
         if (rejoin && target.Count > 0) {
-            var slot = V("rejoinSlot", "2");
             var fv = new Dictionary<string, string> { ["instance"] = probe, ["slot"] = slot, ["username"] = names[probe], ["address"] = V("address", "127.0.0.1"), ["port"] = V("port", "26960") };
             var r1 = await Program.RunFlowInline(backend, "to-main-menu", new Dictionary<string, string> { ["instance"] = probe }, TextWriter.Null);
+            if (r1 == "passed" && saveMerge) preFile = await ReadSave(probe, slot, mode, keys, "after leaving, before the late join");
             var r2 = r1 == "passed" ? await Program.RunFlowInline(backend, "join", fv, TextWriter.Null) : "skipped";
             if (r1 != "passed" || r2 != "passed") Fail($"late join of {probe} failed (to-main-menu {r1}, join {r2})");
             else {
@@ -186,7 +197,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                     }
                 }
 
-                var classes = SaveClasses.Load(null, null);
+                lateNow = now;
                 foreach (var (k, t) in target) {
                     var cur = now.GetValueOrDefault(k);
                     var expected = IsLocal(mode) ? baseline[probe].GetValueOrDefault(k) : t;
@@ -194,7 +205,15 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                     if (!Eq(cur, expected)) { lateBad.Add(k); Fail($"{k}: late joiner {probe} has {Fmt(cur)}, expected {Fmt(expected)} ({rule})"); }
                 }
 
-                _ = classes;
+                // The joiner saves (normal game save on the way to the main menu), then its slot file is read: the merge must be in the file.
+                if (saveMerge) {
+                    var r3 = await Program.RunFlowInline(backend, "to-main-menu", new Dictionary<string, string> { ["instance"] = probe }, TextWriter.Null);
+                    if (r3 == "passed") postFile = await ReadSave(probe, slot, mode, keys, "after the late-join save");
+                    else Fail($"save of {probe} (to-main-menu) failed: {r3}");
+                    var r4 = await Program.RunFlowInline(backend, "join", fv, TextWriter.Null);
+                    if (r4 != "passed") Fail($"rejoin of {probe} after the save check failed: {r4}");
+                    else await Task.Delay(2500, FlowContext.Ct);
+                }
             }
         }
 
@@ -209,6 +228,61 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             else foreach (var rb in restoreBad.Take(10)) Fail("RESTORE MISMATCH (journal kept at " + jpath + "): " + rb);
         }
 
+        // ---- save-merge verdicts per key (file after the late-join save) ----
+        var saveVerdict = new Dictionary<string, (bool pass, bool skipped, string detail)>(StringComparer.Ordinal);
+        string? MergeOf(string k) => mode == "world" && saveClasses.PlayerData.TryGetValue(k, out var f) ? f.Merge : null;
+        if (saveMerge && lateDone) {
+            foreach (var k in target.Keys) {
+                var merge = MergeOf(k);
+                var rule = IsLocal(mode) ? "personal: live" : mode == "items" ? "item: or/max" : merge ?? "unknown";
+                if (postFile == null || preFile == null && file0 == null) { saveVerdict[k] = (false, true, "save file not readable (save/read failed)"); continue; }
+                var own = (preFile ?? file0)!.Values.GetValueOrDefault(k);
+                var got = postFile.Values.GetValueOrDefault(k);
+                var live = lateNow?.GetValueOrDefault(k);
+                var exp = SavedExpectation(mode, merge, adopt, own, target[k], live);
+                if (exp == null) { saveVerdict[k] = (true, true, $"no expectation for rule {rule}"); continue; }
+                if (got == null) {
+                    saveVerdict[k] = own == null ? (true, true, "absent from the file before and after (item not in the joiner's save)") : (false, false, $"{k} missing from the saved file (own {Fmt(own)})");
+                    if (!saveVerdict[k].pass) Fail($"{k}: saved file lacks the key (own {Fmt(own)})");
+                    continue;
+                }
+                var ok = Eq(got, exp);
+                saveVerdict[k] = (ok, false, ok ? $"saved {Fmt(got)} = {rule}(own {Fmt(own)}, server {Fmt(target[k])}{(IsLocal(mode) ? $", live {Fmt(live)}" : "")})" : $"saved {Fmt(got)}, expected {Fmt(exp)} = {rule}(own {Fmt(own)}, server {Fmt(target[k])}{(IsLocal(mode) ? $", live {Fmt(live)}" : "")}, adopt {adopt})");
+                if (!ok) Fail($"{k}: save-merge: {saveVerdict[k].detail}");
+            }
+        }
+
+        // ---- restore on disk: the live values are restored (above); the joiner saves again and the file is verified. Or/max merges cannot lower an own value on disk by design. ----
+        var restoreVerdict = new Dictionary<string, (bool pass, bool skipped, string detail)>(StringComparer.Ordinal);
+        if (saveMerge && lateDone && postFile != null && entries.Count > 0 && Hx.BoolVar(vars, "restore", true) && Hx.BoolVar(vars, "saveRestoreCheck", true)) {
+            var r5 = await Program.RunFlowInline(backend, "to-main-menu", new Dictionary<string, string> { ["instance"] = probe }, TextWriter.Null);
+            if (r5 == "passed") finalFile = await ReadSave(probe, slot, mode, keys, "after the restore save");
+            else Fail($"save of {probe} after the restore failed: {r5}");
+            var fv2 = new Dictionary<string, string> { ["instance"] = probe, ["slot"] = slot, ["username"] = names[probe], ["address"] = V("address", "127.0.0.1"), ["port"] = V("port", "26960") };
+            var r6 = await Program.RunFlowInline(backend, "join", fv2, TextWriter.Null);
+            if (r6 != "passed") Fail($"rejoin of {probe} after the restore save failed: {r6}");
+            else await Task.Delay(2500, FlowContext.Ct);
+            var changedOnDisk = new List<string>();
+            foreach (var e in entries) {
+                var k = e.Key;
+                if (finalFile == null) { restoreVerdict[k] = (false, true, "save file not readable"); continue; }
+                var merge = MergeOf(k);
+                var before = e.Before.GetValueOrDefault(IsLocal(mode) ? probe : host);
+                var exp = SavedExpectation(mode, merge, adopt, postFile.Values.GetValueOrDefault(k), before, IsLocal(mode) ? baseline[probe].GetValueOrDefault(k) : before);
+                var got = finalFile.Values.GetValueOrDefault(k);
+                var orig = file0?.Values.GetValueOrDefault(k);
+                var diffOrig = file0 != null && !Eq(got, orig);
+                if (diffOrig) changedOnDisk.Add(k);
+                if (exp == null || got == null) { restoreVerdict[k] = (true, true, exp == null ? "no expectation" : "absent in the file"); continue; }
+                var ok = Eq(got, exp);
+                restoreVerdict[k] = (ok, false, $"{(ok ? "on disk" : "ON DISK MISMATCH")} {Fmt(got)}, expected {Fmt(exp)} (merge of the restored live value {Fmt(before)}){(diffOrig ? $"; differs from the file at batch start ({Fmt(orig)}): an or/max/session merge cannot undo it" : "")}");
+                if (!ok) Fail($"{k}: save-restore: {restoreVerdict[k].detail}");
+            }
+
+            if (changedOnDisk.Count > 0)
+                res.Issues.Add($"NOTE: the joiner's slot {slot} file on disk differs from its state at the batch start for {changedOnDisk.Count} key(s) ({string.Join(", ", changedOnDisk.Take(5))}{(changedOnDisk.Count > 5 ? " ..." : "")}); the own-save merge cannot lower values, recopy the test slot from its backup before reusing it as a pristine save");
+        }
+
         // Per-key outcomes for the results ledger: a key passes when it behaved as expected live (and, with a rejoin, on the late joiner) and was restored.
         var perKeyMs = batchSw.ElapsedMilliseconds / Math.Max(1, keys.Count);
         foreach (var k in keys) {
@@ -216,6 +290,10 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             var hadNoEntry = notInScene.Contains(k);
             var readable = target.ContainsKey(k) || hadNoEntry;
             var restored = !restoreBad.Any(r => r.StartsWith(k + ":", StringComparison.Ordinal));
+            var sv = saveVerdict.GetValueOrDefault(k);
+            var rv = restoreVerdict.GetValueOrDefault(k);
+            var haveSv = saveVerdict.ContainsKey(k);
+            var haveRv = restoreVerdict.ContainsKey(k);
             var pass = hadNoEntry || (target.ContainsKey(k) && mine.Count == 0 && (!rejoin || lateDone) && restored);
             var u = new UnitOutcome {
                 Id = $"world:{mode}:{k}", Name = k, Pass = pass, DurationMs = perKeyMs,
@@ -224,6 +302,8 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 Checks = new JsonArray(
                     new JsonObject { ["name"] = "live", ["pass"] = readable && !liveBad.Contains(k), ["skipped"] = hadNoEntry, ["detail"] = hadNoEntry ? "no entry in the save" : liveBad.Contains(k) ? "not as expected" : IsLocal(mode) ? "other player unaffected" : "as expected on every client" },
                     new JsonObject { ["name"] = "late-join", ["pass"] = !rejoin || hadNoEntry || (lateDone && !lateBad.Contains(k)), ["skipped"] = !rejoin || hadNoEntry, ["detail"] = !rejoin ? "no rejoin in this batch" : lateDone ? (lateBad.Contains(k) ? "late joiner differs" : "late joiner ok") : "rejoin failed or did not run" },
+                    new JsonObject { ["name"] = "save-merge", ["pass"] = !haveSv || sv.pass, ["skipped"] = !haveSv || sv.skipped, ["detail"] = haveSv ? sv.detail : saveMerge ? "not run (late join did not complete)" : "saveMerge off or no rejoin" },
+                    new JsonObject { ["name"] = "save-restore", ["pass"] = !haveRv || rv.pass, ["skipped"] = !haveRv || rv.skipped, ["detail"] = haveRv ? rv.detail : "not run" },
                     new JsonObject { ["name"] = "restore", ["pass"] = restored, ["skipped"] = hadNoEntry || !Hx.BoolVar(vars, "restore", true), ["detail"] = restored ? "restored exactly" : "restore mismatch" })
             };
             foreach (var m in mine.Take(3)) u.Issues.Add(m);
@@ -232,11 +312,17 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
 
         var errs = await Hx.NewErrors(backend, host, seq, 3);
         foreach (var e in errs) res.Issues.Add("host log: " + e);
-        res.Evidence = $"{mode} batch {keys.Count} keys: live {liveOk}/{target.Count}{(rejoin ? $", late-join {(lateDone ? $"{lateOk}/{target.Count}" : "not run")}" : "")}, restore {(restoreBad.Count == 0 ? "exact" : "MISMATCH")}{(skipped.Count > 0 ? $", {skipped.Count} unreadable" : "")}{(notInScene.Count > 0 ? $", {notInScene.Count} skipped (no entry)" : "")}";
+        res.Evidence = $"{mode} batch {keys.Count} keys: live {liveOk}/{target.Count}{(rejoin ? $", late-join {(lateDone ? $"{lateOk}/{target.Count}" : "not run")}" : "")}, restore {(restoreBad.Count == 0 ? "exact" : "MISMATCH")}{(saveMerge ? $", save-merge {saveVerdict.Count(x => x.Value.pass && !x.Value.skipped)}/{saveVerdict.Count(x => !x.Value.skipped)}" : "")}{(skipped.Count > 0 ? $", {skipped.Count} unreadable" : "")}{(notInScene.Count > 0 ? $", {notInScene.Count} skipped (no entry)" : "")}";
         if (notInScene.Count > 0) res.Metrics["skippedNotInScene"] = new JsonArray(notInScene.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
         res.Metrics["keys"] = keys.Count;
         res.Metrics["liveOk"] = liveOk;
         res.Metrics["lateOk"] = lateOk;
+        if (saveMerge) {
+            res.Metrics["saveMergeOk"] = saveVerdict.Count(x => x.Value.pass && !x.Value.skipped);
+            res.Metrics["saveMergeBad"] = saveVerdict.Count(x => !x.Value.pass && !x.Value.skipped);
+            res.Metrics["saveRestoreBad"] = restoreVerdict.Count(x => !x.Value.pass && !x.Value.skipped);
+            res.Metrics["saveSha"] = new JsonObject { ["batchStart"] = file0?.Sha, ["beforeJoin"] = preFile?.Sha, ["afterSave"] = postFile?.Sha, ["afterRestore"] = finalFile?.Sha };
+        }
         foreach (var f in failures.Take(30)) res.Issues.Add(f);
         if (failures.Count > 30) res.Issues.Add($"... and {failures.Count - 30} more");
         output.WriteLine($"{(failures.Count == 0 ? "PASS" : "FAIL")} {res.Evidence}");
@@ -306,9 +392,49 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         return (server, $"live value after join = host world (ApplyHostWorld); merge {merge ?? "unknown"} applies only when the save is written");
     }
 
-    /// <summary>The value the late joiner's SAVE must hold after it saved (or/bundle/union/max: own saved || server). Not checkable without reading the save file (no plugin command for it yet).</summary>
+    /// <summary>The value the late joiner's SAVE must hold after it saved (or/bundle/union/max: own saved || server). Checked against the slot file read with the plugin's save/read (see SavedExpectation for the full rule table).</summary>
     internal static bool? SavedMergeExpectation(string? merge, bool? saved, bool server) =>
         merge is "or" or "bundle" or "union" or "max" ? saved == true || server : null;
+
+    /// <summary>
+    /// The value a joiner's SAVE must hold per the merge table of the own-saves design (4.1): or/union = own || server (numbers: max), max = max, session = the session
+    /// (server) value, bundle = own, or own || server when adopted, personal / pitems = the live value. null = no expectation (unknown rule, or the needed own value is unknown).
+    /// An own value that is missing counts as false/0 for or/max.
+    /// </summary>
+    internal static object? SavedExpectation(string mode, string? merge, bool adopt, object? own, object? server, object? live) {
+        if (mode is "personal" or "pitems") return live;
+        if (mode == "items") merge = "or";
+        object? Or() {
+            if (server is bool sb) return (own as bool? ?? false) || sb;
+            if (server is double sd) return Math.Max(own as double? ?? 0, sd);
+            return null;
+        }
+        switch (merge) {
+            case "or": case "union": case "max": return Or();
+            case "session": return server;
+            case "bundle": return adopt ? Or() : own;
+            default: return null;
+        }
+    }
+
+    private sealed record SaveSnap(Dictionary<string, object?> Values, string? Sha, string? Mtime);
+
+    /// <summary>The joiner's slot file via the plugin's read-only save/read (multiplayer folder only). Null (and a note in the issues) when unreadable.</summary>
+    private async Task<SaveSnap?> ReadSave(string instance, string slot, string mode, List<string> keys, string what) {
+        var args = new JsonObject { ["slot"] = int.Parse(slot, CultureInfo.InvariantCulture) };
+        if (IsItems(mode)) {
+            args["scenes"] = new JsonArray(keys.Select(k => k.Split('|', 2)[0]).Distinct().Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+            args["ids"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray());
+        } else args["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray());
+        var r = await Hx.Call(backend, instance, "save/read", args, 60000);
+        if (!Hx.Ok(r)) { FlowContext.Result.Issues.Add($"save/read ({what}) on {instance}: {Hx.Err(r)}"); return null; }
+        var res = Hx.R(r);
+        if ((bool?) res?["exists"] != true) { FlowContext.Result.Issues.Add($"save/read ({what}): slot {slot} file does not exist on {instance}"); return null; }
+        var d = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var src = (res?[IsItems(mode) ? "items" : "values"] as JsonObject) ?? new JsonObject();
+        foreach (var k in keys) d[k] = Cv(src[k]);
+        return new SaveSnap(d, (string?) res?["sha256"], (string?) res?["mtimeUtc"]);
+    }
 
     private static string SceneCmd(string key, string value) {
         var p = key.Split('|', 2);

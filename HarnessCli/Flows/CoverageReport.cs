@@ -121,8 +121,12 @@ internal static class CoverageReport {
                 var skip = rs.Count(x => x.r.Status == "skip");
                 var never = rs.Count(x => x.r.Status == "never-run");
                 var atLatest = rs.Count(x => x.r.Status == "pass" && x.r.Ssmp == latest);
-                sb.AppendLine($"  {WorldModel.ModeTitle(mode),-22} {ks.Count,6} {planned,7} {pass,6} {fail,6} {skip,5} {never,6} {atLatest,11}");
-                classes.Add(new JsonObject { ["class"] = mode, ["title"] = WorldModel.ModeTitle(mode), ["total"] = ks.Count, ["planned"] = planned, ["pass"] = pass, ["fail"] = fail, ["skip"] = skip, ["neverRun"] = never, ["passOnLatestSsmp"] = atLatest });
+                // save-read: units whose last run verified the joiner's slot FILE (plugin save/read): save-merge check passed / failed / not run (skipped or absent)
+                int SaveChk(Func<JsonObject, bool> f) => ks.Count(k => units.TryGetValue(k.Unit, out var u) && u["checks"]?["save-merge"] is JsonObject c && f(c));
+                var srPass = SaveChk(c => (bool?) c["skipped"] != true && (bool?) c["pass"] == true);
+                var srFail = SaveChk(c => (bool?) c["skipped"] != true && (bool?) c["pass"] != true);
+                sb.AppendLine($"  {WorldModel.ModeTitle(mode),-22} {ks.Count,6} {planned,7} {pass,6} {fail,6} {skip,5} {never,6} {atLatest,11}   save-read {srPass} ok / {srFail} fail");
+                classes.Add(new JsonObject { ["class"] = mode, ["title"] = WorldModel.ModeTitle(mode), ["total"] = ks.Count, ["planned"] = planned, ["pass"] = pass, ["fail"] = fail, ["skip"] = skip, ["neverRun"] = never, ["passOnLatestSsmp"] = atLatest, ["saveRead"] = new JsonObject { ["pass"] = srPass, ["fail"] = srFail } });
             }
 
             o["classes"] = classes;
