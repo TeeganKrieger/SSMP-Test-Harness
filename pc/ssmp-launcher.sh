@@ -228,6 +228,9 @@ PROFILES=(
 
 # Written as steam_appid.txt next to the exe when it differs ("" = never write it). Silksong: 1030300.
 STEAM_APPID="1030300"
+# Allow the server to replace this script (harness pc self-update). Off by default: turn on only if you
+# want script updates without copying the file yourself.
+ALLOW_SELF_UPDATE=0
 
 # Seconds between two game launches of one start command, and how long `stop` waits for a game to quit by itself before
 # it is killed.
@@ -249,7 +252,7 @@ CONFEOF
 
 declare -A INST_DIR INST_EXE INST_EXTRA
 INST_NAMES=()
-GAME_DIR="" GAME_EXE="" STEAM_APPID="" STAGGER_SECONDS=20 STOP_GRACE_SECONDS=45
+ALLOW_SELF_UPDATE=0 GAME_DIR="" GAME_EXE="" STEAM_APPID="" STAGGER_SECONDS=20 STOP_GRACE_SECONDS=45
 SERVER_URL="" PC_ID="" LAUNCHER_TOKEN="" CA_CERT=""
 PROFILES=()
 declare -A PROF_DIR INST_PROFILE
@@ -720,6 +723,7 @@ act_capture() {
 act_status() { ACT_OK=1; ACT_MSG="status"; ACT_DATA="$(status_json)"; }
 
 act_self_update() { # sha size
+    if [ "${ALLOW_SELF_UPDATE:-0}" != 1 ]; then ACT_MSG="rejected: self-update is off (ALLOW_SELF_UPDATE=1 in launcher.conf enables it)"; return; fi
     local sha=$1 size=$2 new="$STATE/downloads/ssmp-launcher.sh.new" code
     mkdir -p "$STATE/downloads"
     rm -f "$new"

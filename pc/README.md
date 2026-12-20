@@ -71,7 +71,7 @@ Remove with `schtasks /Delete /TN "SSMP launcher" /F`.
   symlinks), extracted to a staging folder, re-checked on disk, then the two folders replace the profile's. The previous two folders
   are kept in `state/backups/<id>/<timestamp>` (last 3), and restored if the copy fails. Nothing else in the profile is touched
   (`BepInEx/config`, other plugins stay).
-* **Self-update** replaces only the launcher script itself, sha256 verified, `bash -n` checked, previous copy kept as `.bak`.
+* **Self-update** is off unless `ALLOW_SELF_UPDATE=1` is set in launcher.conf. It replaces only the launcher script itself, sha256 verified, `bash -n` checked, previous copy kept as `.bak`.
 * Daemon side: the kit directory is the only directory served (strict name pattern, no path separators); `/api` stays
   local-only (loopback, no proxy headers); nginx exposes only `/agent/`.
 * Not protected: anyone holding the launcher token can start/stop/kill the configured instances and install any kit that is in
