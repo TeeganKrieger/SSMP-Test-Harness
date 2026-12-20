@@ -183,6 +183,8 @@
       "args": { "x": "${=${param.enterX}}", "y": "${=${${param._}pre.result.hero.position.y} + 2}", "snapToFloor": true }, "print": "result.applied" },
     { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: walk ${param.enterWalk} units in", "if": "${param.enterX}",
       "args": { "dx": "${=${param.enterWalk}}", "failIfNotReached": false }, "timeoutMs": 15000, "optional": true },
+    // Recipes (live patches) run after scene/load automatically; this flow enters the arena by walking, so run the boss recipe explicitly.
+    { "do": "recipe", "on": "${param.on}", "boss": "${param.bossName}", "if": "${param.bossName}", "optional": true },
     // Fight started? Poll until a battle-scene or boss FSM left its state at entry (up to waitMs).
     { "do": "waitFor", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: battle-scene FSMs react (up to ${param.waitMs} ms)",
       "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "until": [ { "path": "result.changedCount", "op": "gt", "value": 0 } ],

@@ -218,10 +218,23 @@ internal static class ValidationSelfTest {
         var bp = Path.Combine(tmp, "boss.json");
         var bossesFile = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"));
         if (File.Exists(bossesFile)) {
-            PlanGen.Command(new Args(["boss-matrix", "--out", bp, "--pairs", "pc-a:pc-a-2", "--no-bringup"]));
+            PlanGen.Command(new Args(["boss-matrix", "--out", bp, "--bosses", bossesFile, "--pairs", "pc-a:pc-a-2", "--no-bringup"]));
             var bd = JsonNode.Parse(File.ReadAllText(bp))!;
             var bs = (bd["steps"] as JsonArray)!.OfType<JsonObject>().ToList();
-            Check(bs.Count(s => s["group"] != null) > 0 && bs.Count(s => s["group"] != null) % 3 == 0 && (bd["unplanned"] as JsonArray)!.Count > 0, $"boss-matrix: {bs.Count(s => s["group"] != null) / 3} bosses x3 steps in groups, unknown ones listed as unplanned");
+            var gs = bs.Where(s => s["group"] != null).ToList();
+            Check(gs.Count > 0 && gs.Count % 4 == 0 && (bd["unplanned"] as JsonArray)!.Count > 0, $"boss-matrix: {gs.Count / 4} bosses x4 steps (start, hp, defeat, restore) in groups, unknown ones listed as unplanned");
+            Check((string?) bd["slots"] == "2,3" && gs.Where(s => (string?) s["flow"] == "boss-start").All(s => s["vars"]!["dataScene"] != null && s["vars"]!["controllableTimeoutMs"] != null),
+                $"boss-matrix: default slots 2,3 (never 1); every start has dataScene + controllableTimeoutMs");
+            var areas = gs.Where(s => (string?) s["flow"] == "boss-start").Select(s => (string?) s["area"]).ToList();
+            Check(areas.Select((x, i) => i > 0 && areas.Take(i).Contains(x) && areas[i - 1] != x).All(b => !b), "boss-matrix: bosses grouped by area (no area revisited)");
+            Check((bd["unplanned"] as JsonArray)!.OfType<JsonObject>().All(u => ((string?) u["reason"])?.Length > 0), "boss-matrix: every unplanned boss has a reason");
+            var refused = false;
+            try { PlanGen.BossSlots(new Args(["boss-matrix", "--slots", "1,2"]), 2); } catch (CliError) { refused = true; }
+            Check(refused, "boss-matrix: slot 1 is refused");
+            PlanGen.Command(new Args(["boss-matrix", "--out", bp, "--bosses", bossesFile, "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--no-bringup", "--bosses-only", "mossmother,lastjudge,trobbio", "--killers", "nonhost,scenehost"]));
+            var b2 = JsonNode.Parse(File.ReadAllText(bp))!;
+            Check((b2["steps"] as JsonArray)!.OfType<JsonObject>().Count(s => s["group"] != null) == 24 && (string?) b2["slots"] == "2,3,4,3" && (b2["warnings"] as JsonArray)?.Count == 1,
+                "boss-matrix: 2 pairs, 2 killers: 3 bosses x 2 x 4 steps, slots 2,3,4,3 with a sharing warning");
         } else Console.WriteLine("skip bosses.json not next to the binary");
         // 8. census: active vs inactive/pooled split; entity-matrix = active types only, representative scene with fewest other enemies
         {
