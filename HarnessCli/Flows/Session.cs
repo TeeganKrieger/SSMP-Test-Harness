@@ -44,6 +44,8 @@ internal sealed class Session {
     private LedgerStore? _ledger;
     private Provenance _prov = new(null, null, null, null);
     private bool _noSkipUp;
+    private bool _allowPcRestart;
+    private string _daemonUrl = "";
     private readonly Dictionary<string, List<string>> _unitSteps = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unitDone = new(StringComparer.Ordinal);
     /// <summary>Steps whose flow keeps its own per-item state (census): --retry-failed re-runs them even when finished, so they retry their failed items.</summary>
@@ -127,6 +129,8 @@ internal sealed class Session {
         }
 
         _noSkipUp = a.Flag("no-skip-up");
+        _allowPcRestart = a.Flag("allow-pc-restart");
+        _daemonUrl = Program.DaemonUrl(a);
         if (!a.Flag("no-ledger")) {
             _ledger = LedgerStore.Open(a.Option("ledger"));
             string? plugin = null;
@@ -277,7 +281,7 @@ internal sealed class Session {
             else groups.Add([s]);
         }
 
-        var queue = new Queue<(List<JsonObject> steps, int attempt)>(groups.Where(g => g.Any(s => !Done((string) s["id"]!) && (_only == null || _only.Contains((string) s["id"]!)))).Select(g => (g, 0)));
+        var queue = new List<(List<JsonObject> steps, int attempt)>(groups.Where(g => g.Any(s => !Done((string) s["id"]!) && (_only == null || _only.Contains((string) s["id"]!)))).Select(g => (g, 0)));
         // A group that runs again (--only / --retry-failed on one of its steps) always runs its cleanup ("always") steps too, e.g. the boss restore
         // (god mode, flags): they are not skipped by --only and not by an earlier pass.
         foreach (var (g, _) in queue) foreach (var st in g.Where(x => (bool?) x["always"] == true)) _forceAlways.Add((string) st["id"]!);
@@ -285,7 +289,38 @@ internal sealed class Session {
             while (!ct.IsCancellationRequested && !_abort) {
                 if (u.Instances.Any(_dead.Contains)) return;
                 (List<JsonObject> steps, int attempt) item;
-                lock (_lock) { if (queue.Count == 0) return; item = queue.Dequeue(); }
+                HashSet<string> myKeys;
+                // "exclusive": [...] on a step = resources (scenes) its group needs alone: two units never run groups with overlapping keys at once
+                // (two pairs in the same boss scene fight over the scene host). An item whose keys are busy is skipped; if all are busy the unit waits.
+                while (true) {
+                    var picked = false;
+                    var anyEligible = false;
+                    item = default;
+                    myKeys = [];
+                    lock (_lock) {
+                        if (queue.Count == 0) return;
+                        for (var qi = 0; qi < queue.Count; qi++) {
+                            if (!UnitAllowed(queue[qi].steps, u.Name, u.Vars.GetValueOrDefault("hostInstance"))) continue;
+                            anyEligible = true;
+                            var keys = ExclusiveKeys(queue[qi].steps);
+                            if (keys.Overlaps(_activeKeys)) continue;
+                            item = queue[qi];
+                            queue.RemoveAt(qi);
+                            myKeys = keys;
+                            _activeKeys.UnionWith(keys);
+                            picked = true;
+                            break;
+                        }
+                    }
+
+                    if (picked) break;
+                    // nothing in the queue is meant for this unit ("units": [...] on a step): it is done (the leftovers are reported when no unit can take them)
+                    if (!anyEligible) return;
+                    if (ct.IsCancellationRequested || _abort) return;
+                    await Task.Delay(2000, CancellationToken.None);
+                }
+
+                try {
                 var failedEarlier = false;
                 var infra = false;
                 foreach (var step in item.steps) {
@@ -304,15 +339,33 @@ internal sealed class Session {
                 if (infra && item.attempt < 2) {
                     // The unit lost an instance while running this group: another unit may still be able to do it.
                     foreach (var step in item.steps) { var ss = StepState((string) step["id"]!); lock (_lock) ss["status"] = "requeued"; }
-                    lock (_lock) queue.Enqueue((item.steps, item.attempt + 1));
+                    lock (_lock) queue.Add((item.steps, item.attempt + 1));
+                }
+                } finally {
+                    lock (_lock) _activeKeys.ExceptWith(myKeys);
                 }
             }
         }, ct)).ToList();
         await Task.WhenAll(workers);
         while (queue.Count > 0) {
-            var (steps, _) = queue.Dequeue();
+            var (steps, _) = queue[0];
+            queue.RemoveAt(0);
             foreach (var s in steps) if (!Done((string) s["id"]!)) Finish(s, null, "skipped-dead", 0, "no live unit left", [], null, null);
         }
+    }
+
+    private readonly HashSet<string> _activeKeys = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A step's "units": ["A"] restricts its group to those pool units (e.g. the pair whose scene-host save satisfies the arena); none = any unit.</summary>
+    internal static bool UnitAllowed(IEnumerable<JsonObject> steps, string unit, string? hostInstance = null) {
+        foreach (var st in steps) if (st["units"] is JsonArray { Count: > 0 } arr && !arr.Any(x => string.Equals(x?.ToString(), unit, StringComparison.OrdinalIgnoreCase) || (hostInstance != null && string.Equals(x?.ToString(), hostInstance, StringComparison.OrdinalIgnoreCase)))) return false;
+        return true;
+    }
+
+    internal static HashSet<string> ExclusiveKeys(IEnumerable<JsonObject> steps) {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var st in steps) if (st["exclusive"] is JsonArray arr) foreach (var k in arr) if (k?.ToString() is { Length: > 0 } ks) set.Add(ks);
+        return set;
     }
 
     /// <summary>Runs one step; true when the step failed because the unit died (the caller may requeue it).</summary>
@@ -585,7 +638,19 @@ internal sealed class Session {
         if (!atMenu) {
             var r = "error";
             try { r = await Program.RunFlowAny(_backend, "to-main-menu", new Dictionary<string, string>(), new JsonObject { ["game"] = i }, TextWriter.Null, 180000); } catch (Exception e) when (e is CliError or HubException or HttpRequestException) { }
-            if (r != "passed") { MarkDead(i, "to-main-menu failed"); return false; }
+            if (r != "passed") {
+                // s19: to-main-menu hung on an instance in Quit_To_Menu. Last resort (only with --allow-pc-restart): the PC launcher restarts the instance
+                // (`harness pc restart <inst>`), then the rebring steps run. Always reported (hangs list + console).
+                var (_, scene3, state3) = await HealthDetail(i);
+                if (!_allowPcRestart || !await PcRestart(i)) {
+                    NoteHang(i, scene3, state3, "to-main-menu failed", null, _allowPcRestart ? "pc restart failed (instance marked dead)" : "needs `harness pc restart " + i + "` (session flag --allow-pc-restart does it automatically)");
+                    MarkDead(i, $"to-main-menu failed (state {state3 ?? "unknown"}); restartNeeded: harness pc restart {i}" + (_allowPcRestart ? " was tried and failed" : " (or run the session with --allow-pc-restart)"));
+                    return false;
+                }
+
+                NoteHang(i, scene3, state3, "to-main-menu failed", null, "recovered via harness pc restart");
+                atMenu = true;
+            }
         }
 
         var rebring = (_plan["rebring"] as JsonObject)?[i] as JsonArray;
@@ -601,6 +666,21 @@ internal sealed class Session {
 
         _out.WriteLine($"       recover {i}: back via {(atMenu ? "force-menu" : "to-main-menu")}{(rebring?.Count > 0 ? " + rebring" : "")}");
         return true;
+    }
+
+    /// <summary>`harness pc restart NAME` through the daemon's PC launcher; true when the instance is connected again.</summary>
+    private async Task<bool> PcRestart(string instance) {
+        try {
+            _out.WriteLine($"       recover {instance}: to-main-menu failed; last resort: harness pc restart {instance}");
+            using var client = new PcClient(_daemonUrl);
+            var sw = new StringWriter();
+            var rc = await Pc.Run(client, new Args(["restart", instance]), sw, sw);
+            _out.WriteLine("       " + sw.ToString().Trim().Replace("\n", "\n       "));
+            return rc == 0;
+        } catch (Exception e) when (e is CliError or UsageException or HubException or HttpRequestException) {
+            _out.WriteLine($"       pc restart {instance} failed: {e.Message}");
+            return false;
+        }
     }
 
     /// <summary>For flows running inside a session step (census load watchdog): force an instance back (to-main-menu + rebring), no health check first.</summary>

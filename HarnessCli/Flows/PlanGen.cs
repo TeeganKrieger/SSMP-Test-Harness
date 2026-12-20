@@ -38,6 +38,24 @@ internal static class PlanGen {
     }
 
     // --- shared ---------------------------------------------------------------------------------------------------
+    /// <summary>--topology shared (default: ONE SSMP server hosted by the first instance / --server-host, every pair joins it) | per-pair (each pair hosts its own server).</summary>
+    internal static string Topology(Args a) {
+        var t = (a.Option("topology") ?? "shared").ToLowerInvariant();
+        if (t is not ("shared" or "per-pair")) throw new UsageException($"--topology must be shared or per-pair, got '{t}'");
+        return t;
+    }
+
+    /// <summary>
+    /// Admin (server host) of a pair's /worlddata commands. shared: the instance that actually hosts the ONE server = --server-host, else the first instance of the plan when
+    /// the plan brings the session up itself, else (--no-bringup: an existing session) the host of the default pairs (pc-a), never merely the first pair's host
+    /// (`--pairs pc-a-3:pc-a-4` used to make pc-a-3, a plain client, the admin). per-pair: each pair's own host (the pool variable ${hostInstance}).
+    /// </summary>
+    internal static string AdminOf(Args a, List<string> all) {
+        if (Topology(a) == "per-pair") return "${hostInstance}";
+        if (a.Option("server-host") is { Length: > 0 } sh) return sh;
+        return a.Flag("no-bringup") ? Pairs.Parse(DefaultPairs)[0].host : all[0];
+    }
+
     /// <summary>Both pairs by default (slots 1-4 are allowed; work is taken from one shared queue, so the faster pair does more).</summary>
     internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
 
@@ -85,7 +103,7 @@ internal static class PlanGen {
     }
 
     /// <summary>Host = first instance (slot 1, hosts the one SSMP server); every other instance joins it with the next slot.</summary>
-    private static (List<JsonObject> steps, JsonObject rebring) BringupSteps(List<string> all, Args a, string? slotsOverride = null) {
+    private static (List<JsonObject> steps, JsonObject rebring) BringupSteps(List<string> all, Args a, string? slotsOverride = null, int? port = null, bool withUsernames = true) {
         var slots = (slotsOverride ?? a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
         var names = (a.Option("usernames") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
         string Slot(int i) => i < slots.Count ? slots[i] : (i + 1).ToString();
@@ -94,26 +112,52 @@ internal static class PlanGen {
         var steps = new List<JsonObject>();
         var rebring = new JsonObject();
         // Unique SSMP usernames first: a copied settings file gives every instance the host's name and the connect times out silently.
-        steps.Add(FlowStep("up-usernames", "unique SSMP usernames", "ensure-usernames",
+        if (withUsernames) steps.Add(FlowStep("up-usernames", "unique SSMP usernames", "ensure-usernames",
             new JsonObject { ["instances"] = string.Join(",", all), ["names"] = string.Join(",", Enumerable.Range(0, all.Count).Select(User)) }, null, 60000));
-        var hostStep = FlowStep("up-" + all[0], $"host {all[0]} slot {Slot(0)}", "host", new JsonObject { ["slot"] = Slot(0), ["username"] = User(0), ["fullSync"] = "true" }, all[0], 420000);
+        var hostVars = new JsonObject { ["slot"] = Slot(0), ["username"] = User(0), ["fullSync"] = "true" };
+        if (port != null) hostVars["port"] = port.Value.ToString();
+        var hostStep = FlowStep("up-" + all[0], $"host {all[0]} slot {Slot(0)}", "host", hostVars, all[0], 420000);
         steps.Add(hostStep);
         rebring[all[0]] = new JsonArray(hostStep.DeepClone());
         for (var i = 1; i < all.Count; i++) {
-            var j = FlowStep("up-" + all[i], $"join {all[i]} slot {Slot(i)}", "join", new JsonObject { ["slot"] = Slot(i), ["username"] = User(i), ["address"] = a.Option("address") ?? "127.0.0.1" }, all[i], 420000);
+            var joinVars = new JsonObject { ["slot"] = Slot(i), ["username"] = User(i), ["address"] = a.Option("address") ?? "127.0.0.1" };
+            if (port != null) joinVars["port"] = port.Value.ToString();
+            var j = FlowStep("up-" + all[i], $"join {all[i]} slot {Slot(i)}", "join", joinVars, all[i], 420000);
             steps.Add(j);
             rebring[all[i]] = new JsonArray(j.DeepClone());
         }
 
-        if (all.Count >= 2) steps.Add(FlowStep("up-check", "check-pair", "check-pair", new JsonObject { ["hostInstance"] = all[0], ["clientInstance"] = all[1], ["hostUsername"] = User(0), ["clientUsername"] = User(1) }, null, 60000));
+        if (all.Count >= 2) steps.Add(FlowStep(port != null ? "up-check-" + all[0] : "up-check", "check-pair", "check-pair", new JsonObject { ["hostInstance"] = all[0], ["clientInstance"] = all[1], ["hostUsername"] = User(0), ["clientUsername"] = User(1) }, null, 60000));
         return (steps, rebring);
     }
 
-    private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a, string? slots = null, TierCtx? tier = null) {
+    private static void Prelude(JsonObject plan, JsonArray steps, List<string> all, Args a, string? slots = null, TierCtx? tier = null, List<(string name, string host, string client)>? pairs = null) {
         // ensure: verify against the EXISTING baseline; only when there is none a baseline is taken (loud message). --reset-baseline re-takes it on purpose.
         steps.Add(new JsonObject { ["id"] = "integrity-baseline", ["name"] = a.Flag("reset-baseline") ? "save-integrity baseline (RESET on purpose)" : "save-integrity: verify against existing baseline (created only if none)", ["checkpoint"] = "save-integrity", ["mode"] = a.Flag("reset-baseline") ? "baseline" : "ensure", ["instance"] = all[0], ["ledgerUnit"] = "smoke:integrity" });
         if (a.Flag("no-bringup")) return;
         var (b, rb) = BringupSteps(all, a, slots);
+        if (pairs != null && Topology(a) == "per-pair") {
+            // Every pair hosts its OWN server (own port; e.g. two Gale profiles with different SSMP versions): host = pair host, client joins it.
+            var slotList = (slots ?? a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            b = [];
+            rb = new JsonObject();
+            var first = true;
+            for (var pi = 0; pi < pairs.Count; pi++) {
+                var pr = pairs[pi];
+                var sl = string.Join(",", Enumerable.Range(pi * 2, 2).Select(k => k < slotList.Count ? slotList[k] : (k % 2 + 1).ToString()));
+                var (pb, prb) = BringupSteps([pr.host, pr.client], a, sl, 26960 + pi, first);
+                if (first) {
+                    // ensure-usernames covers all instances once
+                    pb[0]["vars"]!["instances"] = string.Join(",", all);
+                    pb[0]["vars"]!["names"] = string.Join(",", all.Select(_ => ""));
+                    first = false;
+                }
+
+                b.AddRange(pb);
+                foreach (var kv in prb) rb[kv.Key] = kv.Value?.DeepClone();
+            }
+        }
+
         foreach (var s in b) {
             // Reuse a session that is already up (host hosting / client connected in gameplay): no main-menu round trip, no re-join.
             if ((string?) s["flow"] is "host" or "join") s["skipIfUp"] = true;
@@ -160,7 +204,7 @@ internal static class PlanGen {
         var tier = TierCtx.Make(a);
         var plan = Skeleton("entity-matrix", a, pairs, all, true);
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a, null, tier);
+        Prelude(plan, steps, all, a, null, tier, plan["name"]?.ToString() == "entity-matrix" ? pairs : null);
         var only = (a.Option("types") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unplanned = new JsonArray();
         // type -> best (scene, entity) by (registered first, fewest other active entities, fastest load).
@@ -390,10 +434,14 @@ internal static class PlanGen {
         var doc = JsonNode.Parse(File.ReadAllText(file))!;
         var (pairs, all) = PairsOf(a);
         var (slotsCsv, warnings) = BossSlots(a, all.Count);
+        var slotList = slotsCsv.Split(',').ToList();
         var tier = TierCtx.Make(a);
         var plan = Skeleton("boss-matrix", a, pairs, all, true);
+        var admin = AdminOf(a, all);
+        plan["topology"] = Topology(a);
+        plan["admin"] = admin;
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a, slotsCsv, tier);
+        Prelude(plan, steps, all, a, slotsCsv, tier, pairs);
         var pending = new List<(string unit, string id, Action add)>();
         plan["slots"] = slotsCsv;
         if (warnings.Count > 0) plan["warnings"] = new JsonArray(warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray());
@@ -445,7 +493,7 @@ internal static class PlanGen {
                     ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
                     ["controllableTimeoutMs"] = waitMs.ToString(),
                     // One shared server: /worlddata needs the server host's admin rights; pair B's host is only a client of it.
-                    ["admin"] = all[0]
+                    ["admin"] = admin
                 };
                 if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
                 if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
@@ -459,16 +507,51 @@ internal static class PlanGen {
                     ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost", ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false"
                 }, null, 180000, "pairs");
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
-                if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) s3["vars"]!["defeatState"] = defState;
+                // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
+                var endStates = new List<string>();
+                if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) endStates.Add(defState);
+                if (b["defeatCriteria"]?["controlStates"] is JsonArray csa) endStates.AddRange(csa.Select(x => x?.ToString() ?? "").Where(x => x.Length > 0 && !endStates.Contains(x)));
+                for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
+                if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
+                if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
                 // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults raised for bosses: 60 s hit phase, 90 s death wait.
                 var dc = b["defeatCriteria"] as JsonObject;
                 foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "90000"), ("eventWaitMs", "45000"), ("flagWaitMs", "30000") })
                     s3["vars"]![key] = dc?[key]?.ToString() ?? def;
                 s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 90000) + 60000;
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
-                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = all[0] };
+                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
                 var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
+                // Scene host: arenas are gated by the SCENE HOST's local story flags (the pair host = scene host). preferSceneHost = instances or slots (slot:N) whose save satisfies
+                // the arena: the group then only runs on a pair with such a host; else requiredFlags (personal bools) are set on the scene host before the entry and reverted by boss-restore
+                // (before-values are printed); else default.
+                var approach = "default";
+                var prefer = (b["preferSceneHost"] as JsonArray ?? []).Select(x => x?.ToString() ?? "").Where(x => x.Length > 0).ToList();
+                if (prefer.Count > 0) {
+                    var ok = pairs.Where(p => prefer.Any(w => w.Equals(p.host, StringComparison.OrdinalIgnoreCase)
+                        || (w.StartsWith("slot:", StringComparison.OrdinalIgnoreCase) && all.IndexOf(p.host) is var hi and >= 0 && slotList.ElementAtOrDefault(hi) == w[5..]))).Select(p => p.host).ToList();
+                    if (ok.Count > 0) {
+                        foreach (var s in new[] { s1, s2, s3, s4 }) s["units"] = new JsonArray(ok.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+                        approach = "preferSceneHost:" + string.Join("|", ok);
+                    } else warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host; falling back to requiredFlags / default");
+                }
+
+                var reqT = (b["requiredFlags"] as JsonObject ?? []).Where(kv => (bool?) kv.Value == true).Select(kv => kv.Key).ToList();
+                var reqF = (b["requiredFlags"] as JsonObject ?? []).Where(kv => (bool?) kv.Value == false).Select(kv => kv.Key).ToList();
+                if (approach == "default" && (reqT.Count > 0 || reqF.Count > 0)) {
+                    for (var k = 0; k < Math.Min(4, reqT.Count); k++) s1["vars"]![$"reqTrue{k + 1}"] = reqT[k];
+                    for (var k = 0; k < Math.Min(2, reqF.Count); k++) s1["vars"]![$"reqFalse{k + 1}"] = reqF[k];
+                    approach = "requiredFlags:" + string.Join(",", reqT.Select(x => x + "=true").Concat(reqF.Select(x => x + "=false")));
+                }
+
+                s1["vars"]!["sceneHostApproach"] = approach;
+                // Never two pairs in the same boss scene / the same boss at once (two scene hosts in one scene: scene-host conflicts).
+                var excl = new List<string> { "scene:" + scene, "boss:" + id };
+                if (additive != null) excl.Add("scene:" + additive);
+                if (!string.IsNullOrEmpty(flag)) excl.Add("flag:" + flag);
+                excl.AddRange((b["altScenes"] as JsonArray ?? []).Select(x => "scene:" + x));
+                foreach (var s in new[] { s1, s2, s3, s4 }) s["exclusive"] = new JsonArray(excl.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
                 foreach (var s in new[] { s1, s2, s3, s4 }) {
                     s["group"] = g;
                     s["area"] = (string?) b["area"];
@@ -504,6 +587,7 @@ internal static class PlanGen {
         plan["estimate"] = new JsonObject { ["bosses"] = planned, ["pairs"] = pairs.Count, ["minutes"] = Math.Round(estMin), ["fullMinutes"] = Math.Round(fullMin) };
         Console.WriteLine(tier.Describe("boss-matrix", estMin, fullMin));
 
+        if (warnings.Count > 0) plan["warnings"] = new JsonArray(warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray());
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
         plan["bossFile"] = file;

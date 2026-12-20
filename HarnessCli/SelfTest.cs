@@ -6,6 +6,16 @@ namespace HarnessCli;
 public static class SelfTest {
     private static int _failures;
 
+    private static void PlanSchedulingTests() {
+        var steps = new List<System.Text.Json.Nodes.JsonObject> {
+            (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("{\"exclusive\":[\"scene:A\",\"boss:x\"],\"units\":[\"pc-a-3\"]}")! };
+        var keys = HarnessCli.Flows.Session.ExclusiveKeys(steps);
+        Check(keys.Overlaps(new HashSet<string>(["SCENE:A"], StringComparer.OrdinalIgnoreCase)) && !keys.Overlaps(["scene:B"]), "scheduling: exclusive keys overlap per scene, case-insensitive");
+        Check(HarnessCli.Flows.Session.UnitAllowed(steps, "B", "pc-a-3") && !HarnessCli.Flows.Session.UnitAllowed(steps, "A", "pc-a"), "scheduling: units restriction matches pair name or host instance");
+        Check(HarnessCli.Flows.PlanGen.AdminOf(new Args(["--no-bringup", "--pairs", "pc-a-3:pc-a-4"]), ["pc-a-3", "pc-a-4"]) == "pc-a", "gen-plan: shared topology admin = the server host, not the first pair's host");
+        Check(HarnessCli.Flows.PlanGen.AdminOf(new Args(["--topology", "per-pair"]), ["pc-a", "pc-a-2"]) == "${hostInstance}", "gen-plan: per-pair topology admin = each pair's own host");
+    }
+
     private static void Check(bool ok, string what) {
         Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}");
         if (!ok) _failures++;
@@ -33,6 +43,7 @@ public static class SelfTest {
         TypeBucketTests();
         OverrideDirs();
         OverlayLabels();
+        PlanSchedulingTests();
         _failures += ValidationSelfTest.Run();
         _failures += TierSelfTest.Run();
         _failures += LauncherSelfTest.Run();

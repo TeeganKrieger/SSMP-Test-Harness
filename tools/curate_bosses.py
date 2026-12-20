@@ -18,6 +18,8 @@ Nothing is invented: unknown stays unknown and becomes a blocker in the plan's `
 """
 import argparse, csv, json, os, re, sys
 from collections import OrderedDict, defaultdict
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import boss_patch
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--ssmp', default='/srv/workspace/repos/SSMP/SSMP')
@@ -278,7 +280,7 @@ for t in T:
     area, order = area_of(scene)
     dlc = bool(t.get('dlc')) or bool(scene and scene.startswith('Bay_'))
     if conf == 'guess': blockers.append('scene is a guess (use --include-guesses to plan it)')
-    out.append(OrderedDict([
+    entry = OrderedDict([
         ('id', t['id']), ('name', t['name']), ('kind', t.get('kind', 'boss')), ('dlc', dlc), ('area', area), ('areaOrder', order),
         ('scene', scene), ('additiveScene', add), ('dataScene', t.get('data')), ('altScenes', t.get('alt', [])), ('gate', t.get('gate') if scene else None),
         ('enterX', t.get('enterX')), ('enterY', t.get('enterY')), ('enterWalk', t.get('enterWalk')),
@@ -290,7 +292,10 @@ for t in T:
         ('defeatCriteria', t.get('defeat')), ('exactName', True), ('summons', t.get('summons', []) + spawned), ('summonPrefabCandidates', prefabs),
         ('confidence', conf), ('flagConfidence', t.get('fconf', 'unknown')), ('slowVerified', bool(t.get('slowok'))),
         ('blockers', blockers), ('ssmpGaps', gaps), ('notes', t.get('notes', '')),
-    ]))
+    ])
+    # hand-curated s19 additions (preferSceneHost, requiredFlags, defeatCriteria.controlStates/hpZeroOnOther, notes): tools/boss_patch.py
+    if t['id'] in boss_patch.PATCH: boss_patch.apply_to_entry(entry, boss_patch.PATCH[t['id']])
+    out.append(entry)
 
 out.sort(key=lambda b: (b['areaOrder'], b['scene'] or '', b['id']))
 covered = {b['entityType'] for b in out}

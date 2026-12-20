@@ -79,7 +79,10 @@ public static class Hx {
     /// Returns the load results (first, second).
     /// </summary>
     public static async Task<List<(string instance, JsonObject result)>> LoadOrdered(IHarnessBackend b, string first, string second, string scene, string gate, int loadMs, bool serial) {
-        JsonObject Args() => new() { ["scene"] = scene, ["gate"] = gate };
+        // Never gate-less: without an entry gate the game does not run the hero's EnterScene and the hero stays uncontrollable.
+        if (string.IsNullOrEmpty(gate)) gate = "left1";
+        var entryGate = gate;
+        JsonObject Args() => new() { ["scene"] = scene, ["gate"] = entryGate };
         if (!serial) {
             var both = await Task.WhenAll(new[] { first, second }.Select(async i => (i, r: await Call(b, i, "scene/load", Args(), loadMs))));
             return both.Select(x => (x.i, x.r)).ToList();
@@ -89,12 +92,49 @@ public static class Hx {
         var r1 = await Call(b, first, "scene/load", Args(), loadMs);
         res.Add((first, r1));
         if (!Ok(r1)) return res;
-        var why = await WaitInScene(b, first, scene, 30000);
+        var why = await WaitInScene(b, first, scene, 30000) ?? await EnsureHeroReady(b, first, scene, entryGate, loadMs);
         if (why != null) { res[0] = (first, new JsonObject { ["ok"] = false, ["error"] = new JsonObject { ["message"] = why } }); return res; }
         // SSMP needs a moment to register the first player as the scene's host before the second enters.
         await Task.Delay(1000, FlowContext.Ct);
-        res.Add((second, await Call(b, second, "scene/load", Args(), loadMs)));
+        var r2 = await Call(b, second, "scene/load", Args(), loadMs);
+        if (Ok(r2) && await WaitInScene(b, second, scene, 30000) == null && await EnsureHeroReady(b, second, scene, entryGate, loadMs) is { } why2)
+            r2 = new JsonObject { ["ok"] = false, ["error"] = new JsonObject { ["message"] = why2 } };
+        res.Add((second, r2));
         return res;
+    }
+
+    /// <summary>
+    /// After a scene load (e.g. out of a cutscene, the Bay_Treasure_Island arrival): waits for a hero that accepts input (or sits on a bench), taking control back
+    /// (cutscene/skip, hero/regain-control force) and, when that does not help, loading the scene AGAIN with an explicit gate. Null = ready, else the reason.
+    /// </summary>
+    public static async Task<string?> EnsureHeroReady(IHarnessBackend b, string instance, string scene, string gate, int loadMs) {
+        for (var round = 0; round < 2; round++) {
+            var deadline = DateTime.UtcNow.AddSeconds(round == 0 ? 20 : 40);
+            var skipped = 0;
+            var regained = 0;
+            while (DateTime.UtcNow < deadline) {
+                var st = await Call(b, instance, "status", null, 10000);
+                if (Ok(st)) {
+                    var g = R(st)?["game"];
+                    var h = R(st)?["hero"];
+                    var gs = (string?) g?["gameState"];
+                    if (gs == "MAIN_MENU") return "instance is at the main menu";
+                    if ((string?) g?["scene"] == scene && (bool?) g?["isInSceneTransition"] != true && h != null && (h["acceptingInput"] == null || (bool?) h["acceptingInput"] == true || (bool?) h["atBench"] == true)) return null;
+                    if (gs == "CUTSCENE" && skipped++ < 3) await Call(b, instance, "cutscene/skip", new JsonObject { ["untilDone"] = true }, 60000);
+                    else if (gs == "PLAYING" && h != null && (bool?) g?["isInSceneTransition"] != true && regained++ < 3) await Call(b, instance, "hero/regain-control", new JsonObject { ["force"] = true }, 5000);
+                }
+
+                await Task.Delay(1000, FlowContext.Ct);
+            }
+
+            if (round == 0) {
+                var r = await Call(b, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, loadMs);
+                if (!Ok(r)) return $"hero not controllable in {scene}; reload with gate {gate} failed: {Err(r)}";
+                if (await WaitInScene(b, instance, scene, 30000) is { } why) return why;
+            }
+        }
+
+        return $"hero in {scene} is still not controllable after skipping cutscenes, regaining control and a reload with gate {gate}";
     }
 
     /// <summary>Waits until the instance is in gameplay in <paramref name="scene"/> (not transitioning). Returns null or the reason.</summary>

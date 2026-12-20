@@ -13,6 +13,8 @@
 // (spawnParityReport=true only reports).
 // defeatState (bosses.json defeatCriteria.controlState): bosses whose defeat is a SEQUENCE end in a Control FSM state with hp<=0 and never isDead
 // (Captain Blueblood ends in 'Activate Final NPC' = he becomes an NPC): that state counts as dead/defeated (on the killer; "dead on the other player" accepts it too).
+// defeatCriteria.controlStates (list, up to 3; or controlState) = FSM end states, defeatCriteria.hpZeroOnOther=true: on the player that is not the scene host the SSMP clone's FSM is disabled, so hp<=0
+// ("dying") counts as dead there (Blueblood). Defeat = flag on both (+event) AND (isDead OR inactive/gone OR an end state OR hp<=0 on the clone, if configured); Voltvyrm ends in 'Open Arena' with isDead false.
 // defeatedFlag is optional: bosses without a PlayerData flag (Blueblood: float bayPirateBossDefeated_posX; Pinstress, Lost Lace, Grand Mother Silk ...) are fought without the
 // flag/event checks. expectEvent=false: the flag does not start with "defeated" (SSMP only emits boss_defeat_shared for defeated*), the event is not awaited but the
 // flag must still become true on both. deathOnOther=true (default): the boss must also be dead/gone on the player that did not deal the kill (false for unsynced bosses).
@@ -27,9 +29,9 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
-              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}" },
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "60000", "eventWaitMs": "30000", "flagWaitMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__" },
+            "damage": "200", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "60000", "eventWaitMs": "30000", "flagWaitMs": "30000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
@@ -66,9 +68,9 @@
       "args": { "name": "${param.bossName}", "includeInactive": false },
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
                             { "path": "result.entities[?dying=true]", "op": "exists" },
-                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" } ], "message": "boss dead, at hp<=0, or in its defeat state (${param.defeatState})" } ],
+                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" } ], "message": "boss dead, at hp<=0, or in its defeat state (${param.defeatState})" } ],
       "meanwhile": [ { "when": [ { "path": "result.entities[?isDead=false]", "op": "exists" }, { "path": "result.entities[?dying=true]", "op": "notExists" },
-                                 { "path": "result.entities[?controlState=${param.defeatState}]", "op": "notExists" } ], "command": "entities/damage", "maxRuns": "${=${param.hits}}",
+                                 { "path": "result.entities[?controlState=${param.defeatState}]", "op": "notExists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "notExists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "notExists" } ], "command": "entities/damage", "maxRuns": "${=${param.hits}}",
                        "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" } } ],
       "timeoutMs": "${=${param.timeoutMs} * 2}", "intervalMs": 750 },
     // hp trajectory / state of every object of the boss on both players (includes the inactive original and clone, phase objects): printed so a failure shows what was hit.
@@ -82,7 +84,7 @@
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): ${param.bossName} dead (real object; waits up to ${param.deathWaitMs} ms for the death sequence)",
       "args": { "name": "${param.bossName}", "includeInactive": false },
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
-                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" } ], "message": "boss dead on the scene host, or in its defeat state (${param.defeatState})" } ],
+                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" } ], "message": "boss dead on the scene host, or in its defeat state (${param.defeatState})" } ],
       "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both players still in ${param.scene} after the kill (a player that left makes the death check meaningless)",
       "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ], "timeoutMs": 3000 },
@@ -93,7 +95,8 @@
     { "do": "waitFor", "on": "${${param._}o}", "command": "entities", "name": "${${param._}o}: ${param.bossName} dead on the other player too",
       "if": { "left": "${param.deathOnOther}", "op": "ne", "value": "false" }, "args": { "name": "${param.bossName}", "includeInactive": false },
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
-                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" } ] } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
+                            { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" },
+                            { "path": "result.entities[?dying=${param.hpZeroOnOther}]", "op": "exists" } ] } ], "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 500 },
     { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" } ],
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],

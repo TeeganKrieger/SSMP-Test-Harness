@@ -94,3 +94,11 @@ These `_boss` scenes of the unloadable list are not explained by any entry (iden
 
 Not planned (listed under `unplanned` with the reason): scene unknown, slow scene (unless `slowVerified` or `--include-slow`), unloadable scene without a parent, `guess` confidence (unless `--include-guesses`).
 
+
+## Session 19 additions
+
+- Scheduling: boss steps carry `exclusive` keys (scene, additive scene, alt scenes, boss id, defeated flag); the session never runs two groups with overlapping keys at once (two pairs in one boss scene = two scene hosts). Steps may carry `units` (pair name or host instance) to restrict a group to some pairs.
+- `gen-plan boss-matrix --topology shared|per-pair` (default shared) and `--server-host NAME`: admin of `/worlddata` is the instance that really hosts the server (shared: `--server-host`, else the first instance when the plan brings the session up, else pc-a with `--no-bringup`); per-pair: each pair's own host (`${hostInstance}`), and the bring-up hosts one server per pair (ports 26960+n).
+- Defeat: `defeatCriteria.controlStates` (up to 3 FSM end states) and `hpZeroOnOther` (hp<=0 on the SSMP clone counts on the non-scene-host); inactive/gone objects already count as dead. Voltvyrm: `Open Arena`; Blueblood: `hpZeroOnOther`.
+- Scene host save: `preferSceneHost` (instances or `slot:N`; pair hosts are matched against the plan's `--slots`) restricts the boss to a pair whose host save satisfies the arena; otherwise `requiredFlags` (personal bools) are set on the scene host before the entry and reverted by boss-restore (before-values printed). The chosen approach is the `sceneHostApproach` var of the start step. Curated in `tools/boss_patch.py`.
+- Recovery: `harness session --allow-pc-restart` runs `harness pc restart <inst>` when to-main-menu fails (always reported in the hangs list). `load-scene` and `LoadOrdered` always use a gate, wait for a ready hero and retry once with the gate.

@@ -10,6 +10,7 @@
 // folder stays "multiplayer" (either is accepted; the next open-multiplayer/host handles both).
 // Broken menu detection: status game.mainMenuButtons counts active interactable buttons of the main menu screen; 0 at
 // MAIN_MENU, or more than one active EventSystem / UIManager (game.eventSystems, game.uiManagers) = "menu_broken"
+// Hung in Quit_To_Menu (s19): a second force-menu with reload=true; if the wait below still times out the session recovery reports it and, with `harness session --allow-pc-restart`, runs `harness pc restart <inst>` as the last resort.
 // (black menu, no buttons, or a multiplayer menu that cannot open). Then game/force-menu reload=true (reloads Menu_Title), closes the SSMP
 // menu again and re-checks; still 0 -> two more reloads (3 s / 5 s later); still 0 -> the flow FAILS with "menu_broken: restart the game" (the driver must restart the instance).
 {
@@ -33,6 +34,13 @@
     { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: force the main menu (stuck in ${${param._}st2.result.game.gameState})",
       "if": { "path": "${param._}st2.result.game.gameState", "op": "ne", "value": "MAIN_MENU" },
       "args": { "save": false, "reload": false, "escalateMs": 20000 }, "timeoutMs": 60000, "print": "result" },
+    // s19: stuck in Quit_To_Menu (menu/main + force-menu reload=false left the game in a non-menu state): second, harder attempt with a Menu_Title reload before the wait below times out.
+    { "do": "sleep", "ms": 3000, "if": { "path": "${param._}st2.result.game.gameState", "op": "ne", "value": "MAIN_MENU" } },
+    { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}st3", "name": "${param.on}: state after force-menu",
+      "if": { "path": "${param._}st2.result.game.gameState", "op": "ne", "value": "MAIN_MENU" } },
+    { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: still not at the menu (${${param._}st3.result.game.gameState}): force-menu with a Menu_Title reload",
+      "if": [ { "path": "${param._}st2.result.game.gameState", "op": "ne", "value": "MAIN_MENU" }, { "path": "${param._}st3.result.game.gameState", "op": "ne", "value": "MAIN_MENU" } ],
+      "args": { "save": false, "reload": true, "escalateMs": 20000 }, "timeoutMs": 60000, "optional": true, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "ssmp/disconnect", "name": "${param.on}: leave SSMP session",
       "if": "${${param._}st.result.ssmp.present}", "args": { "stopServer": true } },
     { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP multiplayer menu",

@@ -1,19 +1,47 @@
 // Reusable flow: load a scene through a gate and wait until the hero is there and controllable.
 //   harness flow load-scene [--instance NAME] --var scene=Bone_04 --var gate=left1
+// Hardened (s19): a scene/load WITHOUT an entry gate (or out of a cutscene, e.g. the Bay_Treasure_Island arrival) can leave the hero uncontrollable at the
+// destination (the game never runs the hero's EnterScene). So: the gate is always given (empty = left1); after the load the flow waits for a ready hero
+// (entered the scene, accepts input or on a bench) while skipping cutscenes / taking control back; when the hero is still not ready it loads the scene AGAIN
+// with an explicit gate, and only then fails (get-controllable's timeout, {controllableTimeoutMs}).
 {
   "name": "load-scene",
-  "description": "scene/load {scene} via {gate}; wait until entered, then stand-up (controllable hero).",
-  "params": { "on": "game", "scene": "${scene}", "gate": "${gate}" },
-  "vars": { "scene": "Bone_04", "gate": "left1" },
+  "description": "scene/load {scene} via {gate} (default left1); wait until entered and the hero is ready, retry once with a gate, then stand-up.",
+  "params": { "on": "game", "scene": "${scene}", "gate": "${gate}", "controllableTimeoutMs": "${controllableTimeoutMs}" },
+  "vars": { "scene": "Bone_04", "gate": "left1", "controllableTimeoutMs": 60000 },
   "steps": [
-    { "do": "call", "on": "${param.on}", "command": "scene/load", "name": "${param.on}: load ${param.scene} (${param.gate})",
-      "args": { "scene": "${param.scene}", "gate": "${param.gate}", "wait": true }, "timeoutMs": 90000 },
+    { "do": "set", "saveAs": "${param._}g", "value": { "n": "left1" } },
+    { "do": "set", "saveAs": "${param._}g", "value": { "n": "${param.gate}" }, "if": { "left": "${param.gate}", "op": "truthy" } },
+    { "do": "call", "on": "${param.on}", "command": "scene/load", "name": "${param.on}: load ${param.scene} (${${param._}g.n})",
+      "args": { "scene": "${param.scene}", "gate": "${${param._}g.n}", "wait": true }, "timeoutMs": 90000 },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: in ${param.scene}",
       "until": [
         { "path": "result.game.scene", "value": "${param.scene}" },
         { "path": "result.game.isInSceneTransition", "value": false },
         { "path": "result.game.hasFinishedEnteringScene", "value": true }
       ], "timeoutMs": 60000, "intervalMs": 500 },
+    // Ready hero (first look, 20 s): skip a cutscene, take control back; not ready = the retry below.
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero ready after the load (cutscenes skipped, control regained)",
+      "optional": true, "saveAs": "${param._}rdy",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.hero", "op": "exists" },
+        { "path": "result.game.isInSceneTransition", "value": false },
+        { "any": [ { "path": "result.hero.acceptingInput", "value": true }, { "path": "result.hero.atBench", "value": true } ], "message": "hero accepts input (or sits on a bench)" }
+      ],
+      "meanwhile": [
+        { "name": "skip cutscene", "maxRuns": 2, "when": { "path": "result.game.gameState", "value": "CUTSCENE" }, "command": "cutscene/skip", "timeoutMs": 60000, "args": { "untilDone": true } },
+        { "name": "take control back", "maxRuns": 2,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero.acceptingInput", "value": false }, { "path": "result.hero.atBench", "op": "ne", "value": true },
+                    { "path": "result.game.isInSceneTransition", "value": false } ],
+          "command": "hero/regain-control", "timeoutMs": 5000, "args": { "force": true } }
+      ],
+      "timeoutMs": 20000, "intervalMs": 1000 },
+    { "do": "call", "on": "${param.on}", "command": "scene/load", "name": "${param.on}: hero not ready: load ${param.scene} again with the gate ${${param._}g.n}",
+      "if": { "path": "${param._}rdy", "op": "notExists" },
+      "args": { "scene": "${param.scene}", "gate": "${${param._}g.n}", "wait": true }, "timeoutMs": 90000 },
+    { "include": "get-controllable.json", "if": { "path": "${param._}rdy", "op": "notExists" },
+      "with": { "on": "${param.on}", "timeoutMs": "${param.controllableTimeoutMs}" } },
     { "include": "stand-up.json", "with": { "on": "${param.on}" } }
   ]
 }
