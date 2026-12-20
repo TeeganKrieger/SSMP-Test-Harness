@@ -33,8 +33,19 @@ internal sealed class MiscCommands {
                 _plugin.Log.LogInfo($"[MARK] {msg}");
                 return new JObject { ["logged"] = msg, ["lastEventSeq"] = _plugin.Events.LastSeq };
             });
+        d.RegisterSync("ui/label",
+            "Status overlay for humans watching the game. Merge-sets any of: title, description (alias desc), phase, role, progress ('3/10' | " +
+            "{current,total}) or current/total, eta (seconds or '12m'/'1h30m'/'5:30'), toast (+toastSeconds=5; fades), visible (bool). A field " +
+            "set to null/'' is cleared; clear=true|'phase'|[names] clears all/some. Unset fields are hidden. The overlay also always shows " +
+            "instance/role, the last executed command and 'last command Ns ago' (amber >60s, red >5min). Returns the current label state. " +
+            "Config: Overlay.Enabled/Corner/Scale/ToggleKey (F9).",
+            req => {
+                if (_plugin.Overlay == null) throw new HarnessException("overlay_unavailable", "status overlay failed to initialise");
+                return _plugin.Overlay.Apply(req.Args);
+            });
         d.Register("screenshot",
-            "Capture the screen. Args: format=jpg|png, quality=60, maxWidth=640. Returns base64 in 'data'.",
+            "Capture the screen. Args: format=jpg|png, quality=60, maxWidth=640, hideOverlay=true (hide the status overlay during capture so " +
+            "evidence shots stay clean; false = include it). Returns base64 in 'data'.",
             Screenshot);
     }
 
@@ -71,8 +82,23 @@ internal sealed class MiscCommands {
         var quality = Mathf.Clamp(req.Int("quality") ?? 60, 10, 100);
         var maxWidth = Mathf.Clamp(req.Int("maxWidth") ?? 640, 64, 7680);
 
-        // Must capture after rendering completed.
-        yield return new WaitForEndOfFrame();
+        var overlay = _plugin.Overlay;
+        var hide = (req.Bool("hideOverlay") ?? true) && overlay != null && !overlay.Hidden;
+        try {
+            if (hide) {
+                overlay!.CaptureHidden = true;
+                yield return null; // one full frame so OnGUI skips drawing before the capture
+            }
+
+            // Must capture after rendering completed.
+            yield return new WaitForEndOfFrame();
+            CaptureTo(req, format, quality, maxWidth);
+        } finally {
+            if (overlay != null) overlay.CaptureHidden = false;
+        }
+    }
+
+    private static void CaptureTo(CommandRequest req, string format, int quality, int maxWidth) {
 
         Texture2D? shot = null;
         Texture2D? scaled = null;

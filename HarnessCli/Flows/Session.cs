@@ -33,6 +33,9 @@ internal sealed class Session {
     private bool _abort;
     private int _exitCode;
     private int _index, _total;
+    private readonly Stopwatch _runSw = Stopwatch.StartNew();
+    private int _finishedRun;
+    private string _planName = "";
     private readonly SemaphoreSlim _checkpointGate = new(1, 1);
     private bool _retryFailed;
     private HashSet<string>? _only;
@@ -118,7 +121,9 @@ internal sealed class Session {
         }
 
         _total = steps.Count;
+        _planName = name;
         var sw = Stopwatch.StartNew();
+        _runSw.Restart();
         using var all = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; _abort = true; all.Cancel(); };
         var pools = _plan["pools"] as JsonObject ?? new JsonObject();
@@ -143,6 +148,11 @@ internal sealed class Session {
         WriteReports(sw.Elapsed);
         var counts = Counts();
         _out.WriteLine($"session {name}: {counts}; report {_reportBase}.md");
+        OverlayLabel.Set(_backend, null, new JsonObject {
+            ["title"] = name, ["phase"] = $"Session finished: {counts}", ["description"] = null, ["eta"] = null,
+            ["progress"] = $"{_total}/{_total}", ["toast"] = $"Session {name} finished: {counts}", ["toastSeconds"] = 20
+        });
+        await OverlayLabel.Flush();
         if (_exitCode == 3) return 3;
         return ((JsonObject) _state["steps"]!).Any(kv => (string?) kv.Value?["status"] is "fail" or "timeout" or "error") ? 1 : 0;
     }
@@ -289,6 +299,7 @@ internal sealed class Session {
         }
 
         Save();
+        LabelStep(raw, step, unit, instances);
         for (var attempt = 0; ; attempt++) {
             var (status, fr) = await Execute(step, local, timeoutMs, ct);
             if (status == "pass" || !recover || instances.Count == 0) {
@@ -313,6 +324,27 @@ internal sealed class Session {
             }
 
             _out.WriteLine($"       {id}: recovered, retrying once");
+        }
+    }
+
+    /// <summary>Updates the in-game overlay of the step's instances (all instances for global steps): plan name, step, i/n, ETA from the average step time.</summary>
+    private void LabelStep(JsonObject raw, JsonObject step, Unit? unit, List<string> instances) {
+        try {
+            int done;
+            lock (_lock) done = ((JsonObject) _state["steps"]!).Count(kv => Terminal.Contains((string?) kv.Value?["status"] ?? ""));
+            var remaining = Math.Max(0, _total - done);
+            var id = (string) raw["id"]!;
+            var nm = (string?) step["name"];
+            var args = new JsonObject {
+                ["title"] = _planName,
+                ["phase"] = (unit != null ? $"[{unit.Name}] " : "") + (nm != null && nm != id ? $"{id}: {nm}" : id),
+                ["description"] = Hx.Trunc((string?) step["description"] ?? Describe(step), 160),
+                ["progress"] = $"{Math.Min(done + 1, _total)}/{_total}"
+            };
+            if (_finishedRun > 0) args["eta"] = OverlayLabel.Eta(_runSw.Elapsed.TotalSeconds / _finishedRun * remaining);
+            OverlayLabel.Set(_backend, instances, args);
+        } catch {
+            // overlay is best effort
         }
     }
 
@@ -495,6 +527,7 @@ internal sealed class Session {
             st["what"] = Describe(raw);
             st["finishedAt"] = DateTime.UtcNow.ToString("o");
             _index++;
+            _finishedRun++;
             var tag = status switch { "pass" => "PASS", "fail" => "FAIL", "timeout" => "TIME", "error" => "ERR ", _ => "SKIP" };
             var done = ((JsonObject) _state["steps"]!).Count(kv => Terminal.Contains((string?) kv.Value?["status"] ?? ""));
             _out.WriteLine($"[{done,3}/{_total}] {tag} {(unit != null ? unit.Name + " " : "")}{Hx.Trunc((string?) raw["name"] ?? id, 30),-30} {ms / 1000.0,5:0.0}s  {Hx.Trunc(evidence, 110)}");

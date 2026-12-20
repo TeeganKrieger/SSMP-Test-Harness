@@ -22,6 +22,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     internal EventLog Events { get; private set; } = null!;
     internal SsmpBridge Ssmp { get; } = new();
     internal AgentLink? Link { get; private set; }
+    internal StatusOverlay? Overlay { get; private set; }
     internal ManualLogSource Log => Logger;
 
     private bool _active;
@@ -63,6 +64,13 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             }
 
             var dispatcher = new CommandDispatcher(this, Logger);
+            try {
+                Overlay = new StatusOverlay(Settings, () => Link?.InstanceName, OverlayRole);
+                dispatcher.OnExecute = Overlay.OnCommand;
+            } catch (Exception e) {
+                Logger.LogWarning($"Status overlay unavailable: {e.Message}");
+            }
+
             new GameCommands(this).Register(dispatcher);
             new EntityCommands(this).Register(dispatcher);
             new MiscCommands(this).Register(dispatcher);
@@ -107,6 +115,17 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         } catch (Exception e) {
             Logger.LogError($"{Name} failed to start: {e}");
         }
+    }
+
+    /// <summary>Role shown in the overlay when the agent did not set one: SSMP scene host / client, else null.</summary>
+    private string? OverlayRole() {
+        if (_lastSsmpConnected != true) return null;
+        return _lastSceneHost == true ? "scene host" : "client";
+    }
+
+    /// <summary>IMGUI hook for the status overlay (draws on Repaint only, never consumes events; exceptions swallowed in the overlay).</summary>
+    private void OnGUI() {
+        if (_active) Overlay?.OnGUI();
     }
 
     private JObject HelloInfo() => new() {

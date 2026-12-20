@@ -117,6 +117,9 @@ internal sealed class CommandDispatcher {
 
     public IEnumerable<CommandInfo> Commands => _commands.Values;
 
+    /// <summary>Called (exceptions swallowed) for every command that starts executing; used by the status overlay.</summary>
+    public Action<string, JObject>? OnExecute { get; set; }
+
     public void Register(string name, string description, CommandHandler handler) {
         _commands[Normalize(name)] = new CommandInfo(Normalize(name), description, handler);
     }
@@ -139,6 +142,12 @@ internal sealed class CommandDispatcher {
     /// response JSON object.
     /// </summary>
     public void Execute(CommandRequest request, Action<JObject> onDone) {
+        try {
+            OnExecute?.Invoke(request.Command, request.Args);
+        } catch (Exception) {
+            // observers must never break command execution
+        }
+
         if (!_commands.TryGetValue(Normalize(request.Command), out var info)) {
             onDone(ErrorResponse(request, "unknown_command",
                 $"Unknown command '{request.Command}'. Use command 'help' to list commands."));

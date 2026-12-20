@@ -500,6 +500,35 @@ about moving platforms. Check the map first and use intermediate `x` targets.
 | `GET /api/events` | `since, limit, source, kind` | `{events, lastSeq, latestSeq}` |
 | `GET /api/ssmp-server/status`, `POST .../start \| stop \| input` | start: `{path, port, fullSync, copy, pty, waitReady}`; input: `{line}` | process status |
 
+## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
+
+Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes
+input) so the human owner can glance at any window. It always shows the instance name, role (agent-set, else SSMP scene host/client),
+the last command the plugin executed (`scene/load Bay_Fort_03`; `ui/label`, `ping`, `status`, `events`, `help`, `log` are not shown as
+last action) and a heartbeat `last command 12s ago`, computed in-game (green; amber after 60 s, red after 5 min, so a dead or
+wandering agent is obvious even when the game is idle). Optional fields, hidden until set: **title**, **description** (about 2
+wrapped lines), **phase**, **progress** (`cur/total` plus a bar), **ETA** (counts down), and a **toast** that fades after N seconds.
+
+- Plugin command `ui/label`: merge-sets `title`, `description`/`desc`, `phase`, `role`, `progress` (`"3/10"`, `{current,total}`, or
+  `current`+`total`), `eta` (seconds, or `"12m"`, `"1h30m"`, `"5:30"`), `toast` (+`toastSeconds`, default 5), `visible` (bool).
+  A field set to `null`/`""` is cleared; `clear: true` (all) or `clear: ["phase","eta"]`. Returns the current state.
+- CLI: `harness label <inst|all|a,b> --title T --desc D --phase P --progress 3/10 --eta 12m [--role R] [--toast T --toast-seconds N]
+  [--clear | --unset phase,eta] [--hide|--show]`. Same thing as `harness call <inst> ui/label '{...}'`.
+- Automatic: `harness session` sets title = plan name, phase = `[unit] step id: name`, description = the step's `description` (else a
+  short summary), progress = step i/n and ETA (average wall time per finished step x remaining) on every instance of the step's unit,
+  and on all connected instances for global steps (sleep, checkpoint); it ends with a toast. Flows set the phase to the current flow
+  step name and the description to the flow's `description` (standalone `harness flow`/`run` also set title and i/n). The census sets
+  `Census: scene X (i/n)` plus progress/ETA on the visiting instance. Updates are fire-and-forget, ordered per instance and never fail
+  a run; `HARNESS_NO_OVERLAY=1` turns them off; an instance with an older plugin is skipped.
+- **Drivers: when you investigate by hand (no session/flow doing it for you), set a descriptive label first and update it as you go**,
+  e.g. `harness label all --title "Boss sync: Moss Mother" --desc "Checking clone hp on client after host phase 2" --phase "step 3 of 5"`.
+  Say what you are testing and why in plain words; the owner reads this instead of asking you. Clear it when you are done.
+- Config (`ssmp-test-harness.cfg`): `Overlay.Enabled` (default true, but only drawn when the harness itself is enabled; never in
+  normal play), `Overlay.Corner` (TopLeft/TopRight/BottomLeft/BottomRight, default BottomRight), `Overlay.Scale` (1 = readable at
+  1080p, scales with window height), `Overlay.ToggleKey` (default F9; hides/shows locally).
+- `screenshot` hides the overlay while capturing by default so evidence stays clean; pass `hideOverlay=false` to include it.
+- Overlay code is fully wrapped; styles/textures are cached and the text is rebuilt at most once a second.
+
 ## Driver guide: fixing blocked scenarios live (reflect, overrides, recipes)
 
 When a flow is blocked by something the harness does not know yet (an unskippable cutscene, a boss trigger that never fires, a
@@ -558,6 +587,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 
 | Command | Args | Notes |
 | --- | --- | --- |
+| `ui/label` | title, description, phase, role, progress, eta, toast, visible, clear | In-game status overlay, see "Status overlay". |
 | `help` | | List commands with descriptions. |
 | `reflect/get` `reflect/set` `reflect/call` `reflect/undo` `reflect/denylist` `go/find` `go/set-active` `component/enable` `wait/until` `fsm/set-state` `fsm/set-var` `fsm/state` | see [Driver guide](#driver-guide-fixing-blocked-scenarios-live-reflect-overrides-recipes) | Generic live patching; mutations refused in the default save folder, save/IO/process APIs denied. |
 | `ping` | | Liveness. |
@@ -602,7 +632,8 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `undo/mark` | `name` | Marks the undo log without taking a diff snapshot. |
 | `scenedata/list-candidates` | `scene?`, `match?` | Every `PersistentBoolItem`/`PersistentIntItem` in the loaded scene(s): `id`, `scene`, `type`, current and stored value, owner `path`, `position`, `active`, owner (and parent) component types such as `Breakable`, `Lever`, `CollectableItemPickup`, FSM names; `lines` for printing. For picking `world-sync-check` keys and positions. `activation`=`hit`\|`song`\|null (+ `songReason`): pick `hit` ones for `world-sync-check` hit actions. |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
-| `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
+| `ui/label` | `title`, `description`, `phase`, `role`, `progress`, `eta`, `toast`, `visible`, `clear` | In-game status overlay (merge-set; see "Status overlay"). |
+| `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640`, `hideOverlay=true` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
 | `scenes/list` | `includeExcluded=true` | Scene names the game knows (build settings + the map's GameMapScene objects), `excluded` for menus/cutscenes/memories/boss rush. |
 | `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`, `multiplayerMenuOpen`, `saveFolder` (`multiplayer`/`default`, SSMP's separate save folder), `saveDir`, `separateSaves`, `importPrompted`. |
 | `ssmp/players` | | Remote players: `id`, `username`, `isInLocalScene`, `team`, `skinId`, `crest`, `position` (when in the local scene). |

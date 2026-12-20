@@ -26,9 +26,42 @@ public static class SelfTest {
         SaveCompare();
         ReflectDenylist();
         OverrideDirs();
+        OverlayLabels();
         _failures += ValidationSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
+    }
+
+    private sealed class FakeBackend : HarnessCli.Client.IHarnessBackend {
+        public readonly List<(string inst, string cmd, string args)> Calls = new();
+        public string Description => "fake";
+        public Task<System.Text.Json.Nodes.JsonArray> Instances() => Task.FromResult(new System.Text.Json.Nodes.JsonArray(
+            new System.Text.Json.Nodes.JsonObject { ["instance"] = "a" }, new System.Text.Json.Nodes.JsonObject { ["instance"] = "b" }));
+        public Task<System.Text.Json.Nodes.JsonObject> Call(string instance, string command, System.Text.Json.Nodes.JsonObject? args, int timeoutMs) {
+            lock (Calls) Calls.Add((instance, command, args?.ToJsonString() ?? ""));
+            return Task.FromResult(new System.Text.Json.Nodes.JsonObject { ["ok"] = true });
+        }
+        public Task<System.Text.Json.Nodes.JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => throw new NotSupportedException();
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<System.Text.Json.Nodes.JsonObject> SsmpServer(string action, System.Text.Json.Nodes.JsonObject? args) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static void OverlayLabels() {
+        var fb = new FakeBackend();
+        HarnessCli.Flows.OverlayLabel.Set(fb, ["a"], new System.Text.Json.Nodes.JsonObject { ["phase"] = "one" });
+        HarnessCli.Flows.OverlayLabel.Set(fb, ["a"], new System.Text.Json.Nodes.JsonObject { ["phase"] = "two" });
+        HarnessCli.Flows.OverlayLabel.Set(fb, null, new System.Text.Json.Nodes.JsonObject { ["title"] = "T" });
+        HarnessCli.Flows.OverlayLabel.Flush(2000).GetAwaiter().GetResult();
+        Thread.Sleep(200);
+        HarnessCli.Flows.OverlayLabel.Flush(2000).GetAwaiter().GetResult();
+        List<(string inst, string cmd, string args)> calls;
+        lock (fb.Calls) calls = fb.Calls.ToList();
+        var a = calls.Where(c => c.inst == "a").Select(c => c.args).ToList();
+        Check(calls.All(c => c.cmd == "ui/label"), "overlay: only ui/label calls");
+        Check(a.Count >= 2 && a[0].Contains("one") && a[1].Contains("two"), "overlay: updates per instance arrive in order");
+        Check(calls.Any(c => c.inst == "b" && c.args.Contains("\"T\"")), "overlay: null instances = all connected");
+        Check(HarnessCli.Flows.OverlayLabel.Eta(125.4) == "125" && HarnessCli.Flows.OverlayLabel.Eta(-3) == "0", "overlay: eta seconds formatting");
     }
 
     private static void ReflectDenylist() {

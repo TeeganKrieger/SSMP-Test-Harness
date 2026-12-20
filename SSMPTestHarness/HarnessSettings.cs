@@ -1,5 +1,7 @@
 using System;
 using BepInEx.Configuration;
+using SSMPTestHarness.Game;
+using UnityEngine;
 
 namespace SSMPTestHarness;
 
@@ -36,6 +38,10 @@ internal sealed class HarnessSettings {
     public ConfigEntry<bool> KeepRunningInBackground { get; }
     public ConfigEntry<bool> AllowCheats { get; }
     public ConfigEntry<int> FpsCap { get; }
+    public ConfigEntry<bool> OverlayEnabled { get; }
+    public ConfigEntry<OverlayCorner> OverlayCorner { get; }
+    public ConfigEntry<float> OverlayScale { get; }
+    public ConfigEntry<KeyCode> OverlayToggleKey { get; }
 
     public HarnessSettings(ConfigFile config) {
         Enabled = config.Bind("General", "Enabled", false,
@@ -83,6 +89,13 @@ internal sealed class HarnessSettings {
             "Frame-rate cap (fps) applied only while the harness is active (vSync off, Application.targetFrameRate), to free " +
             "GPU/CPU when several test instances share a PC. 0 = off (game settings untouched). Runtime only, never written " +
             "to the game's settings. Override with the environment variable SSMP_HARNESS_FPS_CAP or the 'perf/fps-cap' command.");
+
+        OverlayEnabled = config.Bind("Overlay", "Enabled", true,
+            "Show the harness status overlay (scenario title, phase, progress, ETA, last command, 'last command Ns ago') so a human can " +
+            "see what the test agent is doing. Only ever drawn while the harness itself is enabled (General.Enabled); normal play never shows it.");
+        OverlayCorner = config.Bind("Overlay", "Corner", SSMPTestHarness.Game.OverlayCorner.BottomRight, "Screen corner of the overlay panel.");
+        OverlayScale = config.Bind("Overlay", "Scale", 1.0f, "Size multiplier of the overlay (1 = readable at 1080p, scales with the window height).");
+        OverlayToggleKey = config.Bind("Overlay", "ToggleKey", KeyCode.F9, "Hotkey that shows/hides the overlay locally (None = no hotkey).");
     }
 
     /// <summary>Resolves the instance name from command line, environment, config, machine name.</summary>

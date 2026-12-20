@@ -58,6 +58,9 @@ public static class Program {
               Census-reading tools (--census, default: the newest census*/census.json or census-latest.txt).
           harness summoner-table [--census census.json] [--format csv|md] [--out FILE]
               Print/export the census "summoners": entity type -> spawned prefabs/types and mechanism.
+          harness label <inst|all|a,b> [--title T] [--desc D] [--phase P] [--progress 3/10] [--eta 12m] [--role R]
+                        [--toast T [--toast-seconds N]] [--clear | --unset title,phase,...] [--hide|--show]
+              Set the in-game status overlay (ui/label) of instances; sessions/flows/census fill it automatically.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -80,6 +83,7 @@ public static class Program {
                 "serve" => await Serve(args),
                 "run" => await Run(args),
                 "call" => await Call(args),
+                "label" => await Flows.OverlayLabel.Command(args),
                 "instances" => await Instances(args),
                 "events" => await Events(args),
                 "ssmp-server" => await SsmpServer(args),
@@ -1072,7 +1076,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
 

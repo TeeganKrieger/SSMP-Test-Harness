@@ -262,6 +262,29 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         };
     }
 
+    /// <summary>In-game overlay: phase = current step name. A flow keeps the session's title/progress; standalone runs also set title and i/n.</summary>
+    private void LabelStep(string phase, int index, int count, JsonObject raw) {
+        try {
+            var type = (string?) raw["do"];
+            if (type is "set" or "log" or "assert" or "include") return;
+            var inSession = Flows.FlowContext.ForceRecover != null;
+            var scName = (string?) scenario["name"] ?? "";
+            var isFlow = scName.StartsWith("flow ");
+            var label = (string?) raw["name"] ?? (string?) raw["id"] ?? (type == "call" ? $"call {raw["command"]}" : type ?? "step");
+            var args = new JsonObject { ["phase"] = (phase == "setup" ? "setup: " : phase == "teardown" ? "teardown: " : "") + label };
+            if (!inSession) {
+                args["title"] = isFlow ? scName["flow ".Length..] : scName;
+                args["progress"] = $"{index + 1}/{count}";
+            }
+
+            if (scenario["description"] is JsonValue d && d.TryGetValue<string>(out var desc)) args["description"] = Flows.Hx.Trunc(desc, 160);
+            var names = ((JsonObject) _context["instances"]!).Select(kv => (string?) kv.Value).OfType<string>().ToList();
+            Flows.OverlayLabel.Set(backend, names, args);
+        } catch {
+            // overlay is best effort
+        }
+    }
+
     private string ResolveInstance(string roleOrName) =>
         (string?) _context["instances"]?[roleOrName] ?? roleOrName;
 
@@ -279,6 +302,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             _previousStepStartSeq = _currentStepStartSeq;
             _currentStepStartSeq = await backend.LatestEventSeq();
             if ((string?) raw["id"] is { } id) _stepStartSeq[id] = _currentStepStartSeq;
+            LabelStep(phase, i, steps.Count, raw);
 
             StepOutcome outcome;
             try {

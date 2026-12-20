@@ -191,6 +191,21 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         return "status unavailable";
     }
 
+    private readonly Stopwatch _labelSw = Stopwatch.StartNew();
+
+    /// <summary>Overlay: "Census: scene X (i/n)" on the visiting instance, with an ETA from the average scene time.</summary>
+    private void LabelScene(string instance, string scene) {
+        try {
+            int done, total;
+            lock (_lock) { done = _done; total = _total; }
+            var args = new JsonObject { ["phase"] = $"Census: scene {scene} ({Math.Min(done + 1, total)}/{total})", ["progress"] = $"{done}/{total}" };
+            if (done > 0) args["eta"] = OverlayLabel.Eta(_labelSw.Elapsed.TotalSeconds / done * (total - done));
+            OverlayLabel.Set(backend, [instance], args);
+        } catch {
+            // best effort
+        }
+    }
+
     private async Task<JsonObject> VisitScene(string instance, string scene, string gate) {
         var sw = Stopwatch.StartNew();
         var row = new JsonObject { ["scene"] = scene, ["gate"] = gate, ["instance"] = instance, ["at"] = DateTime.UtcNow.ToString("o") };
@@ -199,6 +214,7 @@ internal sealed class Census(IHarnessBackend backend, IReadOnlyDictionary<string
         var ltm = I("loadTimeoutMs", 60000);
         if (SlowScenes.Load().ContainsKey(scene)) { wd = Math.Max(wd, I("slowSceneWatchdogMs", 180000)); ltm = Math.Max(ltm, wd); row["slowScene"] = true; }
         row["timeoutMs"] = wd;
+        LabelScene(instance, scene);
         var load = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, Math.Min(ltm, wd));
         if (!Hx.Ok(load)) {
             row["status"] = "load-failed";
