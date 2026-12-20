@@ -113,7 +113,7 @@ internal sealed class LedgerStore {
 
     /// <summary>Appends a result: last result, last pass (with provenance), average duration, a short history. Re-reads the file first (other sessions may have written).</summary>
     public JsonObject? Record(UnitOutcome o, Provenance p, DateTime? now = null) {
-        lock (_lock) {
+        lock (_lock) using (FileLock()) {
             if (File.Exists(Path)) _doc = Read();
             var units = Units;
             if (units[o.Id] is not JsonObject u) units[o.Id] = u = new JsonObject();
@@ -163,6 +163,23 @@ internal sealed class LedgerStore {
         };
     }
 
+    /// <summary>
+    /// Cross-process lock (ledger.json.lock, exclusive open, released by the OS when the process dies) around read-merge-write, so concurrent sessions never
+    /// overwrite each other's units: Record/Reset re-read the file inside the lock. Waits up to 30 s, then proceeds without it (the unique temp name keeps the write itself safe).
+    /// </summary>
+    private IDisposable FileLock() {
+        var lockPath = Path + ".lock";
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!);
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (true) {
+            try { return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (DateTime.UtcNow < until) { Thread.Sleep(50); }
+            catch (IOException) { Console.Error.WriteLine($"warning: ledger lock {lockPath} busy for 30 s, writing without it"); return new NoLock(); }
+        }
+    }
+
+    private sealed class NoLock : IDisposable { public void Dispose() { } }
+
     private void Write() {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!);
         Hx.WriteAtomic(Path, _doc.ToJsonString(Json.Pretty));
@@ -170,7 +187,7 @@ internal sealed class LedgerStore {
 
     /// <summary>Removes units: exact id, "kind:*" / prefix wildcard, or "*" for all. Returns how many.</summary>
     public int Reset(string spec) {
-        lock (_lock) {
+        lock (_lock) using (FileLock()) {
             if (File.Exists(Path)) _doc = Read();
             var rx = new Regex("^" + Regex.Escape(spec).Replace("\\*", ".*") + "$", RegexOptions.IgnoreCase);
             var gone = Units.Select(kv => kv.Key).Where(k => rx.IsMatch(k)).ToList();

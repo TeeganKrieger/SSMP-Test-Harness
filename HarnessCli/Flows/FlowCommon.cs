@@ -192,9 +192,14 @@ public static class Hx {
     /// <summary>Atomic write (temp + move) so a crash never leaves a half-written state file.</summary>
     public static void WriteAtomic(string path, string text) {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, text);
-        File.Move(tmp, path, true);
+        // unique temp name per write: two sessions (processes/threads) writing the same file must not collide on one ".tmp"
+        var tmp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try {
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, true);
+        } finally {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { }
+        }
     }
 }
 

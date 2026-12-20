@@ -88,6 +88,14 @@ internal static class TierSelfTest {
     }
 
     private static void Selection(string tmp) {
+        // two stores on one file (= two sessions): concurrent records are merged, nothing is lost, no shared temp file collides
+        var lp = Path.Combine(tmp, "ledger-conc.json");
+        var s1 = LedgerStore.Open(lp);
+        var s2 = LedgerStore.Open(lp);
+        var cprov = new Provenance("c1", "h1", "p1", "t");
+        UnitOutcome CO(string id) => new() { Id = id, Name = id, Pass = true, DurationMs = 1, Evidence = "ok", Checks = new JsonArray() };
+        Task.WaitAll(Enumerable.Range(0, 2).Select(w => Task.Run(() => { for (var i = 0; i < 25; i++) (w == 0 ? s1 : s2).Record(CO($"conc:{w}-{i}"), cprov); })).ToArray());
+        Check(LedgerStore.Open(lp).Count == 50 && !Directory.GetFiles(tmp, "ledger-conc.json.*.tmp").Any(), "ledger: two stores writing concurrently keep every unit (lock + merge, unique temp files)");
         var ledger = LedgerStore.Open(Path.Combine(tmp, "ledger.json"));
         var prov = new Provenance("c1", "h1", "p1", "t");
         UnitOutcome O(string id, bool pass, long ms = 5000) => new() { Id = id, Name = id, Pass = pass, DurationMs = ms, Evidence = pass ? "ok" : "bad", Checks = new JsonArray(new JsonObject { ["name"] = "hp", ["pass"] = pass, ["skipped"] = false, ["detail"] = "x" }) };
