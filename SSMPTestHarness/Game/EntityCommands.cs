@@ -71,8 +71,22 @@ internal sealed class EntityCommands {
     }
 
     private static readonly System.Text.RegularExpressions.Regex IdleState = new(
-        @"^\s*(idle|dormant|inactive|sleep(ing)?|asleep|init|wait(ing)?( for.*)?|rest|pause[d]?|none|dummy|hidden|disabled)\s*$",
+        @"^\s*(idle|dormant|in roof|roof|pre[- ]?(fight|battle)|inactive|sleep(ing)?|asleep|init|wait(ing)?( for.*)?|rest|pause[d]?|none|dummy|hidden|disabled)\s*$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static readonly System.Text.RegularExpressions.Regex BrainName = new(
+        @"^(control|behaviou?r|boss control|boss|brain|ai|attack control|attacks|phase control|phases?|battle control|fight control|main)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static readonly System.Text.RegularExpressions.Regex HelperName = new(
+        @"(effect|protect|audio|sound|flash|shake|damage|hit|death|die|corpse|lowpass|vent|spawn|fx|shadow|light|glow|particle|hero|lava|steam|camera|music|reaction|stun|bounce|recoil|flip|face|check|detect|proxy|receiver|drop|blood)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>Enabled brain FSMs of the entity (own object first, then parents): Control/Behaviour/... by name, else any non-helper FSM. Preferred names first.</summary>
+    private static List<PlayMakerFSM> BrainFsms(GameObject go) {
+        var all = go.GetComponents<PlayMakerFSM>().Concat(go.GetComponentsInParent<PlayMakerFSM>(true)).Where(f => f != null).Distinct().ToList();
+        var named = all.Where(f => BrainName.IsMatch(f.FsmName ?? "")).ToList();
+        if (named.Count > 0) return named.OrderBy(f => string.Equals(f.FsmName, "Control", StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
+        return all.Where(f => !HelperName.IsMatch(f.FsmName ?? "")).ToList();
+    }
 
     private JObject Describe(HealthManager hm, Dictionary<GameObject, (ushort id, string role, string type)> ssmp) {
         var go = hm.gameObject;
@@ -95,13 +109,18 @@ internal sealed class EntityCommands {
                               go.GetComponentInParent<BossSceneController>() != null
         };
 
-        // Boss detection: the "Control" FSM (on the entity or its parent) and whether it left its idle/dormant states.
-        var control = go.GetComponents<PlayMakerFSM>().Concat(go.GetComponentsInParent<PlayMakerFSM>(true))
-            .FirstOrDefault(f => f != null && string.Equals(f.FsmName, "Control", StringComparison.OrdinalIgnoreCase));
-        if (control != null) {
-            var st = control.ActiveStateName ?? "";
+        // Boss detection, FSM-name agnostic: the entity's brain FSM(s) (Control, Behaviour, Boss Control, ... on the entity or its parents) and whether any is
+        // out of its idle/dormant state. Effect/helper FSMs (Protect From Below, Control Invincible Effect, Death, ...) are ignored.
+        var brains = BrainFsms(go);
+        if (brains.Count > 0) {
+            var states = new JObject();
+            foreach (var f in brains) states[f.FsmName] = f.ActiveStateName ?? "";
+            obj["fsmStates"] = states;
+            var main = brains[0];
+            var st = main.ActiveStateName ?? "";
             obj["controlState"] = st;
-            obj["fightActive"] = go.activeInHierarchy && !hm.isDead && st.Length > 0 && !IdleState.IsMatch(st);
+            obj["controlFsm"] = main.FsmName;
+            obj["fightActive"] = go.activeInHierarchy && !hm.isDead && brains.Any(f => { var n = f.ActiveStateName ?? ""; return n.Length > 0 && !IdleState.IsMatch(n); });
         }
 
         // The entity can be the SSMP object itself or a child of it (health managers on sub-objects).
@@ -111,6 +130,8 @@ internal sealed class EntityCommands {
                 obj["ssmpId"] = info.id;
                 obj["ssmpRole"] = info.role;
                 obj["ssmpType"] = info.type;
+                // true = this HealthManager sits on the SSMP entity object itself (the entity root), false = a sub-part of it.
+                obj["ssmpRoot"] = t == go.transform;
                 break;
             }
 

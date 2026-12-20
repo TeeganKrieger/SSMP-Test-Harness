@@ -92,14 +92,34 @@ public static class Engage {
     /// before. fightActive=true alone is NOT enough: Moss Mother 'Return Ready', Gurr and Savage Beastfly report fightActive while still invincible/waiting.
     /// An entity that does not report invincible at all falls back to fightActive.
     /// </summary>
-    public static bool IsEngaged(JsonObject e, bool? wasInvincible) {
+    public static bool IsEngaged(JsonObject e, bool? wasInvincible, JsonObject? baseline = null) {
         if ((bool?) e["active"] == false || (bool?) e["isDead"] == true) return false;
         var inv = (bool?) e["invincible"];
-        if (inv == true) return false;
-        return (bool?) e["fightActive"] == true || (wasInvincible == true && inv == false);
+        if (inv == true) {
+            // Temporary invincibility (Skull Tyrant while the hero is above it) does not mean the fight has not started: accept it when some brain FSM
+            // (any name: Control, Behaviour, ...) LEFT the state it had before our attempts and now sits in a non-idle state.
+            return baseline != null && (bool?) e["fightActive"] == true && FsmStateChanged(e, baseline);
+        }
+
+        if ((bool?) e["fightActive"] == true || (wasInvincible == true && inv == false)) return true;
+        // Not invincible, not obviously active: the boss's hp or an FSM state changed against the baseline (fight running under another FSM name).
+        return baseline != null && ((FsmStateChanged(e, baseline) && (bool?) e["fightActive"] != false) || HpChanged(e, baseline));
+    }
+
+    private static bool HpChanged(JsonObject e, JsonObject baseline) {
+        var a = Hx.Num(e["hp"]); var b = Hx.Num(baseline["hp"]);
+        return a != null && b != null && Math.Abs(a.Value - b.Value) > 0.01;
+    }
+
+    /// <summary>Some brain FSM now has a different active state than in the baseline snapshot of the entity.</summary>
+    private static bool FsmStateChanged(JsonObject e, JsonObject baseline) {
+        if (e["fsmStates"] is not JsonObject now || baseline["fsmStates"] is not JsonObject before) return false;
+        foreach (var (name, v) in now) if (before[name] is { } was && (string?) was != (string?) v) return true;
+        return false;
     }
 
     private sealed class Ctx(IHarnessBackend b, string inst, string bossName, List<string> log) {
+        public JsonObject? BaselineEnt;
         public async Task<JsonObject> Call(string cmd, JsonObject? args, int timeoutMs = 20000) => await Hx.Call(b, inst, cmd, args, timeoutMs);
 
         /// <summary>(engaged, summary) from the entities command.</summary>
@@ -107,14 +127,15 @@ public static class Engage {
             var r = await Call("entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = true });
             var ents = (r["result"]?["entities"] as JsonArray ?? []).OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).ToList();
             if (ents.Count == 0) return (false, "no live entity named '" + bossName + "'");
-            var engaged = ents.Any(e => IsEngaged(e, wasInvincible));
-            return (engaged, string.Join("; ", ents.Select(e => $"{e["name"]} hp={e["hp"]} invincible={e["invincible"]} fightActive={e["fightActive"] ?? "?"} control={e["controlState"] ?? "?"} active={e["active"]}")));
+            var engaged = ents.Any(e => IsEngaged(e, wasInvincible, BaselineEnt));
+            return (engaged, string.Join("; ", ents.Select(e => $"{e["name"]} hp={e["hp"]} invincible={e["invincible"]} fightActive={e["fightActive"] ?? "?"} control={e["controlState"] ?? "?"} fsms={e["fsmStates"]?.ToJsonString() ?? "?"} active={e["active"]}")));
         }
 
         public async Task<(bool? invincible, JsonObject? first)> Baseline() {
             var r = await Call("entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = true });
             var live = (r["result"]?["entities"] as JsonArray ?? []).OfType<JsonObject>().Where(x => (bool?) x["isDead"] != true).ToList();
             var e = live.FirstOrDefault(x => (bool?) x["active"] != false) ?? live.FirstOrDefault(); // active entity first, the inactive twin only as discovery fallback
+            BaselineEnt = e?.DeepClone() as JsonObject;
             return ((bool?) e?["invincible"], e);
         }
 

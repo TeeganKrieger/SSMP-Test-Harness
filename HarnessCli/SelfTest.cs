@@ -27,6 +27,7 @@ public static class SelfTest {
         ReflectDenylist();
         SaveGuardPolicyTests();
         EngageTests();
+        KillJudgeTests();
         NotSyncedTests();
         OverrideDirs();
         OverlayLabels();
@@ -74,6 +75,21 @@ public static class SelfTest {
         Check(HarnessCli.Flows.NotSynced.Reason("Mossgrub") == null && HarnessCli.Flows.NotSynced.Reason("?Weird") == null, "entity matrix: other types stay in");
     }
 
+    private static void KillJudgeTests() {
+        System.Text.Json.Nodes.JsonObject E(string json) => (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        var ents = new[] { E("{\"name\":\"Centipede Trap\",\"path\":\"a/Trap\",\"ssmpType\":\"Garpid\",\"hp\":1500000,\"initHp\":1500000,\"active\":true,\"isDead\":false}"),
+                           E("{\"name\":\"Garpid\",\"path\":\"a/Garpid\",\"ssmpType\":\"Garpid\",\"hp\":40,\"initHp\":40,\"active\":true,\"isDead\":false,\"ssmpRoot\":true}") };
+        Check((string?) HarnessCli.Flows.TargetPicker.Pick(ents, "Garpid", "a/Trap")?["name"] == "Garpid", "target picker: entity root, not the huge-hp trap part");
+        var dyingBoth = new HarnessCli.Flows.KillJudge.Outcome { Hp0 = 60, HpAfter = -1000, Host = HarnessCli.Flows.KillJudge.Fate.Dying, Client = HarnessCli.Flows.KillJudge.Fate.Dying };
+        Check(HarnessCli.Flows.KillJudge.KillCheck(dyingBoth, "c") is { Pass: true, Skipped: true }, "kill judge: hp<=0 on both (special death) is skipped, not failed");
+        var mismatch = new HarnessCli.Flows.KillJudge.Outcome { Hp0 = 60, HpAfter = -1000, Host = HarnessCli.Flows.KillJudge.Fate.Alive, Client = HarnessCli.Flows.KillJudge.Fate.Dead };
+        Check(HarnessCli.Flows.KillJudge.KillCheck(mismatch, "c") is { Pass: false }, "kill judge: host and client disagree fails");
+        var inv = new HarnessCli.Flows.KillJudge.Outcome { Hp0 = 60, HpAfter = 60, Host = HarnessCli.Flows.KillJudge.Fate.Alive, Client = HarnessCli.Flows.KillJudge.Fate.Alive };
+        Check(HarnessCli.Flows.KillJudge.KillCheck(inv, "c") is { Pass: true, Skipped: true }, "kill judge: invulnerable on both is skipped with a reason");
+        var rev = new HarnessCli.Flows.KillJudge.Outcome { Hp0 = 60, HpAfter = -5, Host = HarnessCli.Flows.KillJudge.Fate.Alive, Client = HarnessCli.Flows.KillJudge.Fate.Alive };
+        Check(HarnessCli.Flows.KillJudge.KillCheck(rev, "c") is { Pass: true, Skipped: true }, "kill judge: revived on both is skipped with a reason");
+    }
+
     private static void EngageTests() {
         System.Text.Json.Nodes.JsonObject E(string json) => (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(json)!;
         Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"fightActive\":true,\"invincible\":true}"), true), "engage: fightActive while still invincible is NOT engaged");
@@ -82,6 +98,10 @@ public static class SelfTest {
         Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"invincible\":false}"), false), "engage: never invincible and no fightActive: not engaged (walk on)");
         Check(HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"fightActive\":true}"), null), "engage: no invincible info falls back to fightActive");
         Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":false,\"fightActive\":true,\"invincible\":false}"), true), "engage: inactive twin never counts");
+        var skBase = E("{\"active\":true,\"invincible\":true,\"fightActive\":false,\"hp\":450,\"fsmStates\":{\"Behaviour\":\"In Roof\"}}");
+        Check(HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"invincible\":true,\"fightActive\":true,\"hp\":450,\"fsmStates\":{\"Behaviour\":\"Charge\"}}"), true, skBase), "engage: Behaviour FSM left its idle state while temporarily invincible: engaged");
+        Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"invincible\":true,\"fightActive\":true,\"hp\":450,\"fsmStates\":{\"Behaviour\":\"In Roof\"}}"), true, skBase), "engage: invincible and no FSM state change: not engaged");
+        Check(HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"invincible\":false,\"hp\":400}"), false, E("{\"hp\":450}")), "engage: boss hp changed: engaged");
     }
 
     private static void SaveGuardPolicyTests() {
