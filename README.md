@@ -429,6 +429,20 @@ rows under each batch step, and at the end `units: N run, P passed, F failed; ti
 Resuming after a crash/restart of the PC or the daemon: bring the instances back (`harness session bringup.json --resume`, or plain
 `harness session PLAN --resume`: the `rebring` steps rejoin an instance that is at the main menu), then `harness session PLAN --resume`.
 
+### Coverage buckets and `harness coverage`
+
+`gen-plan entity-matrix` classifies EVERY census type into exactly one bucket, each with a reason (`unplanned` entries carry `bucket`/`reason`; the plan's `buckets` has the counts):
+
+| bucket | meaning |
+|---|---|
+| `planned` | an active, alive census entity exists: normal entity check |
+| `boss-matrix` | a boss of `data/bosses.json` (by `entityType`, `bossEntityName` or the boss name); covered by the boss matrix (ids listed) |
+| `activation-needed` | registered, but only inactive in the census: planned in `enta-*` scene batches whose `activate` var holds recipe steps (`go/set-active` of every ancestor of the census path, `BattleScene.StartBattle` via `reflect/call`, the enemy's `BATTLE START` fsm event). Run on the scene host before sampling; a failed activation is a failing `activation` check. The steps come from census path evidence only (the census does not record which ancestor is inactive): verify live. `--no-activation` lists them as unplanned instead |
+| `not-synced` | `data/not-synced-types.json` (unregistered types only) |
+| `unknown` | needs investigation, evidence in the reason: pooled `(Clone)` roots with no known spawner, only in slow scenes, no entity detail, prop-like unregistered objects, and **SSMP: not registered** (unregistered real enemies: HP plus enemy effects components; SSMP decides to register them or add them to not-synced-types.json) |
+
+`harness coverage [--census F] [--ledger F] [--summary] [--all] [--json FILE] [--ssmp COMMIT]` prints, from the census and the results ledger, the per-bucket counts with pass / fail / skip / never-run and the pass count on the latest SSMP version, one row per type (last result, SSMP version, date), the bosses by id (`boss:<id>/*` ledger units) and the world flags by class (world / personal / items).
+
 ### `entity-type-check`, `census`, `world-flag-batch` flows
 
 `harness flow entity-type-check --var type=Mossgrub [--var hostInstance --var clientInstance --var census=FILE | --var scene=Bone_04]`:

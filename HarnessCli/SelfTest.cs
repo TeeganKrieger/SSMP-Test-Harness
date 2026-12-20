@@ -30,6 +30,7 @@ public static class SelfTest {
         KillJudgeTests();
         LateJoinTests();
         NotSyncedTests();
+        TypeBucketTests();
         OverrideDirs();
         OverlayLabels();
         _failures += ValidationSelfTest.Run();
@@ -74,6 +75,36 @@ public static class SelfTest {
         Check(HarnessCli.Flows.NotSynced.Reason("?Black_Thread_Core") != null && HarnessCli.Flows.NotSynced.Reason("?Black_Thread_Core_Citadel") != null
               && HarnessCli.Flows.NotSynced.Reason("?MossBone Cocoon") != null && HarnessCli.Flows.NotSynced.Reason("?Music Box Bell 3") != null, "entity matrix: types SSMP deliberately does not sync are excluded with a reason");
         Check(HarnessCli.Flows.NotSynced.Reason("Mossgrub") == null && HarnessCli.Flows.NotSynced.Reason("?Weird") == null, "entity matrix: other types stay in");
+    }
+
+    private static void TypeBucketTests() {
+        System.Text.Json.Nodes.JsonObject J(string json) => (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        var census = J("""
+        {"types":[{"type":"Aknid"},{"type":"Wisp"},{"type":"Craggler"},{"type":"?Bay Hulk"},{"type":"?Music Box Bell"},{"type":"?Prop"},{"type":"Ghost"},{"type":"Moorwing"}],
+         "scenes":{
+          "S1":{"status":"ok","ms":100,"gate":"left1","entities":[
+            {"name":"Aknid","baseName":"Aknid","path":"Aknid","type":"Aknid","registered":true,"active":true,"isDead":false,"hp":10},
+            {"name":"Wisp","baseName":"Wisp","path":"Wisp Farmers/Wisp","type":"Wisp","registered":true,"active":false,"isDead":false,"hp":90,"fsms":["Control"]},
+            {"name":"Roof Crab(Clone)","baseName":"Roof Crab","path":"Roof Crab(Clone)","type":"Craggler","registered":true,"active":false,"isDead":false,"hp":200},
+            {"name":"Bay Hulk","baseName":"Bay Hulk","path":"Battle Scene/Wave 3/Bay Hulk","type":"?Bay Hulk","registered":false,"active":false,"isDead":false,"hp":170,"components":["EnemyHitEffectsRegular"]},
+            {"name":"Music Box Bell","baseName":"Music Box Bell","path":"Bells/Music Box Bell","type":"?Music Box Bell","registered":false,"active":false,"isDead":false,"hp":0},
+            {"name":"Prop","baseName":"Prop","path":"Prop","type":"?Prop","registered":false,"active":false,"isDead":false,"hp":0},
+            {"name":"Moorwing","baseName":"Moorwing","path":"Boss/Moorwing","type":"Moorwing","registered":true,"active":false,"isDead":false,"hp":300}]}}}
+        """);
+        var bosses = J("""{"bosses":[{"id":"moorwing","name":"Moorwing","entityType":"Moorwing"}]}""");
+        var ns = J("""{"types":{"?Music Box Bell*":"puzzle"}}""");
+        var cs = HarnessCli.Flows.TypeBuckets.Classify(census, bosses, ns).ToDictionary(c => c.Type);
+        Check(cs.Count == 8 && cs.Values.All(c => c.BucketName.Length > 0 && c.Reason.Length > 0), "buckets: every census type gets exactly one bucket with a reason");
+        Check(cs["Aknid"].BucketName == "planned", "buckets: active type is planned");
+        Check(cs["Wisp"].BucketName == "activation-needed" && cs["Wisp"].Activation != null && ((System.Text.Json.Nodes.JsonArray) cs["Wisp"].Activation!["steps"]!).Count >= 3, "buckets: inactive registered type gets an activation recipe (ancestors set active)");
+        Check(cs["Craggler"].BucketName == "unknown" && cs["Craggler"].Reason.Contains("pooled"), "buckets: pooled-only type is unknown with evidence");
+        Check(cs["?Bay Hulk"].BucketName == "unknown" && cs["?Bay Hulk"].SsmpNotRegistered, "buckets: unregistered real enemy = SSMP: not registered");
+        Check(cs["?Music Box Bell"].BucketName == "not-synced" && cs["?Prop"].BucketName == "unknown" && !cs["?Prop"].SsmpNotRegistered, "buckets: not-synced pattern; unregistered prop-like object stays unknown but is not listed as an enemy");
+        Check(cs["Moorwing"].BucketName == "boss-matrix" && cs["Moorwing"].Bosses.SequenceEqual(["moorwing"]), "buckets: boss type maps to its boss id");
+        Check(cs["Ghost"].BucketName == "unknown", "buckets: a census type without entity detail is unknown, not dropped");
+        var cover = HarnessCli.Flows.CoverageReport.Combine([J("""{"pass":true,"ssmp":"a","at":"2026-01-01","checks":{"x":{"pass":true,"skipped":false}}}"""), J("""{"pass":false,"ssmp":"b","at":"2026-01-02"}""")]);
+        Check(cover.Status == "fail" && cover.Ssmp == "b", "coverage: any failing unit fails the group, newest version shown");
+        Check(HarnessCli.Flows.CoverageReport.OfUnit(J("""{"pass":true,"checks":{"registered":{"pass":true,"skipped":true}}}""")).Status == "skip" && HarnessCli.Flows.CoverageReport.OfUnit(null).Status == "never-run", "coverage: all-skipped = skip, no unit = never-run");
     }
 
     private static void LateJoinTests() {

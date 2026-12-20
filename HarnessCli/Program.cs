@@ -58,6 +58,9 @@ public static class Program {
               census-todo.txt (loadable scenes the census lacks) to the generated dir (HARNESS_SCENES_DIR or
               ~/.local/share/ssmp-harness/scenes), which scene-file lookups prefer over the shipped scenes/. Needs a running game.
               Census-reading tools (--census, default: the newest census*/census.json or census-latest.txt).
+          harness coverage [--census census.json] [--ledger FILE] [--summary] [--all] [--json FILE] [--ssmp COMMIT] [--include-slow]
+              Coverage table: every census entity type in one bucket (planned | boss-matrix | activation-needed | not-synced | unknown) with its last
+              ledger result (pass/fail/skip/never-run) and SSMP version, plus bosses (by id), world flags (by class) and the "SSMP: not registered" enemies.
           harness summoner-table [--census census.json] [--format csv|md] [--out FILE]
               Print/export the census "summoners": entity type -> spawned prefabs/types and mechanism.
           harness label <inst|all|a,b> [--title T] [--desc D] [--phase P] [--progress 3/10] [--eta 12m] [--role R]
@@ -101,6 +104,7 @@ public static class Program {
                 "session" => await Flows.Session.Command(args),
                 "gen-plan" => Flows.PlanGen.Command(args),
                 "ledger" => Flows.LedgerCommand.Command(args),
+                "coverage" => Flows.CoverageReport.Command(args),
                 "scenes-gen" => await Flows.ScenesGen.Command(args),
                 "summoner-table" => Flows.SummonerTable.Command(args),
                 "--version" or "version" => PrintVersion(),
@@ -1136,7 +1140,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "no-batch"];
+    private static readonly HashSet<string> FlagNames = ["no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "no-batch", "summary", "no-activation"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

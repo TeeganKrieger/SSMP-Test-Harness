@@ -309,10 +309,10 @@ internal static class ValidationSelfTest {
             var ms2 = (md["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "entity-type-check").ToList();
             var bugScene = (string?) ms2.FirstOrDefault(x => (string?) x["vars"]!["type"] == "Bug")?["vars"]?["preferScene"];
             Check(ms2.Select(x => (string?) x["vars"]!["type"]).SequenceEqual(["Bug", "Fly"]) && bugScene == "A_02", $"entity-matrix: active types only ({string.Join(",", ms2.Select(x => (string?) x["vars"]!["type"]))}), Bug in A_02 (fewest other enemies)");
-            Check((md["unplanned"] as JsonArray)!.Count == 2, "entity-matrix: inactive-only types listed as unplanned");
+            Check((md["unplanned"] as JsonArray)!.Count == 1 && (string?) md["unplanned"]![0]!["type"] == "Spawn" && (string?) md["unplanned"]![0]!["bucket"] == "unknown", "entity-matrix: pooled-only type listed as unplanned (unknown); the inactive one gets an activation batch");
             var mpb = Path.Combine(tmp, "emb.json");
             PlanGen.Command(new Args(["entity-matrix", "--census", cf, "--out", mpb, "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "l8.json")]));
-            var mb = (JsonNode.Parse(File.ReadAllText(mpb))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "entity-scene-check").ToList();
+            var mb = (JsonNode.Parse(File.ReadAllText(mpb))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "entity-scene-check" && x["vars"]!["activate"] == null).ToList();
             Check(mb.Count == 1 && (string?) mb[0]["vars"]!["types"] == "Bug,Fly" && (string?) mb[0]["vars"]!["scene"] == "A_01" && (string?) mb[0]["vars"]!["rowIds"] == "ent-001-Bug,ent-002-Fly",
                 $"entity-matrix (batched): both types in ONE scene step ({mb.Count} step, scene {(string?) mb.FirstOrDefault()?["vars"]?["scene"]}), per-type row ids kept");
 

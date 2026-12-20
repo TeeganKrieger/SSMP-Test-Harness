@@ -14,5 +14,5 @@
   "description": "Several entity types of one census scene checked in one scene load: sample together, damage/kill one by one.",
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "gate": "left1", "types": "", "rowIds": "", "census": "",
             "observeMs": "4000", "sampleMs": "500", "settleMs": "2000", "fsmEvery": "2", "animWindowMs": "3000", "postKillMs": "1500", "repeatWaitMs": "2000",
-            "driftTolerance": "1.5", "god": "true", "loadTimeoutMs": "60000", "allowBoss": "false", "restore": "true", "spawnParity": "true", "tries": "3", "includeSlow": "false" }
+            "driftTolerance": "1.5", "god": "true", "loadTimeoutMs": "60000", "allowBoss": "false", "restore": "true", "spawnParity": "true", "tries": "3", "includeSlow": "false", "activate": "", "activateWaitMs": "2500" }
 }

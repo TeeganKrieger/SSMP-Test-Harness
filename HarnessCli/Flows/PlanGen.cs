@@ -168,7 +168,6 @@ internal static class PlanGen {
         var typesByScene = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var sceneCost = new Dictionary<string, (int active, long ms)>(StringComparer.Ordinal);
         var sceneGate = new Dictionary<string, string>(StringComparer.Ordinal);
-        var inactiveOnly = new HashSet<string>(StringComparer.Ordinal);
         var slow = a.Flag("include-slow") ? new Dictionary<string, string>() : SlowScenes.Load();
         foreach (var (sname, node) in doc["scenes"] as JsonObject ?? new JsonObject()) {
             if (node is not JsonObject r || (string?) r["status"] != "ok" || slow.ContainsKey(sname)) continue; // known slow/hanging scenes: --include-slow
@@ -179,7 +178,7 @@ internal static class PlanGen {
             sceneGate[sname] = (string?) r["gate"] ?? "left1";
             foreach (var e in ents) {
                 var type = (string?) e["type"] ?? "?";
-                if (!active.Contains(e)) { inactiveOnly.Add(type); continue; }
+                if (!active.Contains(e)) continue;
                 if (!typesByScene.TryGetValue(sname, out var set)) typesByScene[sname] = set = new HashSet<string>(StringComparer.Ordinal);
                 set.Add(type);
                 var cand = (sname, (string?) r["gate"] ?? "left1", e, active.Count - 1, ms, (bool?) e["registered"] == true);
@@ -187,23 +186,35 @@ internal static class PlanGen {
             }
         }
 
-        foreach (var t in inactiveOnly.Where(t => !best.ContainsKey(t)).OrderBy(x => x, StringComparer.Ordinal)) unplanned.Add(new JsonObject { ["type"] = t, ["reason"] = "never active in the census (inactive/pooled only)" });
-        var bossGuess = new HashSet<string>((doc["types"] as JsonArray ?? []).OfType<JsonObject>().Where(t => (bool?) t["bossGuess"] == true).Select(t => (string) t["type"]!));
+        // Every census type lands in exactly one bucket with a reason (planned | boss-matrix | activation-needed | not-synced | unknown).
+        var slowSet = slow.Keys.ToHashSet(StringComparer.Ordinal);
+        var classes = TypeBuckets.Classify(doc, DataFiles.Load("bosses.json"), DataFiles.Load("not-synced-types.json"), new ClassifyOptions(a.Flag("only-registered"), a.Flag("skip-boss"), slowSet));
+        var byType = classes.ToDictionary(c => c.Type, StringComparer.Ordinal);
+        foreach (var c in classes.Where(c => c.BucketName != Bucket.Planned && !(c.BucketName == Bucket.ActivationNeeded && !a.Flag("no-activation")))) {
+            if (only.Count > 0 && !only.Contains(c.Type)) continue;
+            unplanned.Add(c.ToJson());
+        }
+
         // candidate types after the explicit filters; ids numbered over this list (stable across tiers)
         var candidates = new List<string>();
         var rowId = new Dictionary<string, string>(StringComparer.Ordinal);
         var n = 0;
         foreach (var (type, b) in best) {
             if (only.Count > 0 && !only.Contains(type)) continue;
-            if (!b.reg && NotSynced.Reason(type) is { } notSynced) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not synced by design: " + notSynced }); continue; }
-            if (a.Flag("only-registered") && !b.reg) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not registered (--only-registered)" }); continue; }
-            if (a.Flag("skip-boss") && bossGuess.Contains(type)) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "boss (use boss-matrix)" }); continue; }
+            if (byType[type].BucketName != Bucket.Planned) continue;
             candidates.Add(type);
             rowId[type] = $"ent-{++n:000}-{System.Text.RegularExpressions.Regex.Replace(type, @"[^A-Za-z0-9]", "")}";
         }
 
+        // activation-needed types: planned too, in scene batches with an activation step (entity-scene-check var `activate`)
+        var actTypes = a.Flag("no-activation") ? new List<TypeClass>() : classes.Where(c => c.BucketName == Bucket.ActivationNeeded && (only.Count == 0 || only.Contains(c.Type))).ToList();
+        foreach (var c in actTypes) rowId[c.Type] = $"ent-{++n:000}-{System.Text.RegularExpressions.Regex.Replace(c.Type, @"[^A-Za-z0-9]", "")}";
+
         var smoke = tier.Tier == Tier.Quick ? QuickEntities(tier, candidates, best.ToDictionary(kv => kv.Key, kv => (kv.Value.others, kv.Value.ms, kv.Value.reg), StringComparer.Ordinal)) : null;
-        var runTypes = tier.Choose(candidates.Select(t => "entity:" + t), smoke?.Select(t => "entity:" + t).ToHashSet(StringComparer.Ordinal)).Select(u => u[7..]).OrderBy(t => t, StringComparer.Ordinal).ToList();
+        var actSet = actTypes.Select(c => c.Type).ToHashSet(StringComparer.Ordinal);
+        var chosen = tier.Choose(candidates.Concat(actSet).Select(t => "entity:" + t), smoke?.Select(t => "entity:" + t).ToHashSet(StringComparer.Ordinal)).Select(u => u[7..]).OrderBy(t => t, StringComparer.Ordinal).ToList();
+        var runTypes = chosen.Where(t => !actSet.Contains(t)).ToList();
+        var runAct = actTypes.Where(c => chosen.Contains(c.Type)).ToList();
         var maxBatch = int.TryParse(a.Option("max-batch"), out var mb) ? mb : tier.Cfg.MaxTypesPerScene;
         var stepTimeout = int.Parse(a.Option("step-timeout") ?? "240000");
         var overhead = tier.Cfg.EntitySceneOverheadSeconds;
@@ -222,7 +233,7 @@ internal static class PlanGen {
             }
         } else {
             var (grouped, uncovered) = SceneCover.Group(byScene, sceneCost, runTypes, maxBatch);
-            foreach (var t in uncovered) unplanned.Add(new JsonObject { ["type"] = t, ["reason"] = "no census scene to batch it in" });
+            foreach (var t in uncovered) unplanned.Add(new JsonObject { ["type"] = t, ["bucket"] = Bucket.Unknown, ["reason"] = "planned but no census scene to batch it in" });
             // longest batches first: the shared queue then balances the pairs (work stealing) with small batches at the end
             batches = grouped.OrderByDescending(g => g.Types.Count).ThenBy(g => g.Scene, StringComparer.Ordinal).ToList();
             var k = 0;
@@ -243,6 +254,29 @@ internal static class PlanGen {
             }
         }
 
+        // Activation batches: one entity-scene-check per scene with the union of the types' activation steps (run on the scene host before sampling).
+        var actBatches = 0;
+        foreach (var grp in runAct.Where(c => c.Activation != null).GroupBy(c => (string) c.Activation!["scene"]!).OrderBy(g => g.Key, StringComparer.Ordinal)) {
+            foreach (var chunk in grp.Chunk(Math.Max(1, maxBatch))) {
+                var actSteps = new JsonArray();
+                foreach (var c in chunk) foreach (var st in (JsonArray) c.Activation!["steps"]!) actSteps.Add(st!.DeepClone());
+                var vars = new JsonObject {
+                    ["scene"] = grp.Key, ["gate"] = (string?) chunk[0].Activation!["gate"] ?? "left1", ["types"] = string.Join(",", chunk.Select(c => c.Type)), ["rowIds"] = string.Join(",", chunk.Select(c => rowId[c.Type])),
+                    ["census"] = Path.GetFullPath(census), ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["activate"] = actSteps.ToJsonString()
+                };
+                foreach (var (opt, v) in new[] { ("observe-ms", "observeMs"), ("sample-ms", "sampleMs"), ("settle-ms", "settleMs"), ("fsm-every", "fsmEvery"), ("anim-window-ms", "animWindowMs"), ("post-kill-ms", "postKillMs"), ("repeat-wait-ms", "repeatWaitMs") }) {
+                    var val = a.Option(opt) ?? tier.Cfg.Doc["samples"]?[v]?.ToString();
+                    if (!string.IsNullOrEmpty(val)) vars[v] = val;
+                }
+
+                runBatchesSeconds += overhead + Secs(chunk.Select(c => c.Type));
+                steps.Add(FlowStep($"enta-{++actBatches:000}-{System.Text.RegularExpressions.Regex.Replace(grp.Key, @"[^A-Za-z0-9]", "")}", $"{grp.Key}: {chunk.Length} activation type(s)", "entity-scene-check", vars, null,
+                    Math.Max(stepTimeout, 120000 + chunk.Length * 60000), "pairs"));
+            }
+        }
+
+        foreach (var c in runAct.Where(c => c.Activation == null)) unplanned.Add(c.ToJson());
+
         // Estimates: ledger timings per type where known, else tiers.json defaults; full = the same cover over every candidate type.
         var fullBatches = SceneCover.Group(byScene, sceneCost, candidates, maxBatch).Batches;
         var fullSeconds = fullBatches.Sum(g => overhead + Secs(g.Types));
@@ -255,6 +289,9 @@ internal static class PlanGen {
         plan["tier"] = tier.Meta(estMin, fullMin, skippedMin);
         plan["steps"] = steps;
         plan["unplanned"] = unplanned;
+        plan["buckets"] = new JsonObject(Bucket.All.Select(b => new KeyValuePair<string, JsonNode?>(b, classes.Count(c => c.BucketName == b))));
+        plan["buckets"]!["total"] = classes.Count;
+        Console.WriteLine($"census types: {classes.Count} = " + string.Join(", ", Bucket.All.Select(b => $"{b} {classes.Count(c => c.BucketName == b)}")) + $"; {actBatches} activation batch(es)");
         Console.WriteLine(tier.Describe("entity-matrix", estMin, fullMin) + $"; {batches.Count} scene batch(es) on {pairs.Count} pair(s)");
         return plan;
     }

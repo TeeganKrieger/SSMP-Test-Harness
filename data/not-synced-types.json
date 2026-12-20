@@ -4,7 +4,7 @@
     "?Black_Thread_Core": "world switch (190 HP shade, BlackThreadCore, PersistentBoolItem), not an enemy; the destroyed state is a world bool item (entity-coverage.md: Skipped)",
     "?Black_Thread_Core_Citadel": "world switch (190 HP shade, BlackThreadCore, PersistentBoolItem), not an enemy; the destroyed state is a world bool item (entity-coverage.md: Skipped)",
     "?MossBone Cocoon": "1 HP breakable, EnemyDeathEffectsNoEffect, persistent bool covers it; the active ones are Enemy Respawner clones that reset by design (entity-coverage.md: Skipped)",
-    "?Music Box Bell *": "0 HP puzzle objects, not enemies (entity-coverage.md: Skipped)",
+    "?Music Box Bell*": "0 HP puzzle objects, not enemies (entity-coverage.md: Skipped)",
     "?barnacle_hammocks__*": "0 HP puzzle objects, not enemies (entity-coverage.md: Skipped)"
   }
 }
