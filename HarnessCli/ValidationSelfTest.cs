@@ -233,6 +233,24 @@ internal static class ValidationSelfTest {
         var lines = out4.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Count(l => l.StartsWith('['));
         Check(lines == 4, $"console: one line per step ({lines})");
 
+        // 6b. --only on one step of a group still runs the group's "always" cleanup step (boss-restore: god mode, flags)
+        var plan2b = Path.Combine(tmp, "plan2b.json");
+        File.WriteAllText(plan2b, """
+        { "name": "onlytest", "defaults": {"timeoutMs": 3000, "recover": false},
+          "pools": {"pairs": [ {"name":"p1","vars":{"hostInstance":"pc-a","clientInstance":"pc-a-2"},"instances":["pc-a","pc-a-2"]} ]},
+          "steps": [
+            {"id":"g-start","pool":"pairs","group":"g","call":{"instance":"pc-a","command":"status"}},
+            {"id":"g-def","pool":"pairs","group":"g","call":{"instance":"pc-a","command":"status"}},
+            {"id":"g-restore","pool":"pairs","group":"g","always":true,"call":{"instance":"pc-a","command":"status"}},
+            {"id":"other","pool":"pairs","call":{"instance":"pc-a","command":"status"}}
+          ] }
+        """);
+        var s2b = Path.Combine(tmp, "s2b.json");
+        await new Session().Run(new FakeGame("pc-a", "pc-a-2"), new Args([plan2b, "--state", s2b, "--only", "g-def"]), new StringWriter());
+        var st2b = (JsonObject) JsonNode.Parse(File.ReadAllText(s2b))!["steps"]!;
+        string Stat(string id) => (string?) st2b[id]?["status"] ?? "-";
+        Check(Stat("g-def") == "pass" && Stat("g-restore") == "pass" && Stat("g-start") == "-" && Stat("other") == "-", $"--only g-def: the group's restore step still runs (def {Stat("g-def")}, restore {Stat("g-restore")}, start {Stat("g-start")}, other {Stat("other")})");
+
         // 7. world / boss plan generators (no game)
         var wp = Path.Combine(tmp, "world.json");
         if (classes.Loaded) {

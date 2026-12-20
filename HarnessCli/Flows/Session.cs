@@ -39,6 +39,7 @@ internal sealed class Session {
     private readonly SemaphoreSlim _checkpointGate = new(1, 1);
     private bool _retryFailed;
     private HashSet<string>? _only;
+    private readonly HashSet<string> _forceAlways = new(StringComparer.Ordinal);
     // results ledger (null with --no-ledger / dry run) and what this session recorded
     private LedgerStore? _ledger;
     private Provenance _prov = new(null, null, null, null);
@@ -277,6 +278,9 @@ internal sealed class Session {
         }
 
         var queue = new Queue<(List<JsonObject> steps, int attempt)>(groups.Where(g => g.Any(s => !Done((string) s["id"]!) && (_only == null || _only.Contains((string) s["id"]!)))).Select(g => (g, 0)));
+        // A group that runs again (--only / --retry-failed on one of its steps) always runs its cleanup ("always") steps too, e.g. the boss restore
+        // (god mode, flags): they are not skipped by --only and not by an earlier pass.
+        foreach (var (g, _) in queue) foreach (var st in g.Where(x => (bool?) x["always"] == true)) _forceAlways.Add((string) st["id"]!);
         var workers = units.Select(u => Task.Run(async () => {
             while (!ct.IsCancellationRequested && !_abort) {
                 if (u.Instances.Any(_dead.Contains)) return;
@@ -314,7 +318,7 @@ internal sealed class Session {
     /// <summary>Runs one step; true when the step failed because the unit died (the caller may requeue it).</summary>
     private async Task<bool> RunOne(JsonObject raw, Unit? unit, CancellationToken ct) {
         var id = (string) raw["id"]!;
-        if (Done(id) || (_only != null && !_only.Contains(id))) return false;
+        if (!_forceAlways.Contains(id) && (Done(id) || (_only != null && !_only.Contains(id)))) return false;
         var local = unit?.Vars ?? new Dictionary<string, string>();
         var step = (JsonObject) Interp(raw, local)!;
         var instances = InstancesOf(step, unit);
@@ -351,7 +355,7 @@ internal sealed class Session {
                 return false;
             }
 
-            var rec = await Recover(instances, unit?.Vars);
+            var rec = await Recover(instances, unit?.Vars, id);
             var nowDead = instances.Where(_dead.Contains).ToList();
             if (nowDead.Count > 0) {
                 fr.Issues.Add($"recovery: instance(s) {string.Join(",", nowDead)} marked dead");
@@ -501,31 +505,89 @@ internal sealed class Session {
     }
 
     // --- recovery ----------------------------------------------------------------------------------------------------
-    /// <summary>Per involved instance: healthy? else /unstick, else to-main-menu (+ the plan's rebring steps), else dead. True if something was fixed.</summary>
-    private async Task<bool> Recover(List<string> instances, Dictionary<string, string>? unitVars) {
+    private readonly Dictionary<string, int> _recoveries = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxRecoveriesPerInstance = 4;
+
+    /// <summary>
+    /// Per involved instance: healthy? else /unstick, then the GENTLE way out of a hang (ssmp/disconnect + game/force-menu reload=false, then the plan's rebring
+    /// steps), only then the to-main-menu flow, else dead. An instance without a GameManager / not answering status is marked dead at once (session 16: a
+    /// to-main-menu there ran Quit_To_Menu without a GameManager and produced 33k errors), and so is one that needed more than
+    /// <see cref="MaxRecoveriesPerInstance"/> recoveries (no recovery storms). The hang scene is recorded in the report. True if something was fixed.
+    /// </summary>
+    private async Task<bool> Recover(List<string> instances, Dictionary<string, string>? unitVars, string? stepId = null) {
         var anyFixed = false;
         foreach (var i in instances.Where(i => !_dead.Contains(i))) {
             FlowContext.Ct = CancellationToken.None;
-            var h = await Health(i);
+            var (h, scene, gameState) = await HealthDetail(i);
             if (h == null) continue;
-            _out.WriteLine($"       recover {i}: {h}");
+            _out.WriteLine($"       recover {i}: {h}{(scene != null ? " in " + scene : "")}");
+            if (gameState == null) {
+                // One more look (a status call can time out while a scene loads); then give up on it instead of poking a game without a GameManager.
+                await Task.Delay(5000);
+                (h, scene, gameState) = await HealthDetail(i);
+                if (h == null) continue;
+                if (gameState == null) { NoteHang(i, scene, gameState, h, stepId, "dead (no GameManager / not answering status)"); MarkDead(i, $"{h}; no game state, not attempting menu recovery"); continue; }
+            }
+
+            var n = _recoveries[i] = _recoveries.GetValueOrDefault(i) + 1;
+            if (n > MaxRecoveriesPerInstance) { NoteHang(i, scene, gameState, h, stepId, $"dead (recovery #{n})"); MarkDead(i, $"needed {n} recoveries in this session: unstable, not recovering again"); continue; }
             await Hx.Call(_backend, i, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 10000);
             await Task.Delay(6000);
-            if (await Health(i) == null) { _out.WriteLine($"       recover {i}: /unstick fixed it"); anyFixed = true; continue; }
-            if (await ToMenuAndRebring(i, unitVars)) anyFixed = true;
+            if (await Health(i) == null) { _out.WriteLine($"       recover {i}: /unstick fixed it"); NoteHang(i, scene, gameState, h, stepId, "fixed by /unstick"); anyFixed = true; continue; }
+            var ok = await ToMenuAndRebring(i, unitVars);
+            NoteHang(i, scene, gameState, h, stepId, ok ? "recovered via force-menu/rebring" : "could not recover (instance marked dead)");
+            if (ok) anyFixed = true;
         }
 
         return anyFixed;
     }
 
-    /// <summary>to-main-menu, then the plan's rebring steps for the instance; marks it dead when that fails. True if the instance is back.</summary>
+    /// <summary>Hang/recovery record for the report (scene it hung in, state, reason, step, outcome).</summary>
+    private void NoteHang(string i, string? scene, string? gameState, string reason, string? stepId, string outcome) {
+        lock (_lock) {
+            var arr = _state["hangs"] as JsonArray ?? new JsonArray();
+            arr.Add(new JsonObject { ["instance"] = i, ["scene"] = scene, ["gameState"] = gameState, ["reason"] = reason, ["step"] = stepId, ["outcome"] = outcome, ["at"] = DateTime.UtcNow.ToString("o") });
+            _state["hangs"] = arr;
+        }
+    }
+
+    /// <summary>The gentle way out of a stuck scene transition: leave the SSMP session, then game/force-menu with reload=false (no Menu_Title reload). True when at the main menu.</summary>
+    private async Task<bool> GentleMenu(string i) {
+        await Hx.Call(_backend, i, "ssmp/disconnect", new JsonObject { ["stopServer"] = true }, 15000);
+        var fm = await Hx.Call(_backend, i, "game/force-menu", new JsonObject { ["save"] = false, ["reload"] = false, ["escalateMs"] = 20000 }, 70000);
+        if ((bool?) Hx.R(fm)?["restartNeeded"] == true) { _out.WriteLine($"       recover {i}: game/force-menu says restartNeeded"); return false; }
+        for (var t = 0; t < 20; t++) {
+            var (_, _, st) = await HealthDetail(i);
+            if (st == "MAIN_MENU") return true;
+            await Task.Delay(1000);
+        }
+
+        return false;
+    }
+
+    /// <summary>Gentle menu recovery for a stuck transition (else the to-main-menu flow), then the plan's rebring steps; marks the instance dead when that fails. True if the instance is back.</summary>
     private async Task<bool> ToMenuAndRebring(string i, Dictionary<string, string>? unitVars) {
         FlowContext.Ct = CancellationToken.None;
         var fr = new FlowResult();
         FlowContext.Current = fr;
-        var r = "error";
-        try { r = await Program.RunFlowAny(_backend, "to-main-menu", new Dictionary<string, string>(), new JsonObject { ["game"] = i }, TextWriter.Null, 180000); } catch (Exception e) when (e is CliError or HubException or HttpRequestException) { }
-        if (r != "passed") { MarkDead(i, "to-main-menu failed"); return false; }
+        var (reason, scene, state) = await HealthDetail(i);
+        if (state == null) { MarkDead(i, $"{reason}; no game state: not attempting to-main-menu"); return false; }
+        var atMenu = false;
+        if (reason != null && reason.StartsWith("stuck", StringComparison.Ordinal)) {
+            atMenu = await GentleMenu(i);
+            _out.WriteLine($"       recover {i}: gentle path (ssmp/disconnect + force-menu reload=false) from {state}{(scene != null ? " in " + scene : "")}: {(atMenu ? "at the main menu" : "not at the menu")}");
+            if (!atMenu) {
+                var (_, _, st2) = await HealthDetail(i);
+                if (st2 == null) { MarkDead(i, "no game state after force-menu"); return false; }
+            }
+        }
+
+        if (!atMenu) {
+            var r = "error";
+            try { r = await Program.RunFlowAny(_backend, "to-main-menu", new Dictionary<string, string>(), new JsonObject { ["game"] = i }, TextWriter.Null, 180000); } catch (Exception e) when (e is CliError or HubException or HttpRequestException) { }
+            if (r != "passed") { MarkDead(i, "to-main-menu failed"); return false; }
+        }
+
         var rebring = (_plan["rebring"] as JsonObject)?[i] as JsonArray;
         foreach (var rs in (rebring ?? []).OfType<JsonObject>()) {
             var s = (JsonObject) Interp(rs, unitVars ?? new Dictionary<string, string>())!;
@@ -537,7 +599,7 @@ internal sealed class Session {
             }
         }
 
-        _out.WriteLine($"       recover {i}: back via to-main-menu{(rebring?.Count > 0 ? " + rebring" : "")}");
+        _out.WriteLine($"       recover {i}: back via {(atMenu ? "force-menu" : "to-main-menu")}{(rebring?.Count > 0 ? " + rebring" : "")}");
         return true;
     }
 
@@ -556,16 +618,21 @@ internal sealed class Session {
     }
 
     /// <summary>null = healthy (in gameplay, not in a transition, SSMP connected if it was); else a short reason.</summary>
-    private async Task<string?> Health(string i) {
+    private async Task<string?> Health(string i) => (await HealthDetail(i)).reason;
+
+    /// <summary>Health with the scene and game state (null state = the plugin did not answer or there is no GameManager).</summary>
+    private async Task<(string? reason, string? scene, string? gameState)> HealthDetail(string i) {
         var st = await Hx.Call(_backend, i, "status", null, 15000);
-        if (!Hx.Ok(st)) return $"status failed ({Hx.Err(st)})";
+        if (!Hx.Ok(st)) return ($"status failed ({Hx.Err(st)})", null, null);
         var g = Hx.R(st)?["game"];
         var gs = (string?) g?["gameState"];
-        if ((bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING" or "ENTERING_LEVEL") return $"stuck in {gs}/transition";
-        if (gs == "MAIN_MENU") return "at the main menu";
+        var scene = (string?) g?["scene"];
+        if (string.IsNullOrEmpty(gs)) return ("no GameManager (status has no gameState)", scene, null);
+        if ((bool?) g?["isInSceneTransition"] == true || gs is "EXITING_LEVEL" or "LOADING" or "ENTERING_LEVEL") return ($"stuck in {gs}/transition", scene, gs);
+        if (gs == "MAIN_MENU") return ("at the main menu", scene, gs);
         var ssmp = Hx.R(st)?["ssmp"];
-        if (ssmp?["present"] is JsonValue p && (bool?) p == true && (bool?) ssmp["connected"] != true) return "SSMP not connected";
-        return null;
+        if (ssmp?["present"] is JsonValue p && (bool?) p == true && (bool?) ssmp["connected"] != true) return ("SSMP not connected", scene, gs);
+        return (null, scene, gs);
     }
 
     // --- results -----------------------------------------------------------------------------------------------------
@@ -613,7 +680,14 @@ internal sealed class Session {
         ((JsonObject) _state["units"]!)[unitId] = new JsonObject { ["pass"] = pass, ["durationMs"] = ms };
         if (_ledger == null) return;
         try {
-            _ledger.Record(outcome ?? new UnitOutcome { Id = unitId, Name = unitId, Pass = pass, DurationMs = ms }, _prov);
+            var reg = _ledger.Record(outcome ?? new UnitOutcome { Id = unitId, Name = unitId, Pass = pass, DurationMs = ms }, _prov);
+            if (reg != null) {
+                var arr = _state["regressions"] as JsonArray ?? new JsonArray();
+                foreach (var old in arr.OfType<JsonObject>().Where(x => (string?) x["unit"] == unitId).ToList()) arr.Remove(old);
+                arr.Add(reg);
+                _state["regressions"] = arr;
+                _out.WriteLine($"       REGRESSION {unitId}: passed at {reg["lastPassAt"]}, fails now (SSMP {reg["ssmp"]}, harness {reg["harness"]})");
+            }
         } catch (Exception e) when (e is IOException or CliError or UnauthorizedAccessException) {
             _out.WriteLine($"       ledger: could not record {unitId}: {e.Message}");
         }
@@ -670,6 +744,8 @@ internal sealed class Session {
             }).ToArray())
         };
         json["unitsSummary"] = UnitsSummary();
+        json["regressions"] = _state["regressions"]?.DeepClone() ?? new JsonArray();
+        json["hangs"] = _state["hangs"]?.DeepClone() ?? new JsonArray();
         json["units"] = _state["units"]?.DeepClone();
         if (_plan["tier"] is JsonObject tm0) {
             var t2 = (JsonObject) tm0.DeepClone();
@@ -680,6 +756,26 @@ internal sealed class Session {
         var sb = new StringBuilder();
         sb.AppendLine($"# Session {_state["plan"]}");
         sb.AppendLine();
+        sb.AppendLine("## Regressions");
+        sb.AppendLine();
+        var regs = (_state["regressions"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        if (regs.Count == 0) sb.AppendLine("None: no unit that passed before in the ledger fails now.");
+        else {
+            sb.AppendLine("Units that passed before (results ledger) and fail now, with the commit range since their last pass:");
+            sb.AppendLine();
+            sb.AppendLine("| Unit | Last pass | SSMP commits | Harness | Plugin | Now |");
+            sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
+            foreach (var r in regs) sb.AppendLine($"| {Hx.Md((string?) r["unit"])} | {r["lastPassAt"]} | {Hx.Md((string?) r["ssmp"])} | {Hx.Md((string?) r["harness"])} | {Hx.Md((string?) r["plugin"])} | {Hx.Md((string?) r["evidence"])} |");
+        }
+
+        sb.AppendLine();
+        if (_state["hangs"] is JsonArray { Count: > 0 } hangs) {
+            sb.AppendLine("## Hangs and recoveries");
+            sb.AppendLine();
+            foreach (var h in hangs.OfType<JsonObject>()) sb.AppendLine($"- `{h["instance"]}` {h["reason"]} in scene **{h["scene"]}** (state {h["gameState"]}) during `{h["step"]}`: {h["outcome"]}");
+            sb.AppendLine();
+        }
+
         sb.AppendLine($"{_state["startedAt"]} - {_state["finishedAt"]} ({elapsed:hh\\:mm\\:ss}). Result: **{Counts()}**. Dead instances: {(_dead.Count == 0 ? "none" : string.Join(", ", _dead))}.");
         if (fpsJson.Count > 0) {
             sb.AppendLine();

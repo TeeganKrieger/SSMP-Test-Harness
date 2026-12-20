@@ -56,6 +56,10 @@ public sealed class EventStore {
 
     /// <summary>Events with seq &gt; since (receive order), optionally restricted to a source (case-insensitive),
     /// a kind, and a game process (processId; then the source name is not checked, so renames do not matter).</summary>
+    /// <summary>--kind K matches the event's kind (log|ssmp-test|state|...) OR its name (entity_die_deferred, boss_defeat_shared ...), case-insensitive.</summary>
+    public static bool KindMatches(JsonObject e, string kind) =>
+        string.Equals((string?) e["kind"], kind, StringComparison.OrdinalIgnoreCase) || string.Equals((string?) e["name"], kind, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Events after <paramref name="since"/> (oldest first, up to limit); since &lt; 0: the newest
     /// <paramref name="limit"/> matching events (tail), still in ascending order.</summary>
     public List<JsonObject> Query(long since, int limit, string? source = null, string? kind = null, string? processId = null) {
@@ -73,7 +77,7 @@ public sealed class EventStore {
                     if ((string?) e["processId"] != processId) continue;
                 } else if (source != null && source != "*" &&
                            !string.Equals((string?) e["source"], source, StringComparison.OrdinalIgnoreCase)) continue;
-                if (kind != null && (string?) e["kind"] != kind) continue;
+                if (kind != null && !KindMatches(e, kind)) continue;
                 // Return copies so callers cannot mutate the store.
                 result.Add((JsonObject) e.DeepClone());
             }

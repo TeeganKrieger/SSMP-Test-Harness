@@ -481,6 +481,11 @@ internal sealed class GameCommands {
         }
 
         SaveGuard.Require(_plugin.Ssmp, req, _plugin.Log);
+        // SSMP swaps the folder asynchronously (every frame, whenever its multiplayer flow ends): confirm it is still the
+        // multiplayer folder after two more frames, and check once more immediately before the load call.
+        yield return null;
+        yield return null;
+        SaveGuard.Require(_plugin.Ssmp, req, _plugin.Log);
         var via = (req.Str("via") ?? "ui").ToLowerInvariant();
         switch (via) {
             case "ui":

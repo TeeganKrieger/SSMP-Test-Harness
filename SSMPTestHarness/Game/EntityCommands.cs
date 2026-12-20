@@ -18,7 +18,7 @@ internal sealed class EntityCommands {
 
     public void Register(CommandDispatcher d) {
         d.RegisterSync("entities",
-            "List HealthManager entities in loaded scenes. Args: includeInactive=false, includeDead=true, name? (substring filter), " +
+            "List HealthManager entities in loaded scenes. Args: includeInactive=false, includeDead=true, name? (case-insensitive; a name equal to an object name (ignoring (Clone)) selects ONLY those objects, otherwise substring), exact=false (force whole-name match), " +
             "details=false (components, fsms, parent, baseName per entity), spawns=false (with details: what the entity can summon: FSM spawn/fling/create actions with fsm, state, action, prefab, mechanism).",
             List);
         d.RegisterSync("entities/damage",
@@ -26,6 +26,24 @@ internal sealed class EntityCommands {
             "Args: amount=1, attackType=Nail, method=hit|takeDamage|extra, direction=0, fromHero=true, ignoreInvulnerable=false.",
             Damage);
     }
+
+    /// <summary>"X(Clone)(Clone)" -> "X": SSMP's client-side copies carry the (Clone) suffix.</summary>
+    internal static string StripClone(string n) {
+        n = n.Trim();
+        while (n.EndsWith("(Clone)", StringComparison.Ordinal)) n = n.Substring(0, n.Length - 7).TrimEnd();
+        return n;
+    }
+
+    /// <summary>
+    /// true = only objects whose name (without (Clone)) equals the filter, case-insensitive. Chosen when exact=true was given, or when such
+    /// an object exists at all: the filter "Splinter Queen" must not also return "Splinter Queen Spike (3)" and a boss name must not match
+    /// its summons. Without any exact match the filter stays a substring match (discovery).
+    /// </summary>
+    internal static bool NameMatchMode(IEnumerable<string> names, string? filter, bool forceExact) =>
+        filter != null && (forceExact || names.Any(n => string.Equals(StripClone(n), filter.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    internal static bool NameMatches(string name, string filter, bool exact) =>
+        exact ? string.Equals(StripClone(name), filter.Trim(), StringComparison.OrdinalIgnoreCase) : name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
 
     private static IEnumerable<HealthManager> Find(bool includeInactive) {
         return UnityEngine.Object.FindObjectsByType<HealthManager>(
@@ -178,12 +196,14 @@ internal sealed class EntityCommands {
         var present = new HashSet<int>();
         // Always search inactive objects too: a killed enemy is usually deactivated, and includeDead (default true)
         // should still show it. Inactive living objects only with includeInactive.
-        foreach (var hm in Find(true)) {
+        var candidates = Find(true).ToList();
+        var nameMode = NameMatchMode(candidates.Select(h => h.gameObject.name), nameFilter, req.Bool("exact") ?? false);
+        foreach (var hm in candidates) {
             present.Add(hm.gameObject.GetInstanceID());
             var active = hm.gameObject.activeInHierarchy;
             if (!includeDead && hm.isDead) continue;
             if (!active && !includeInactive && !(includeDead && hm.isDead)) continue;
-            if (nameFilter != null && hm.gameObject.name.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0) {
+            if (nameFilter != null && !NameMatches(hm.gameObject.name, nameFilter, nameMode)) {
                 continue;
             }
 
@@ -200,7 +220,7 @@ internal sealed class EntityCommands {
             foreach (var kv in LastSeen.ToList()) {
                 if (present.Contains(kv.Key)) continue;
                 var name = (string?) kv.Value["name"] ?? "";
-                if (nameFilter != null && name.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (nameFilter != null && !NameMatches(name, nameFilter, nameMode || NameMatchMode([name], nameFilter, false))) continue;
                 var copy = (JObject) kv.Value.DeepClone();
                 copy["destroyed"] = true;
                 destroyed.Add(copy);
@@ -287,8 +307,12 @@ internal sealed class EntityCommands {
 
         var name = req.Str("name");
         if (name != null) {
-            return all.Where(h => h.gameObject.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+            var pool = all.ToList();
+            var mode = NameMatchMode(pool.Select(h => h.gameObject.name), name, req.Bool("exact") ?? false);
+            // Active first (SSMP's inactive twin never takes damage), then alive, then the main body: highest max hp (summons/spikes are tiny).
+            return pool.Where(h => NameMatches(h.gameObject.name, name, mode))
                        .OrderByDescending(h => h.gameObject.activeInHierarchy).ThenBy(h => h.isDead)
+                       .ThenByDescending(h => h.initHp)
                        .FirstOrDefault() ??
                    throw new HarnessException("not_found", $"No entity matching name '{name}'");
         }

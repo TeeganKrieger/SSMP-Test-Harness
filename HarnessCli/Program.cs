@@ -1000,6 +1000,19 @@ public static class Program {
         do {
             var resp = await backend.Events(a.Option("source"), since, limit, a.Option("kind"), a.Flag("all-processes"));
             var evs = ((JsonArray) resp["events"]!).OfType<JsonObject>().ToList();
+            // Nothing in the daemon's store for a kind/name filter: ask the instance's own ring buffer (plugin `events`), which also holds events the daemon store never received or already dropped.
+            if (evs.Count == 0 && a.Option("kind") is { } fallbackKind && a.Option("source") is { } fallbackSource && fallbackSource != "*") {
+                try {
+                    var pr = await backend.Call(fallbackSource, "events", new JsonObject { ["kind"] = fallbackKind, ["limit"] = limit }, 20000);
+                    if (pr["result"]?["events"] is JsonArray pe && pe.Count > 0) {
+                        evs = pe.OfType<JsonObject>().Select(x => { var c = (JsonObject) x.DeepClone(); c["source"] ??= fallbackSource; return c; }).ToList();
+                        Console.Error.WriteLine($"(daemon store had none: {evs.Count} event(s) from {fallbackSource}'s plugin ring buffer)");
+                    }
+                } catch (Exception e) when (e is HttpRequestException or HubException or CliError) {
+                    // instance gone: the daemon answer (empty) stands
+                }
+            }
+
             if (!follow || a.Flag("summary")) {
                 var top = evs.GroupBy(e => $"{e["kind"]}{((string?) e["name"] is { } nn ? " " + nn : "")}").OrderByDescending(g => g.Count()).Take(8).Select(g => $"{g.Key} x{g.Count()}");
                 Console.Error.WriteLine($"({evs.Count} event(s), seq {evs.FirstOrDefault()?["seq"]}..{evs.LastOrDefault()?["seq"]}; {string.Join(", ", top)}{(evs.Count >= limit ? $"; limit {limit} reached: older ones omitted, use --limit N / --all / --since SEQ / --kind K" : "")})");

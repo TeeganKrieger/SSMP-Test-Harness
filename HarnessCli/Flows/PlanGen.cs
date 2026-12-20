@@ -185,6 +185,7 @@ internal static class PlanGen {
         var n = 0;
         foreach (var (type, b) in best) {
             if (only.Count > 0 && !only.Contains(type)) continue;
+            if (!b.reg && NotSynced.Reason(type) is { } notSynced) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not synced by design: " + notSynced }); continue; }
             if (a.Flag("only-registered") && !b.reg) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "not registered (--only-registered)" }); continue; }
             if (a.Flag("skip-boss") && bossGuess.Contains(type)) { unplanned.Add(new JsonObject { ["type"] = type, ["reason"] = "boss (use boss-matrix)" }); continue; }
             candidates.Add(type);
@@ -408,6 +409,8 @@ internal static class PlanGen {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag ?? "",
                     ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost", ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false"
                 }, null, 180000, "pairs");
+                // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
+                if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) s3["vars"]!["defeatState"] = defState;
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
                 var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true" };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }

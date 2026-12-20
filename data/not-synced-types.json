@@ -1,0 +1,10 @@
+{
+  "about": "Entity types SSMP deliberately does NOT sync (SSMP docs/design/entity-coverage.md, section 'Skipped'). The entity matrix leaves them out (listed under `unplanned` with the reason) and entity checks mark `registered` as skipped with the reason instead of failing. Keys are census type names (unregistered types are '?'+object base name) or glob patterns with '*'.",
+  "types": {
+    "?Black_Thread_Core": "world switch (190 HP shade, BlackThreadCore, PersistentBoolItem), not an enemy; the destroyed state is a world bool item (entity-coverage.md: Skipped)",
+    "?Black_Thread_Core_Citadel": "world switch (190 HP shade, BlackThreadCore, PersistentBoolItem), not an enemy; the destroyed state is a world bool item (entity-coverage.md: Skipped)",
+    "?MossBone Cocoon": "1 HP breakable, EnemyDeathEffectsNoEffect, persistent bool covers it; the active ones are Enemy Respawner clones that reset by design (entity-coverage.md: Skipped)",
+    "?Music Box Bell *": "0 HP puzzle objects, not enemies (entity-coverage.md: Skipped)",
+    "?barnacle_hammocks__*": "0 HP puzzle objects, not enemies (entity-coverage.md: Skipped)"
+  }
+}

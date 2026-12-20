@@ -40,6 +40,19 @@ internal static class DataFiles {
     }
 }
 
+/// <summary>data/not-synced-types.json: types SSMP deliberately does not sync (entity-coverage.md "Skipped"), with the reason.</summary>
+internal static class NotSynced {
+    public static string? Reason(string type, JsonObject? doc = null) {
+        doc ??= DataFiles.Load("not-synced-types.json");
+        foreach (var (k, v) in doc?["types"] as JsonObject ?? new JsonObject()) {
+            var rx = new Regex("^" + Regex.Escape(k).Replace("\\*", ".*") + "$", RegexOptions.IgnoreCase);
+            if (rx.IsMatch(type)) return (string?) v ?? "not synced by design";
+        }
+
+        return null;
+    }
+}
+
 /// <summary>data/tiers.json: canary percentage, timing defaults for estimates, sample windows, quick-tier smoke set.</summary>
 internal sealed class TierConfig {
     public JsonObject Doc { get; }
@@ -97,11 +110,12 @@ internal sealed class LedgerStore {
     public int Count { get { lock (_lock) return Units.Count; } }
 
     /// <summary>Appends a result: last result, last pass (with provenance), average duration, a short history. Re-reads the file first (other sessions may have written).</summary>
-    public void Record(UnitOutcome o, Provenance p, DateTime? now = null) {
+    public JsonObject? Record(UnitOutcome o, Provenance p, DateTime? now = null) {
         lock (_lock) {
             if (File.Exists(Path)) _doc = Read();
             var units = Units;
             if (units[o.Id] is not JsonObject u) units[o.Id] = u = new JsonObject();
+            var regression = RegressionOf(o.Id, u, o.Pass, p, o.Evidence);
             var at = (now ?? DateTime.UtcNow).ToString("o");
             u["kind"] = KindOf(o.Id);
             u["pass"] = o.Pass;
@@ -128,7 +142,22 @@ internal sealed class LedgerStore {
             items.Add(entry);
             u["history"] = new JsonArray(items.TakeLast(10).ToArray());
             Write();
+            return regression;
         }
+    }
+
+    /// <summary>
+    /// A regression = the unit passed at some earlier point (ledger lastPass) and fails now. Result: unit, when it last passed, and the SSMP / harness / plugin
+    /// commit range since that pass ("abc1234..def5678"; same commit = "unchanged: flaky or environment"). Null when it passes now or never passed before.
+    /// Call BEFORE the ledger entry is updated with the new result.
+    /// </summary>
+    internal static JsonObject? RegressionOf(string id, JsonObject? prev, bool passNow, Provenance now, string? evidence) {
+        if (passNow || prev?["lastPass"] is not JsonObject lp) return null;
+        string Range(string? a, string? b) => string.IsNullOrEmpty(a) ? "unknown" : a == b ? a + " (unchanged)" : a + ".." + (b ?? "?");
+        return new JsonObject {
+            ["unit"] = id, ["lastPassAt"] = (string?) lp["at"], ["ssmp"] = Range((string?) lp["ssmp"], now.Ssmp), ["harness"] = Range((string?) lp["harness"], now.Harness),
+            ["plugin"] = Range((string?) lp["plugin"], now.Plugin), ["evidence"] = Hx.Trunc(evidence, 200)
+        };
     }
 
     private void Write() {

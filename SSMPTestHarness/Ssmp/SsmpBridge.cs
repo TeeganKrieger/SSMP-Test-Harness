@@ -347,6 +347,8 @@ internal sealed class SsmpBridge {
                 var active = loc.GetProperty("IsMultiplayerActive", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
                     ?.GetValue(null) as bool?;
                 info["saveFolder"] = active == null ? null : active.Value ? "multiplayer" : "default";
+                // Whether SSMP currently wants the multiplayer folder (false = a swap back to the default folder is pending/at hand).
+                info["wantMultiplayer"] = loc.GetField("_wantMultiplayer", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as bool?;
                 info["saveDir"] = loc.GetProperty("ActiveSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
                     ?.GetValue(null) as string;
                 info["multiplayerSaveDir"] = loc.GetProperty("MultiplayerSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)

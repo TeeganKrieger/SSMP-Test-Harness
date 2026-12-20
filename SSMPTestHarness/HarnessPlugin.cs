@@ -64,6 +64,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             }
 
             var dispatcher = new CommandDispatcher(this, Logger);
+            dispatcher.PreGuard = req => SaveGuard.Central(Ssmp, req,
+                GlobalEnums.GameState.MAIN_MENU == (GameManager.SilentInstance?.GameState ?? GlobalEnums.GameState.MAIN_MENU), Logger);
             try {
                 Overlay = new StatusOverlay(Settings, () => Link?.InstanceName, OverlayRole);
                 dispatcher.OnExecute = Overlay.OnCommand;

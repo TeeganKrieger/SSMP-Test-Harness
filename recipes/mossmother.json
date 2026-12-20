@@ -1,0 +1,9 @@
+{
+  "description": "Moss Mother (s16): the boss Control FSM sits in 'Return Ready' (invincible, hp sync/kill impossible) until BATTLE START; the walk-in trigger does not fire reliably under the harness. Send it. Scene host only.",
+  "boss": "mossmother",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "fsm/send", "name": "battle start", "args": { "path": "Black Thread States/Normal World/Battle Scene/Wave 1/Mossbone Mother", "fsm": "Control", "event": "BATTLE START" }, "optional": true }
+  ]
+}

@@ -1,0 +1,14 @@
+// Reusable flow: refuse to go on unless this instance's active save folder is SSMP's multiplayer folder (saves=multiplayer).
+// Put it right before anything that loads or writes a save (host, join, save/load). The plugin's SaveGuard enforces the same
+// rule per command; this makes a flow fail early with a clear message instead of a default_saves_protected error.
+//   include: { "include": "assert-saves-multiplayer.json", "with": { "on": "${param.on}" } }
+{
+  "name": "assert-saves-multiplayer",
+  "description": "Fail unless the active save folder is the multiplayer one (never loads/touches default saves).",
+  "params": { "on": "game" },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: saves=multiplayer (never the default single-player folder)",
+      "until": [ { "path": "result.ssmp.saveFolder", "value": "multiplayer" }, { "path": "result.ssmp.separateSaves", "value": true } ],
+      "timeoutMs": 8000, "intervalMs": 300 }
+  ]
+}

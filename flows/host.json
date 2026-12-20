@@ -13,6 +13,7 @@
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
+    { "include": "assert-saves-multiplayer.json", "with": { "on": "${param.on}" } },
     { "do": "call", "on": "${param.on}", "command": "ssmp/host", "name": "${param.on}: host SSMP on slot ${param.slot}",
       "args": {
         "path": "ui", "slot": "${param.slot}", "username": "${param.username}", "port": "${param.port}",

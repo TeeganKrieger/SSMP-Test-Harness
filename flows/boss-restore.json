@@ -1,6 +1,6 @@
 // Undo a boss-start: prints what changed in PlayerData/SceneData since the snapshot (default "boss-start"), then
 // reverts every playerdata/set and scenedata/set made since then via the plugin's undo log (playerdata/undo;
-// changes made by the game itself are only printed, not reverted) and turns god mode off; the same on
+// changes made by the game itself are only printed, not reverted) and leaves god mode ON (godAfter=true; godAfter=false turns it off); the same on
 // {otherInstance} if given. Server side (SSMP admin /worlddata; boss-start serverReset printed the previous values):
 // {serverScene}+{serverId} and {defeatedFlag} for {on}'s and {otherInstance}'s players, each only if set, are put back to
 // their ORIGINAL values: restoreFromSnapshot=true (default) reads them from boss-start's snapshot (taken before anything changed; nothing is
@@ -17,10 +17,10 @@
   "params": { "on": "game", "snapshot": "${snapshot}", "otherInstance": "${otherInstance}", "serverScene": "${serverScene}", "serverId": "${serverId}",
               "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}", "restoreFromSnapshot": "${restoreFromSnapshot}",
               "save": "${save}", "hostSlot": "${hostSlot}", "hostUsername": "${hostUsername}", "clientSlot": "${clientSlot}", "clientUsername": "${clientUsername}",
-              "port": "${port}" },
+              "port": "${port}", "godAfter": "${godAfter}" },
   "vars": { "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "", "restoreFromSnapshot": "true",
             "defeatedFlag": "", "defeatedValue": "",
-            "save": "false", "hostSlot": 1, "hostUsername": "", "clientSlot": 2, "clientUsername": "", "port": 26960 },
+            "save": "false", "hostSlot": 1, "hostUsername": "", "clientSlot": 2, "clientUsername": "", "port": 26960, "godAfter": "true" },
   "steps": [
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: PlayerData changes since '${param.snapshot}'",
       "args": { "diff": "changes", "snapshot": "${param.snapshot}" }, "print": "result.changes", "optional": true },
@@ -70,14 +70,21 @@
     { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${${param._}d2} ${${param._}other.result.username} (original)",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" }, { "path": "${param._}d2", "op": "exists" } ],
       "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${${param._}d2} ${${param._}other.result.username}" }, "optional": true },
-    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "args": { "on": false }, "optional": true },
-    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode off", "if": "${param.otherInstance}",
+    // God mode stays ON after the restore (godAfter=true, default): heroes died in the next fight when it was switched off here. godAfter=false switches it off.
+    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode ${param.godAfter}", "if": { "left": "${param.godAfter}", "op": "ne", "value": "false" }, "args": { "on": true }, "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode on", "if": [ { "left": "${param.godAfter}", "op": "ne", "value": "false" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "on": true }, "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode off", "if": { "left": "${param.godAfter}", "value": "false" }, "args": { "on": false }, "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode off", "if": [ { "left": "${param.godAfter}", "value": "false" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
       "args": { "on": false }, "optional": true },
     { "include": "to-main-menu.json", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
       "with": { "on": "${param.otherInstance}" } },
     { "include": "host.json", "if": { "left": "${param.save}", "value": "true" },
       "with": { "on": "${param.on}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}", "port": "${param.port}", "fullSync": true, "importAnswer": "skip" } },
     { "include": "join.json", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
-      "with": { "on": "${param.otherInstance}", "address": "127.0.0.1", "port": "${param.port}", "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "skip" } }
+      "with": { "on": "${param.otherInstance}", "address": "127.0.0.1", "port": "${param.port}", "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "skip" } },
+    // After the re-host/re-join the heroes are new: god mode again.
+    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode on after re-host", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.godAfter}", "op": "ne", "value": "false" } ], "args": { "on": true }, "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode on after re-join", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.godAfter}", "op": "ne", "value": "false" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "on": true }, "optional": true }
   ]
 }

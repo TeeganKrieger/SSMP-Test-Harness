@@ -35,7 +35,8 @@ A = ap.parse_args()
 # gate enterX enterY enterWalk d (defeated flags) e (encountered flags) battle (scene-data Battle Scene ids, in the ARENA scene = `data`)
 # data (scene whose scene-data holds `battle`; default scene) type (EntityType) entity (bossEntityName passed to the flows) conf (scene confidence)
 # fconf (flag confidence) world (normal|blackthread) pre (prerequisites) wait (ms to wait for a controllable hero: cutscenes) alt (other candidate scenes)
-# slowok (verified to load although in slow-scenes.txt) summons (hand-known summons) notes kind (boss|miniboss)
+# defeat (per-boss defeat criteria for bosses whose death is a SEQUENCE, e.g. {'controlState': 'State name'}: the boss counts as defeated once that
+# Control FSM state is reached; passed as defeatState to boss-defeat-shared) slowok (verified to load although in slow-scenes.txt) summons (hand-known summons) notes kind (boss|miniboss)
 # ---------------------------------------------------------------------------------------------------------------------------------
 T = []
 def B(**k): T.append(k)
@@ -76,8 +77,9 @@ B(id='nyleth', name='Nyleth', d=['defeatedFlowerQueen'], e=['encounteredFlowerQu
   notes='Not in census entities (defeated on the census save?). Scene unknown.')
 B(id='groal', name='Groal the Great', scene='Shadow_18', gate='left1', d=['DefeatedSwampShaman'], type='GroalTheGreat', entity='Swamp Shaman', conf='confirmed-by-census', fconf='confirmed',
   notes='flag starts with a capital D: no boss_defeat_shared event (SSMP matches "defeated*" case-sensitively).')
-B(id='lugoli', name='Disgraced Chef Lugoli', scene='Dust_Chef', gate='left1', d=['defeatedRoachkeeperChef'], type='DisgracedChefLugoli', entity='Roachkeeper Chef', conf='confirmed-by-census', fconf='confirmed',
-  summons=['Roachkeeper Chef Tiny (Roachserver) (census HealthManager hp 60)'])
+B(id='lugoli', name='Disgraced Chef Lugoli', scene='Dust_Chef', gate='left1', d=['defeatedRoachkeeperChef'], type='DisgracedChefLugoli', entity='Roachkeeper Chef (1)', conf='confirmed-by-census', fconf='confirmed',
+  summons=['Roachkeeper Chef Tiny (Roachserver) (census HealthManager hp 60)'],
+  notes='session 16 probe: the fighting object is "Roachkeeper Chef (1)" (exact name; "Roachkeeper Chef" is a different/summoned object).')
 B(id='firstsinner', name='First Sinner', scene='Slab_10b', gate='left1', d=['defeatedFirstWeaver'], e=['encounteredFirstWeaver'], type='FirstSinner', entity='First Weaver', conf='confirmed-by-census', fconf='confirmed')
 B(id='broodmother', name='Broodmother', scene='Slab_16b', gate='left1', d=['defeatedBroodMother'], type='Broodmother', entity='Slab Fly Broodmother', conf='confirmed-by-census', fconf='confirmed',
   notes='earlier curated note: Battle Scene Broodmother (not an item of the census save).')
@@ -112,8 +114,8 @@ B(id='palestag', name='Palestag', scene='Clover_19', gate='left1', d=['defeatedW
 B(id='plasmifiedzango', name='Plasmified Zango', scene='Crawl_10', gate='left1', type='PlasmifiedZango', entity='Blue Assistant', conf='confirmed-by-census', fconf='none', notes='no defeated flag (BlueAssistantEnemyEncountered only).')
 B(id='gargantgloom', name='Gargant Gloom', scene='Abyss_02b', gate='left1', type='GargantGloom', entity='Gloom Beast', conf='confirmed-by-census', fconf='none', notes='no defeated flag.')
 B(id='summonedsaviour', name='Summoned Saviour', scene='Bone_Steel_Servant', gate='left1', e=['EncounteredSummonedSaviour'], type='SummonedSaviour', entity='Abyss Mass', conf='confirmed-by-census', fconf='none', notes='no defeated flag.')
-B(id='belleater', name='Bell Eater', scene='Bellway_Centipede_Arena', gate='left1', type='BellEater', entity='Giant Centipede Head', conf='confirmed-by-census', fconf='none',
-  notes='no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000.')
+B(id='belleater', name='Bell Eater', scene='Bellway_Centipede_Arena', gate='left1', type='BellEater', entity='Giant Centipede Coil', conf='confirmed-by-census', fconf='none',
+  notes='session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000.')
 B(id='shakra', name='Shakra', type='Shakra', entity='Shakra', conf='unknown', fconf='none', notes='Registry type only (NPC/boss, shakraAidForumBattle / ShakraFinalQuestAppear flags). Scene unknown.')
 B(id='fourthchorus', name='Fourth Chorus', scene='Bone_East_08', additive='Bone_East_08_boss_golem', gate='left1', d=['defeatedSongGolem'], e=['encounteredSongGolem'], type='FourthChorus', entity='song_golem',
   conf='guess', fconf='confirmed', notes='"song_golem" prefab not in census; Bone_East_08_boss_golem(_rest) matches "golem" but that is only a name guess. destroyedSongGolemRock is the rock the golem breaks.')
@@ -153,6 +155,7 @@ B(id='roostingcrowman', name='Roosting crowman', d=['killedRoostingCrowman'], ki
 # --- DLC (Sea of Sorrow, Bay_* scenes) ------------------------------------------------------------------------------------------
 B(id='captainblueblood', name='Captain Blueblood', dlc=True, scene='Bay_Treasure_Island', gate='left1', e=['bayPirateBossFinalEncountered'], type='BayPirateBoss', entity='Bay Pirate Boss',
   conf='confirmed-by-census', fconf='none', wait=180000, kind='boss',
+  defeat={'controlState': 'Activate Final NPC', 'note': 'session 16: hp<=0 and the Control FSM ends in "Activate Final NPC" (he becomes an NPC); he is never isDead'},
   pre=['DLC final boss, island "Hatchery Rock"', 'arrival cutscene (hero noInput) before the fight: boss-start waits up to cutsceneWaitMs for a controllable hero'],
   summons=['several temporary enemies (owner info; not in the census summoner table)'],
   notes='defeat marker is the FLOAT bayPirateBossDefeated_posX (not a bool, not in SSMP save data): the matrix fights without a flag check. tavernMollusc_bluebloodDefeated is the later NPC state. Bay_Treasure_Island is in slow-scenes.txt (left an instance in EXITING_LEVEL, session 14).')
@@ -279,7 +282,7 @@ for t in T:
         ('sharedDefeatEvent', shared_event), ('actGate', sb), ('storyBundle', sb),
         ('worldVariant', t.get('world', 'normal')), ('prerequisites', t.get('pre', [])), ('cutsceneWaitMs', t.get('wait', 60000)),
         ('entityType', typ), ('registered', reg), ('entityNameInRegistry', bool(t.get('entity') and t.get('entity') in reg_names)), ('inBossRegistry', in_br), ('bossEntityName', t.get('entity') or None),
-        ('summons', t.get('summons', []) + spawned), ('summonPrefabCandidates', prefabs),
+        ('defeatCriteria', t.get('defeat')), ('exactName', True), ('summons', t.get('summons', []) + spawned), ('summonPrefabCandidates', prefabs),
         ('confidence', conf), ('flagConfidence', t.get('fconf', 'unknown')), ('slowVerified', bool(t.get('slowok'))),
         ('blockers', blockers), ('ssmpGaps', gaps), ('notes', t.get('notes', '')),
     ]))
@@ -291,7 +294,7 @@ doc = OrderedDict([
     ('about', 'Boss matrix table for `harness gen-plan boss-matrix`. GENERATED by tools/curate_bosses.py (edit the TABLE in that script, then re-run). '
               'confidence = confidence of the SCENE (verified-in-game | confirmed-by-census | inferred | guess | unknown); flagConfidence likewise for the defeated flag (none = the game has no flag). '
               'scene = the scene to load (the PARENT for additive arenas: additiveScene is the "_boss" scene that holds the fight); dataScene/battleSceneIds = scene-data Battle Scene bool to reset. '
-              'null = unknown. Docs: docs/bosses.md.'),
+              'bossEntityName is matched EXACTLY (case-insensitive, ignoring (Clone)): a substring would also match summons/spikes. defeatCriteria = per-boss defeat when death is a sequence (e.g. controlState). null = unknown. Docs: docs/bosses.md.'),
     ('gameBuild', '1.1.33404'),
     ('unmappedAdditiveScenes', UNMAPPED_ADDITIVE),
     ('bossRegistryTypesWithoutEntry', missing),

@@ -239,6 +239,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var cTarget = Find(clientEnts, id, path);
         var regHost = id != null;
         var regClient = cTarget != null && Hx.Long(cTarget["ssmpId"]) != null;
+        if (!regHost && NotSynced.Reason(V("type")) is { } nsr) {
+            checks.Add(new Check("registered", true, "not synced by design: " + nsr, Skipped: true));
+            info["notSynced"] = nsr;
+            await Restore(snap, c.scene);
+            return (checks, info);
+        }
+
         checks.Add(new Check("registered", regHost && regClient && Hx.Long(cTarget!["ssmpId"]) == id,
             regHost ? (cTarget == null ? "host has ssmpId but the client has no such entity" : $"host id {id}, client id {cTarget["ssmpId"]}") : "no ssmpId on the host: entity type is not registered with SSMP"));
         if (!regHost || cTarget == null) {

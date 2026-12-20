@@ -37,6 +37,7 @@
     { "include": "to-main-menu.json", "if": { "left": "${param.preload}", "value": "true" }, "with": { "on": "${param.client}" } },
     { "include": "open-multiplayer.json", "if": { "left": "${param.preload}", "value": "true" },
       "with": { "on": "${param.client}", "importAnswer": "${param.importAnswer}" } },
+    { "include": "assert-saves-multiplayer.json", "with": { "on": "${param.client}" } },
     { "do": "call", "on": "${param.client}", "command": "save/load", "name": "client: load own slot ${param.clientSlot} (multiplayer folder) to read its values",
       "if": { "left": "${param.preload}", "value": "true" },
       "args": { "slot": "${param.clientSlot}", "skipIfInGame": true, "wait": true }, "timeoutMs": 120000 },

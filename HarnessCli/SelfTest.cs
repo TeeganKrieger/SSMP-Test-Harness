@@ -25,6 +25,9 @@ public static class SelfTest {
         Ruler();
         SaveCompare();
         ReflectDenylist();
+        SaveGuardPolicyTests();
+        EngageTests();
+        NotSyncedTests();
         OverrideDirs();
         OverlayLabels();
         _failures += ValidationSelfTest.Run();
@@ -63,6 +66,41 @@ public static class SelfTest {
         Check(a.Count >= 2 && a[0].Contains("one") && a[1].Contains("two"), "overlay: updates per instance arrive in order");
         Check(calls.Any(c => c.inst == "b" && c.args.Contains("\"T\"")), "overlay: null instances = all connected");
         Check(HarnessCli.Flows.OverlayLabel.Eta(125.4) == "125" && HarnessCli.Flows.OverlayLabel.Eta(-3) == "0", "overlay: eta seconds formatting");
+    }
+
+    private static void NotSyncedTests() {
+        Check(HarnessCli.Flows.NotSynced.Reason("?Black_Thread_Core") != null && HarnessCli.Flows.NotSynced.Reason("?Black_Thread_Core_Citadel") != null
+              && HarnessCli.Flows.NotSynced.Reason("?MossBone Cocoon") != null && HarnessCli.Flows.NotSynced.Reason("?Music Box Bell 3") != null, "entity matrix: types SSMP deliberately does not sync are excluded with a reason");
+        Check(HarnessCli.Flows.NotSynced.Reason("Mossgrub") == null && HarnessCli.Flows.NotSynced.Reason("?Weird") == null, "entity matrix: other types stay in");
+    }
+
+    private static void EngageTests() {
+        System.Text.Json.Nodes.JsonObject E(string json) => (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"fightActive\":true,\"invincible\":true}"), true), "engage: fightActive while still invincible is NOT engaged");
+        Check(HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"fightActive\":true,\"invincible\":false}"), true), "engage: fightActive and vulnerable is engaged");
+        Check(HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"invincible\":false}"), true), "engage: was invincible, no longer: engaged");
+        Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"invincible\":false}"), false), "engage: never invincible and no fightActive: not engaged (walk on)");
+        Check(HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":true,\"fightActive\":true}"), null), "engage: no invincible info falls back to fightActive");
+        Check(!HarnessCli.Flows.Engage.IsEngaged(E("{\"active\":false,\"fightActive\":true,\"invincible\":false}"), true), "engage: inactive twin never counts");
+    }
+
+    private static void SaveGuardPolicyTests() {
+        const string mp = "/saves/ssmp", def = "/saves";
+        Check(SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, mp, mp, true), "saveguard: stable multiplayer allowed");
+        Check(SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, mp + "/", mp, null), "saveguard: unknown want, matching dirs allowed");
+        Check(!SaveGuardPolicy.IsStableMultiplayer("default", true, def, mp, false), "saveguard: default folder refused");
+        Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, mp, mp, false), "saveguard: swap-back pending (want=false) refused");
+        Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, def, mp, true), "saveguard: flag says multiplayer but active dir is the default dir: refused");
+        Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", false, mp, mp, true), "saveguard: separateSaves off refused");
+        Check(!SaveGuardPolicy.IsStableMultiplayer(null, null, null, null, null), "saveguard: unknown state refused");
+        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore" }) {
+            Check(SaveGuardPolicy.IsSaveTouching(c), $"saveguard: {c} is save-touching (guarded for every via/args)");
+        }
+        Check(!SaveGuardPolicy.IsSaveTouching("status") && !SaveGuardPolicy.IsSaveTouching("playerdata/get"), "saveguard: reads are not guarded");
+        Check(SaveGuardPolicy.IsMenuSlotRisk("ui/click", "SLOT 3", null, false) && SaveGuardPolicy.IsMenuSlotRisk("ui/click", "Continue", null, false) &&
+              SaveGuardPolicy.IsMenuSlotRisk("ui/click", null, null, true) && SaveGuardPolicy.IsMenuSlotRisk("input", null, null, false), "saveguard: menu slot clicks/index clicks/input guarded");
+        Check(!SaveGuardPolicy.IsMenuSlotRisk("ui/click", "CONNECT", null, false) && !SaveGuardPolicy.IsMenuSlotRisk("ui/click", "Start Multiplayer", null, false), "saveguard: multiplayer menu clicks not guarded");
+        Check(SaveGuardPolicy.EnvOverride("1") && !SaveGuardPolicy.EnvOverride(null) && !SaveGuardPolicy.EnvOverride("0"), "saveguard: override only via env");
     }
 
     private static void ReflectDenylist() {
@@ -357,6 +395,18 @@ public static class SelfTest {
             foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(expanded.ToJsonString(), @"\$\{([A-Za-z0-9_]+_ds)\}")) ctx[m.Groups[1].Value] = "Tut_03";
             Check(HarnessCli.Scenario.Interpolator.CoerceNumeric("timeoutMs", "60000")!.GetValueKind() == System.Text.Json.JsonValueKind.Number
                   && HarnessCli.Scenario.Interpolator.CoerceNumeric("name", "60000")!.GetValueKind() == System.Text.Json.JsonValueKind.String, "numeric strings in numeric keys become numbers (timeoutMs), names stay strings");
+            {
+                // Vars from --var / plans: a double-backed node (JsonValue.Create(60000.0)) used to break `(int?) vstep["timeoutMs"]`.
+                var dbl = System.Text.Json.Nodes.JsonValue.Create(60000.0);
+                var castThrew = false;
+                try { _ = (int?) dbl; } catch (InvalidOperationException) { castThrew = true; }
+                Check(castThrew, "var typing: a double-backed JsonValue really breaks the (int?) cast (premise)");
+                var vstep = (System.Text.Json.Nodes.JsonObject) HarnessCli.Scenario.Interpolator.Apply(
+                    System.Text.Json.Nodes.JsonNode.Parse("{\"timeoutMs\":\"${t}\",\"intervalMs\":\"${i}\",\"x\":\"${t}\"}"),
+                    new System.Text.Json.Nodes.JsonObject { ["t"] = dbl, ["i"] = HarnessCli.Scenario.Interpolator.NumberNode(500) })!;
+                Check((int?) vstep["timeoutMs"] == 60000 && (int?) vstep["intervalMs"] == 500 && (int?) vstep["x"] == 60000, "var typing: double/CLI-sourced numeric vars cast to int in numeric keys");
+                Check((int?) HarnessCli.Scenario.Interpolator.NumberNode(60000) == 60000 && HarnessCli.Scenario.Interpolator.NumberNode(1.5).GetValue<double>() == 1.5, "var typing: NumberNode gives int for integral values");
+            }
             var setStep = ((System.Text.Json.Nodes.JsonArray) expanded["steps"]!).OfType<System.Text.Json.Nodes.JsonObject>()
                 .First(st => (string?) st["command"] == "playerdata/set" && st.ToJsonString().Contains("defeatedFlag"));
             var applied = HarnessCli.Scenario.Interpolator.Apply(setStep["args"], ctx)!.ToJsonString();

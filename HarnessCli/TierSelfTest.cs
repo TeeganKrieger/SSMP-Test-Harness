@@ -102,9 +102,11 @@ internal static class TierSelfTest {
         ledger.Record(O("entity:Pass", false), prov with { Ssmp = "c2" });
         u = ledger.Get("entity:Pass")!;
         Check((bool?) u["pass"] == false && (string?) u["lastPass"]?["ssmp"] == "c1" && ((JsonArray) u["history"]!).Count == 3, "ledger: a later failure keeps the last pass; history kept");
-        ledger.Record(O("entity:Pass", true), prov);
+        var regNow = ledger.Record(O("entity:Pass", false), prov with { Ssmp = "c3", Harness = "h2" });
+        Check(regNow != null && (string?) regNow["unit"] == "entity:Pass" && (string?) regNow["ssmp"] == "c1..c3" && (string?) regNow["harness"] == "h1..h2", $"regression: passed before, fails now -> SSMP/harness commit range ({regNow?["ssmp"]}, {regNow?["harness"]})");
+        Check(ledger.Record(O("entity:NeverPassed", false), prov) == null && ledger.Record(O("entity:Pass", true), prov) == null, "regression: none for a unit that never passed or that passes");
         var reopened = LedgerStore.Open(Path.Combine(tmp, "ledger.json"));
-        Check(reopened.Count == 43 && reopened.Get("entity:Fail")?["pass"]?.GetValue<bool>() == false, "ledger: persisted and reloaded");
+        Check(reopened.Count == 44 && reopened.Get("entity:Fail")?["pass"]?.GetValue<bool>() == false, "ledger: persisted and reloaded");
 
         var src = new FakeSource("c1", new() { ["c1"] = [], ["old"] = ["SSMP/Game/Client/Entity/Entity.cs"] });
         var areas = Areas();

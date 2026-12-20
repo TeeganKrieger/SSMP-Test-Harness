@@ -87,6 +87,18 @@ public static class Engage {
         return $"recipe written: {path} (boss {id}); `harness recipes export` copies it into the repo";
     }
 
+    /// <summary>
+    /// Engaged = an ACTIVE (not SSMP's inactive twin) live boss entity that is no longer invincible and either reports fightActive or was invincible
+    /// before. fightActive=true alone is NOT enough: Moss Mother 'Return Ready', Gurr and Savage Beastfly report fightActive while still invincible/waiting.
+    /// An entity that does not report invincible at all falls back to fightActive.
+    /// </summary>
+    public static bool IsEngaged(JsonObject e, bool? wasInvincible) {
+        if ((bool?) e["active"] == false || (bool?) e["isDead"] == true) return false;
+        var inv = (bool?) e["invincible"];
+        if (inv == true) return false;
+        return (bool?) e["fightActive"] == true || (wasInvincible == true && inv == false);
+    }
+
     private sealed class Ctx(IHarnessBackend b, string inst, string bossName, List<string> log) {
         public async Task<JsonObject> Call(string cmd, JsonObject? args, int timeoutMs = 20000) => await Hx.Call(b, inst, cmd, args, timeoutMs);
 
@@ -95,13 +107,14 @@ public static class Engage {
             var r = await Call("entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = true });
             var ents = (r["result"]?["entities"] as JsonArray ?? []).OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).ToList();
             if (ents.Count == 0) return (false, "no live entity named '" + bossName + "'");
-            var engaged = ents.Any(e => (bool?) e["active"] != false && ((bool?) e["fightActive"] == true || (wasInvincible == true && (bool?) e["invincible"] == false)));
+            var engaged = ents.Any(e => IsEngaged(e, wasInvincible));
             return (engaged, string.Join("; ", ents.Select(e => $"{e["name"]} hp={e["hp"]} invincible={e["invincible"]} fightActive={e["fightActive"] ?? "?"} control={e["controlState"] ?? "?"} active={e["active"]}")));
         }
 
         public async Task<(bool? invincible, JsonObject? first)> Baseline() {
             var r = await Call("entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = true });
-            var e = (r["result"]?["entities"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => (bool?) x["isDead"] != true);
+            var live = (r["result"]?["entities"] as JsonArray ?? []).OfType<JsonObject>().Where(x => (bool?) x["isDead"] != true).ToList();
+            var e = live.FirstOrDefault(x => (bool?) x["active"] != false) ?? live.FirstOrDefault(); // active entity first, the inactive twin only as discovery fallback
             return ((bool?) e?["invincible"], e);
         }
 

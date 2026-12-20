@@ -1,3 +1,5 @@
+// Entity lookups use ACTIVE objects only (includeInactive=false): SSMP keeps an inactive twin of a synced boss that never loses hp or dies.
+// The hit is retried for {hitWindowMs} (default 30000): bosses are temporarily invincible (Gurr hiding, Seth, Groal, Lace 2, Palestag ...); the first hit that lowers hp counts.
 // Boss fight, shared hp: both players are in {scene} with the fight started (boss-start). The boss entity ({bossName}) must be listed
 // and alive on BOTH, and (registered=true: the type is in SSMP's entity-registry.json, i.e. the boss is synced) both must list the same ssmpId with equal hp
 // (after SSMP's health scaling settled). Then the player that is NOT the scene host hits the boss once for {damage} (it must survive) and both must show the
@@ -8,16 +10,16 @@
   "description": "Boss alive on both players; registered: equal hp on both and a client hit shows on both.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}", "registered": "${registered}", "damage": "${damage}",
-              "timeoutMs": "${timeoutMs}" },
-  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "bossName": "", "registered": "true", "damage": "1", "timeoutMs": "30000" },
+              "timeoutMs": "${timeoutMs}", "hitWindowMs": "${hitWindowMs}" },
+  "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "", "bossName": "", "registered": "true", "damage": "1", "timeoutMs": "30000", "hitWindowMs": "30000" },
   "steps": [
     { "do": "assert", "name": "bossName given", "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "${param.bossName} alive on both players",
-      "args": { "name": "${param.bossName}", "includeInactive": true }, "saveAs": "${param._}b",
+      "args": { "name": "${param.bossName}", "includeInactive": false }, "saveAs": "${param._}b",
       "until": [ { "path": "${param.host}.result.entities[?isDead=false]", "op": "exists" }, { "path": "${param.client}.result.entities[?isDead=false]", "op": "exists" } ],
       "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "same ssmpId with equal hp on both (health scaling settled)",
-      "if": { "left": "${param.registered}", "value": "true" }, "args": { "name": "${param.bossName}", "includeInactive": true }, "saveAs": "${param._}e",
+      "if": { "left": "${param.registered}", "value": "true" }, "args": { "name": "${param.bossName}", "includeInactive": false }, "saveAs": "${param._}e",
       "until": [ { "path": "${param.host}.result.entities", "op": "sameItems", "valuePath": "${param.client}.result.entities", "key": "ssmpId", "fields": [ "hp" ] } ],
       "quiet": { "on": [ "${param.host}", "${param.client}" ], "match": { "kind": "ssmp-test", "name": "health_scaled" }, "ms": 1500 },
       "timeoutMs": "${=${param.timeoutMs}}", "intervalMs": 750 },
@@ -28,14 +30,15 @@
       "if": [ { "left": "${param.registered}", "value": "true" }, { "path": "${param._}sh.${param.host}.result.isSceneHost", "op": "ne", "value": true } ] },
     { "do": "set", "saveAs": "${param._}k", "value": "${param.client}",
       "if": [ { "left": "${param.registered}", "value": "true" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "op": "ne", "value": true } ] },
-    { "do": "call", "on": "${${param._}k}", "command": "entities/damage", "name": "${${param._}k} (not scene host) hits ${param.bossName} for ${param.damage}",
+    { "do": "waitFor", "on": "${${param._}k}", "command": "entities/damage", "name": "${${param._}k} (not scene host) hits ${param.bossName} for ${param.damage} (retried while invincible, up to ${param.hitWindowMs} ms)",
       "if": { "left": "${param.registered}", "value": "true" }, "saveAs": "${param._}hit",
       "args": { "name": "${param.bossName}", "amount": "${=${param.damage}}", "ignoreInvulnerable": true, "method": "hit" },
-      "expect": [ { "path": "result.hpAfter", "op": "lt", "valuePath": "result.hpBefore" } ] },
+      "until": [ { "path": "result.hpAfter", "op": "lt", "valuePath": "result.hpBefore" } ],
+      "timeoutMs": "${=${param.hitWindowMs}}", "intervalMs": 700 },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "entities", "name": "after the hit both show hp ${${param._}hit.result.hpAfter}",
       "if": { "left": "${param.registered}", "value": "true" },
       "until": [ { "path": "${param.host}.result.entities[?ssmpId=${${param._}hit.result.target.ssmpId}].hp", "value": "${${param._}hit.result.hpAfter}" },
                  { "path": "${param.client}.result.entities[?ssmpId=${${param._}hit.result.target.ssmpId}].hp", "value": "${${param._}hit.result.hpAfter}" } ],
-      "args": { "name": "${param.bossName}", "includeInactive": true }, "timeoutMs": 3000, "intervalMs": 250 }
+      "args": { "name": "${param.bossName}", "includeInactive": false }, "timeoutMs": 3000, "intervalMs": 250 }
   ]
 }

@@ -36,7 +36,7 @@
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
               "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}",
               "bossId": "${bossId}", "engage": "${engage}", "engageMs": "${engageMs}", "resetEntities": "${resetEntities}" },
-  "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "false",
+  "vars": { "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "true",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
             "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1",
             "bossId": "", "engage": "true", "engageMs": "60000", "resetEntities": "true" },
@@ -62,6 +62,8 @@
       "if": { "left": "${param.world}", "value": "blackthread" }, "args": { "values": { "blackThreadWorld": true } }, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode on",
       "if": { "left": "${param.god}", "value": "true" }, "args": { "on": true }, "print": "result" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode on",
+      "if": [ { "left": "${param.god}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "on": true }, "optional": true },
     // Server-side reset (SSMP /worlddata), then the same locally on both.
     { "id": "${param._}reset", "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: player name",
       "if": { "left": "${param.serverReset}", "value": "true" }, "saveAs": "${param._}me" },
@@ -193,6 +195,11 @@
     { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: walk ${param.enterWalk} units in", "if": "${param.enterX}",
       "args": { "dx": "${=${param.enterWalk}}", "failIfNotReached": false }, "timeoutMs": 15000, "optional": true },
     // Recipes (live patches) run after scene/load automatically; this flow enters the arena by walking, so run the boss recipe explicitly.
+    // Re-assert god mode right before the fight (every boss-start; scene loads / re-hosts / a previous boss-restore must not leave the heroes mortal).
+    { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode (re-asserted before the fight)",
+      "if": { "left": "${param.god}", "value": "true" }, "args": { "on": true }, "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode (re-asserted before the fight)",
+      "if": [ { "left": "${param.god}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "on": true }, "optional": true },
     { "do": "recipe", "on": "${param.on}", "boss": "${param.bossId}", "if": "${param.bossId}", "optional": true },
     { "do": "recipe", "on": "${param.on}", "boss": "${param.bossName}", "if": "${param.bossName}", "skip": "${param.bossId}", "optional": true },
     // Engage: loading the arena does not always start the fight (boss stays invincible, fightActive=false). The engage step (Flows/Engage.cs) checks

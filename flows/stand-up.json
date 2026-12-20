@@ -20,6 +20,19 @@
     { "do": "call", "on": "${param.on}", "command": "input", "name": "${param.on}: press right again",
       "if": [ { "path": "${param._}up", "op": "notExists" }, { "path": "${param._}st.result.hero.atBench", "value": true } ],
       "args": { "timeline": [ { "action": "right", "pressMs": 300 } ], "wait": true }, "timeoutMs": 10000 },
+    // The hero can stay in hero.transitioning / transitionState=EXITING_SCENE (acceptingInput false, invincible) after a /tp or a scene arrival while the
+    // game already says isInSceneTransition=false (session 16: smoke:teleport failed every time on the client with exactly this). SSMP's /unstick
+    // (TeleportRecovery) resets such a stuck transition: give it 8 s, then /unstick once, then the final 15 s wait.
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero controllable (first 8 s)",
+      "optional": true, "saveAs": "${param._}ctl",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.hero.atBench", "op": "ne", "value": true },
+        { "path": "result.hero.acceptingInput", "value": true }
+      ], "timeoutMs": 8000, "intervalMs": 250 },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: hero still not controllable (transition ${${param._}st.result.hero.transitionState}): /unstick",
+      "if": [ { "path": "${param._}ctl", "op": "notExists" }, { "path": "${param._}st.result.ssmp.present", "op": "ne", "value": false } ],
+      "args": { "text": "/unstick" }, "optional": true },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero controllable",
       "until": [
         { "path": "result.game.gameState", "value": "PLAYING" },

@@ -211,11 +211,28 @@ public static partial class Interpolator {
     [GeneratedRegex(@"^(.*Ms|timeout|count|maxRuns|limit|tail|max|x|y|z|dx|dy|dz|radius|slot|port|seq|since|hp|damage|times|retries|attempts)$", RegexOptions.IgnoreCase)]
     private static partial Regex NumericKey();
 
+    /// <summary>
+    /// A JSON number node for <paramref name="d"/>: an int/long when it is integral, otherwise a double. JsonValue.Create(double) makes a
+    /// double-backed node whose explicit (int?) cast throws "A value of type 'System.Double' cannot be converted to a 'System.Int32'"
+    /// (that is what a --var / plan var like controllableTimeoutMs=60000 produced).
+    /// </summary>
+    public static JsonNode NumberNode(double d) {
+        if (Math.Abs(d - Math.Round(d)) < 1e-9 && Math.Abs(d) < int.MaxValue) return JsonValue.Create((int) Math.Round(d));
+        if (Math.Abs(d - Math.Round(d)) < 1e-9 && Math.Abs(d) < long.MaxValue / 2.0) return JsonValue.Create((long) Math.Round(d));
+        return JsonValue.Create(d);
+    }
+
+    /// <summary>Re-creates double-backed numeric nodes with integral values as int/long (no-op for strings, ints and JSON-parsed nodes).</summary>
+    public static JsonNode? NormalizeNumber(JsonNode? v) {
+        if (v is JsonValue jv && !jv.TryGetValue<int>(out _) && !jv.TryGetValue<long>(out _) && jv.TryGetValue<double>(out var d) && double.IsFinite(d)) return NumberNode(d);
+        return v;
+    }
+
     public static JsonNode? CoerceNumeric(string key, JsonNode? v) {
+        if (v is JsonValue nv && NumericKey().IsMatch(key)) v = NormalizeNumber(nv);
         if (v is JsonValue jv && jv.TryGetValue<string>(out var s) && s.Length > 0 && s.Length < 20 && NumericKey().IsMatch(key)
             && double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d)) {
-            if (Math.Abs(d - Math.Round(d)) < 1e-9 && Math.Abs(d) < int.MaxValue) return JsonValue.Create((int) Math.Round(d));
-            return JsonValue.Create(d);
+            return NumberNode(d);
         }
 
         return v;

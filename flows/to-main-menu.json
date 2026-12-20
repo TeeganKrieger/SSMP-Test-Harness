@@ -25,10 +25,14 @@
               { "path": "${param._}st.result.game.isInSceneTransition", "op": "ne", "value": true } ],
       "args": { "save": true, "wait": true }, "timeoutMs": 30000, "optional": true },
     { "do": "call", "on": "${param.on}", "command": "status", "saveAs": "${param._}st2", "name": "${param.on}: state after menu/main" },
+    // Stuck in a transition (EXITING_LEVEL ...): leave the SSMP session FIRST (its disconnect handling must not run into a half-torn-down scene), then force-menu with reload=false (session 16 order).
+    { "do": "call", "on": "${param.on}", "command": "ssmp/disconnect", "name": "${param.on}: leave SSMP session first (stuck transition)",
+      "if": [ { "path": "${param._}st2.result.ssmp.present", "value": true }, { "path": "${param._}st2.result.game.gameState", "op": "ne", "value": "MAIN_MENU" } ],
+      "args": { "stopServer": true }, "timeoutMs": 15000, "optional": true },
     // Recovery (stuck transition, EXITING_LEVEL, a menu/main that did not finish): force the way out.
     { "do": "call", "on": "${param.on}", "command": "game/force-menu", "name": "${param.on}: force the main menu (stuck in ${${param._}st2.result.game.gameState})",
       "if": { "path": "${param._}st2.result.game.gameState", "op": "ne", "value": "MAIN_MENU" },
-      "args": { "save": false, "escalateMs": 20000 }, "timeoutMs": 60000, "print": "result" },
+      "args": { "save": false, "reload": false, "escalateMs": 20000 }, "timeoutMs": 60000, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "ssmp/disconnect", "name": "${param.on}: leave SSMP session",
       "if": "${${param._}st.result.ssmp.present}", "args": { "stopServer": true } },
     { "do": "call", "on": "${param.on}", "command": "ssmp/close-menu", "name": "${param.on}: close SSMP multiplayer menu",

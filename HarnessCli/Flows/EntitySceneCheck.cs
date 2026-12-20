@@ -177,6 +177,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             var cTarget = EntityTypeCheck.Find(clientEnts, t.Id, t.Path);
             var regHost = t.Id != null;
             var regClient = cTarget != null && Hx.Long(cTarget["ssmpId"]) != null;
+            if (!regHost && NotSynced.Reason(t.Type) is { } nsr) { t.Checks.Add(new Check("registered", true, "not synced by design: " + nsr, Skipped: true)); t.Info["clientHas"] = cTarget != null; t.Done = true; continue; }
             t.Checks.Add(new Check("registered", regHost && regClient && Hx.Long(cTarget!["ssmpId"]) == t.Id,
                 regHost ? (cTarget == null ? "host has ssmpId but the client has no such entity" : $"host id {t.Id}, client id {cTarget["ssmpId"]}") : "no ssmpId on the host: entity type is not registered with SSMP"));
             if (!regHost || cTarget == null) { t.Info["clientHas"] = cTarget != null; t.Done = true; }

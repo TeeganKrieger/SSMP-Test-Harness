@@ -218,7 +218,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var vars = scenario["vars"] as JsonObject ?? new JsonObject();
         foreach (var (k, v) in options.VarOverrides) {
             vars[k] = double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d)
-                ? JsonValue.Create(d)
+                ? Interpolator.NumberNode(d)
                 : v is "true" or "false" ? JsonValue.Create(v == "true") : JsonValue.Create(v);
         }
 

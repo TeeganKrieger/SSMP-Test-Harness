@@ -24,7 +24,7 @@ internal sealed class MiscCommands {
         });
         d.RegisterSync("events",
             "Read the local event buffer. Args: limit=500, since? (absent: newest {limit} = tail; given: the {limit} after it), " +
-            "kind? (log|ssmp-test|state), contains? (substring).",
+            "kind? (log|ssmp-test|state, or an event name like entity_die_deferred), contains? (substring).",
             Events);
         d.RegisterSync("log",
             "Write a marker line into the BepInEx log (and thus the event stream). Args: message.",
@@ -62,7 +62,7 @@ internal sealed class MiscCommands {
         long last = since;
         foreach (var e in raw) {
             last = e.Value<long>("seq");
-            if (kind != null && e.Value<string>("kind") != kind) continue;
+            if (kind != null && !string.Equals(e.Value<string>("kind"), kind, StringComparison.OrdinalIgnoreCase) && !string.Equals(e.Value<string>("name"), kind, StringComparison.OrdinalIgnoreCase)) continue;
             if (contains != null && e.ToString().IndexOf(contains, StringComparison.OrdinalIgnoreCase) < 0) continue;
             matching.Add(e);
             if (sinceGiven && matching.Count >= limit) break;
