@@ -187,7 +187,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
     internal static JsonObject? Find(List<JsonObject> list, long? id, string path, string? role = null) {
         if (id != null) {
             var byId = list.Where(e => Hx.Long(e["ssmpId"]) == id).ToList();
-            if (role != null) {
+            // Roles are enforced only when the plugin reports them (ssmpRole): without any, every object counts.
+            if (role != null && byId.Any(e => e["ssmpRole"] != null)) {
                 // Only objects of the expected role; none left (the original was destroyed and is no longer listed) = gone.
                 var roled = byId.Where(e => (string?) e["ssmpRole"] == role).ToList();
                 if (roled.Count == 0 && byId.Count > 0) return null;
@@ -355,8 +356,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             }
 
             // fsm: see the comment at the fsm check below. Sample the Control FSM of the live object on each instance.
-            var fh = await ControlState(Host, id);
-            var fc = await ControlState(Client, id);
+            var fh = await ControlState(Host, id, hRole);
+            var fc = await ControlState(Client, id, cRole);
             if (fh != null && fc != null) {
                 fsmTotal++;
                 var (stH, enH) = fh.Value; var (stC, enC) = fc.Value;
@@ -449,12 +450,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         return (checks, info);
     }
 
-    private async Task<(string? state, bool? enabled)?> ControlState(string instance, long? id) {
+    private async Task<(string? state, bool? enabled)?> ControlState(string instance, long? id, string? role = null) {
         if (id == null) return null;
-        var r = await Hx.Call(backend, instance, "fsm/list", new JsonObject { ["ssmpId"] = id, ["fsm"] = "Control" }, 10000);
+        var r = await Hx.Call(backend, instance, "fsm/list", new JsonObject { ["ssmpId"] = id, ["fsm"] = "Control", ["role"] = role }, 10000);
         if (!Hx.Ok(r)) return null;
         var f = (Hx.R(r)?["fsms"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => (string?) x["activeState"] != null);
-        return f == null ? null : ((string?) f["activeState"], (bool?) f["enabled"]);
+        // "Running" = enabled AND active in the hierarchy: the original of a non-scene-host is inactive by design but its FSM component stays enabled.
+        return f == null ? null : ((string?) f["activeState"], (bool?) f["enabled"] == true && (bool?) f["active"] != false);
     }
 
     /// <summary>Puts SceneData changes the game made (the enemy's persistent kill flag) back so the type can be checked again.</summary>

@@ -114,12 +114,13 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         return list;
     }
 
-    private async Task<(string? state, bool? enabled)?> ControlState(string instance, long? id) {
+    private async Task<(string? state, bool? enabled)?> ControlState(string instance, long? id, string? role = null) {
         if (id == null) return null;
-        var r = await Hx.Call(backend, instance, "fsm/list", new JsonObject { ["ssmpId"] = id, ["fsm"] = "Control" }, 10000);
+        var r = await Hx.Call(backend, instance, "fsm/list", new JsonObject { ["ssmpId"] = id, ["fsm"] = "Control", ["role"] = role }, 10000);
         if (!Hx.Ok(r)) return null;
         var f = (Hx.R(r)?["fsms"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => (string?) x["activeState"] != null);
-        return f == null ? null : ((string?) f["activeState"], (bool?) f["enabled"]);
+        // "Running" = enabled AND active in the hierarchy: the original of a non-scene-host is inactive by design but its FSM component stays enabled.
+        return f == null ? null : ((string?) f["activeState"], (bool?) f["enabled"] == true && (bool?) f["active"] != false);
     }
 
     private void RetryAll(List<T> ts, string why) {
@@ -256,8 +257,8 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
                 await Task.WhenAll(paired.Select(async p => {
                     await gate.WaitAsync(FlowContext.Ct);
                     try {
-                        var fh = ControlState(Host, p.t.Id);
-                        var fc = ControlState(Client, p.t.Id);
+                        var fh = ControlState(Host, p.t.Id, HRole);
+                        var fc = ControlState(Client, p.t.Id, CRole);
                         var (a, b) = (await fh, await fc);
                         if (a == null || b == null) return;
                         lock (p.t) {

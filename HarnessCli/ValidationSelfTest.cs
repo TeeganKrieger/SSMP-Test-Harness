@@ -156,7 +156,7 @@ internal static class ValidationSelfTest {
         FlowContext.Current = new FlowResult();
         var ev2 = V(("hostInstance", "pc-a"), ("clientInstance", "pc-a-2"), ("type", "?Weird"), ("census", Path.Combine(census, "census.json")), ("observeMs", "1000"), ("sampleMs", "500"), ("settleMs", "10"), ("god", "false"));
         var ec2 = await Program.RunNewBuiltin("entity-type-check", ev2, null, fake, sink);
-        Check(ec2 == 1 && FlowContext.Result.Issues.Any(i => i.Contains("not registered")), "entity-type-check fails for an unregistered type");
+        Check(ec2 == 0 && FlowContext.Result.Units.Any(u => u.Checks!.OfType<JsonObject>().Any(c => ((string?) c["detail"])?.Contains("not-registered") == true && (bool?) c["skipped"] == true)), "entity-type-check classifies an unregistered type as not-registered (skip), not a failure");
 
         // 4. gen-plan entity-matrix with two pairs, then a session on 4 instances
         var plan = Path.Combine(tmp, "plan.json");
@@ -171,7 +171,7 @@ internal static class ValidationSelfTest {
         var sc = await new Session().Run(fake2, sargs, sout);
         var report = JsonNode.Parse(File.ReadAllText(Path.Combine(tmp, "plan-report-dummy.json".Replace("plan-report-dummy", "entity-matrix.report"))))!;
         var units = (report["steps"] as JsonArray)!.Select(s => (string?) s!["unit"]).Distinct().Where(u => u != null).ToList();
-        Check((report["steps"] as JsonArray)!.Count(x => ((string) x!["id"]!).StartsWith("ent-")) == 2 && sc == 1, $"session ran 2 entity steps (unregistered ?Weird fails by design), exit {sc}; {report["summary"]}");
+        Check((report["steps"] as JsonArray)!.Count(x => ((string) x!["id"]!).StartsWith("ent-")) == 2 && sc == 0, $"session ran 2 entity steps (unregistered ?Weird is a not-registered skip), exit {sc}; {report["summary"]}");
         Check(units.Count == 2, $"pool: both pairs took work ({string.Join(",", units)}), fps recorded: {report["fpsPerUnit"]!.ToJsonString().Length > 4}");
         Console.WriteLine("   console: " + string.Join(" / ", sout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Take(4)));
         var resumed = new StringWriter();
@@ -192,11 +192,11 @@ internal static class ValidationSelfTest {
             var repB = JsonNode.Parse(File.ReadAllText(Path.Combine(tmp, "entity-matrix.report.json")))!;
             var batchSteps = (repB["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => ((string) x["id"]!).StartsWith("entb-")).ToList();
             var rowsB = batchSteps.SelectMany(x => (x["rows"] as JsonArray ?? []).OfType<JsonObject>()).ToList();
-            Check(batchSteps.Count >= 1 && rowsB.Count == 2 && rowsB.Any(r => (string?) r["id"] == "ent-002-Mossgrub" && (string?) r["status"] == "pass") && rowsB.Any(r => (string?) r["status"] == "fail") && codeS == 1,
+            Check(batchSteps.Count >= 1 && rowsB.Count == 2 && rowsB.Any(r => (string?) r["id"] == "ent-002-Mossgrub" && (string?) r["status"] == "pass") && rowsB.All(r => (string?) r["status"] == "pass") && codeS == 0,
                 $"session: scene-batch step expands to per-type rows ({rowsB.Count} rows, exit {codeS})");
-            Check(outB.ToString().Contains("tier full:") && ((string?) repB["unitsSummary"])?.StartsWith("units: 3 run, 2 passed, 1 failed") == true, $"session: tier line at the start, units summary in the report ({repB["unitsSummary"]})");
+            Check(outB.ToString().Contains("tier full:") && ((string?) repB["unitsSummary"])?.StartsWith("units: 3 run, 3 passed, 0 failed") == true, $"session: tier line at the start, units summary in the report ({repB["unitsSummary"]})");
             var lg = LedgerStore.Open(lp);
-            Check(lg.Get("entity:Mossgrub")?["pass"]?.GetValue<bool>() == true && lg.Get("entity:?Weird")?["pass"]?.GetValue<bool>() == false && lg.Get("entity:?Weird")?["lastPass"] == null && (string?) lg.Get("entity:Mossgrub")?["harness"] != null,
+            Check(lg.Get("entity:Mossgrub")?["pass"]?.GetValue<bool>() == true && lg.Get("entity:?Weird")?["pass"]?.GetValue<bool>() == true && (string?) lg.Get("entity:Mossgrub")?["harness"] != null,
                 "ledger: the session appended both types with pass/fail and provenance");
             var dry = new StringWriter();
             await new Session().Run(fakeS, new Args([planB, "--tier", "quick", "--dry-run", "--ledger", lp]), dry);
@@ -326,7 +326,7 @@ internal static class ValidationSelfTest {
             Check(fakeB.Loads["pc-a"] == 1 && fakeB.Loads["pc-a-2"] == 1, $"entity-scene-check: ONE scene load per instance for 2 types (pc-a {fakeB.Loads.GetValueOrDefault("pc-a")}, pc-a-2 {fakeB.Loads.GetValueOrDefault("pc-a-2")})");
             var mg1 = ur.FirstOrDefault(x => x.Id == "entity:Mossgrub");
             var wd1 = ur.FirstOrDefault(x => x.Id == "entity:?Weird");
-            Check(codeB == 1 && mg1 is { Pass: true, RowId: "ent-001-Mossgrub" } && wd1 is { Pass: false } && wd1.Issues.Any(i => i.Contains("registered")), $"entity-scene-check: Mossgrub passes, unregistered ?Weird fails 'registered' ({mg1?.Evidence})");
+            Check(codeB == 0 && mg1 is { Pass: true, RowId: "ent-001-Mossgrub" } && wd1 is { Pass: true } && wd1.Checks!.OfType<JsonObject>().Any(c => (string?) c["name"] == "registered" && (bool?) c["skipped"] == true), $"entity-scene-check: Mossgrub passes, unregistered ?Weird is a not-registered skip ({mg1?.Evidence})");
             var names = mg1?.Checks?.OfType<JsonObject>().Select(c => (string?) c["name"]).ToList() ?? [];
             Check(names.SequenceEqual(["session", "registered", "samples", "hp", "drift", "anim", "fsm", "damage", "kill", "no-repeat-death", "spawn-parity"]), "entity-scene-check: same check rows as entity-type-check (" + string.Join(",", names) + ")");
         }

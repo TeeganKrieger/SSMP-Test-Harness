@@ -94,7 +94,9 @@ internal sealed class FsmCommands {
         var ssmpId = req.Int("ssmpId");
         if (ssmpId.HasValue) {
             var map = _plugin.Ssmp.EntityMap();
-            return map.Where(kv => kv.Value.id == ssmpId.Value && kv.Key != null)
+            // role=host|client picks the original / SSMP's copy explicitly (the original of a non-scene-host is inactive but its FSM stays enabled).
+            var wantRole = req.Str("role");
+            return map.Where(kv => kv.Value.id == ssmpId.Value && kv.Key != null && (wantRole == null || kv.Value.role == wantRole))
                        .Select(kv => kv.Key).OrderByDescending(g => g.activeInHierarchy).FirstOrDefault() ??
                    throw new HarnessException("not_found", $"No SSMP entity with ssmpId {ssmpId}");
         }
