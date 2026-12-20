@@ -113,7 +113,9 @@ public static class Engage {
 
     /// <summary>Some brain FSM now has a different active state than in the baseline snapshot of the entity.</summary>
     private static bool FsmStateChanged(JsonObject e, JsonObject baseline) {
-        if (e["fsmStates"] is not JsonObject now || baseline["fsmStates"] is not JsonObject before) return false;
+        // fsmStatesByPath ("path [fsm]") tells two FSMs of the same name apart; older plugins only have fsmStates (by FSM name).
+        var key = e["fsmStatesByPath"] is JsonObject && baseline["fsmStatesByPath"] is JsonObject ? "fsmStatesByPath" : "fsmStates";
+        if (e[key] is not JsonObject now || baseline[key] is not JsonObject before) return false;
         foreach (var (name, v) in now) if (before[name] is { } was && (string?) was != (string?) v) return true;
         return false;
     }

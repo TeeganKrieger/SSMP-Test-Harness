@@ -23,7 +23,7 @@ internal sealed class EntityCommands {
             List);
         d.RegisterSync("entities/damage",
             "Hit an entity. Target: instanceId | ssmpId | path | name (substring, first match). " +
-            "Args: amount=1, attackType=Nail, method=hit|takeDamage|extra, direction=0, fromHero=true, ignoreInvulnerable=false.",
+            "Args: amount=1, attackType=Nail, method=hit|takeDamage|extra, direction=0, fromHero=true, ignoreInvulnerable=false, ignoreBlock (default: = ignoreInvulnerable).",
             Damage);
     }
 
@@ -71,7 +71,7 @@ internal sealed class EntityCommands {
     }
 
     private static readonly System.Text.RegularExpressions.Regex IdleState = new(
-        @"^\s*(idle|dormant|in roof|roof|pre[- ]?(fight|battle)|inactive|sleep(ing)?|asleep|init|wait(ing)?( for.*)?|rest|pause[d]?|none|dummy|hidden|disabled)\s*$",
+        @"^\s*(away|idle( \d+)?|dormant.*|in roof|roof|pre[- ]?(fight|battle).*|inactive|sleep.*|asleep|init.*|wait(ing)?( for.*)?|rest|resting|pause[d]?|none|dummy|hidden|hiding|hibernat.*|disabled)\s*$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private static readonly System.Text.RegularExpressions.Regex BrainName = new(
@@ -113,13 +113,26 @@ internal sealed class EntityCommands {
         // out of its idle/dormant state. Effect/helper FSMs (Protect From Below, Control Invincible Effect, Death, ...) are ignored.
         var brains = BrainFsms(go);
         if (brains.Count > 0) {
+            // fsmStates: by FSM name (backward compatible; a second FSM of the same name gets " (2)" instead of overwriting the first);
+            // fsmStatesByPath: "gameobject path [fsm name]" -> state, unambiguous (two 'Control' FSMs: boss + Boss Scene).
             var states = new JObject();
-            foreach (var f in brains) states[f.FsmName] = f.ActiveStateName ?? "";
+            var byPath = new JObject();
+            foreach (var f in brains) {
+                var nm = f.FsmName ?? "";
+                var key = nm;
+                for (var i = 2; states.ContainsKey(key); i++) key = $"{nm} ({i})";
+                states[key] = f.ActiveStateName ?? "";
+                byPath[$"{PathOf(f.transform)} [{nm}]"] = f.ActiveStateName ?? "";
+            }
+
             obj["fsmStates"] = states;
-            var main = brains[0];
+            obj["fsmStatesByPath"] = byPath;
+            // The boss's own Control FSM = the brain on the HealthManager's object (Control preferred); a parent's FSM (Boss Scene 'Control') only as a fallback.
+            var main = brains.Where(f => f.gameObject == go).FirstOrDefault() ?? brains[0];
             var st = main.ActiveStateName ?? "";
             obj["controlState"] = st;
             obj["controlFsm"] = main.FsmName;
+            obj["controlPath"] = PathOf(main.transform);
             obj["fightActive"] = go.activeInHierarchy && !hm.isDead && brains.Any(f => { var n = f.ActiveStateName ?? ""; return n.Length > 0 && !IdleState.IsMatch(n); });
         }
 
@@ -368,6 +381,8 @@ internal sealed class EntityCommands {
             Direction = req.Float("direction") ?? 0f,
             IsFirstHit = true,
             IgnoreInvulnerable = req.Bool("ignoreInvulnerable") ?? false,
+            // A blocking / invincible boss (lostlace sat invincible at hp 1348) blocks hits unless IgnoreBlock is set too; follows ignoreInvulnerable unless given.
+            IgnoreBlock = req.Bool("ignoreBlock") ?? (req.Bool("ignoreInvulnerable") ?? false),
             IsHeroDamage = fromHero,
             IsManualTrigger = true
         };
