@@ -682,6 +682,10 @@ internal sealed class NavigationCommands {
         }
 
         var startScene = SceneMapCommands.ActiveSceneName();
+        // The scene change destroys the gate object (its native .name then throws): capture everything we report before the transition.
+        var gateNameCaptured = gate.name;
+        var gateTargetScene = gate.targetScene;
+        var gateEntryPoint = gate.entryPoint;
         var b = SceneMapCommands.BoundsOf(gate);
         var side = gate.GetGatePosition();
         var outcome = new Outcome();
@@ -739,15 +743,15 @@ internal sealed class NavigationCommands {
         string? fallbackNote = null;
         if (SceneMapCommands.ActiveSceneName() == startScene && !Leaving() && (req.Bool("fallback") ?? true)) {
             var gm = GameManager.UnsafeInstance;
-            if (string.IsNullOrEmpty(gate.targetScene) || gm == null) {
+            if (string.IsNullOrEmpty(gateTargetScene) || gm == null) {
                 fallbackNote = "no scene/load fallback: the gate has no known target scene";
             } else if (!_plugin.Settings.AllowCheats.Value) {
                 fallbackNote = "no scene/load fallback: AllowCheats is disabled";
             } else {
                 exitMethod = "scene-load-fallback";
-                fallbackNote = $"walk failed ({outcome.Reason}); transitioned to {gate.targetScene} via {gate.entryPoint}";
+                fallbackNote = $"walk failed ({outcome.Reason}); transitioned to {gateTargetScene} via {gateEntryPoint}";
                 gm.BeginSceneTransition(new GameManager.SceneLoadInfo {
-                    SceneName = gate.targetScene, EntryGateName = gate.entryPoint ?? "", EntryDelay = 0f,
+                    SceneName = gateTargetScene, EntryGateName = gateEntryPoint ?? "", EntryDelay = 0f,
                     Visualization = GameManager.SceneLoadVisualizations.Default, PreventCameraFadeOut = false,
                     WaitForSceneTransitionCameraFade = true, AlwaysUnloadUnusedAssets = false, IsFirstLevelForPlayer = false
                 });
@@ -755,7 +759,7 @@ internal sealed class NavigationCommands {
                 yield return null;
                 while (!req.Cancelled && Time.realtimeSinceStartup < fbDeadline) {
                     var h = HeroController.UnsafeInstance;
-                    if (SceneMapCommands.ActiveSceneName() == gate.targetScene && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene && h != null) break;
+                    if (SceneMapCommands.ActiveSceneName() == gateTargetScene && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene && h != null) break;
                     yield return null;
                 }
             }
@@ -766,13 +770,13 @@ internal sealed class NavigationCommands {
         var result = new JObject {
             ["exitMethod"] = exitMethod,
             ["fallbackNote"] = fallbackNote,
-            ["gate"] = gate.name,
+            ["gate"] = gateNameCaptured,
             ["side"] = side.ToString(),
             ["fromScene"] = startScene,
             ["scene"] = scene,
             ["sceneChanged"] = scene != startScene,
-            ["expectedScene"] = gate.targetScene,
-            ["expectedGate"] = gate.entryPoint,
+            ["expectedScene"] = gateTargetScene,
+            ["expectedGate"] = gateEntryPoint,
             ["walk"] = outcome.Reason,
             ["jumps"] = outcome.Jumps,
             ["climbs"] = outcome.Climbs,
@@ -781,7 +785,7 @@ internal sealed class NavigationCommands {
         };
         if (scene == startScene) {
             throw new HarnessException(outcome.Reason == "timeout" ? "timeout" : "stuck",
-                $"Did not leave {startScene} through {gate.name}: {outcome.Reason}", result);
+                $"Did not leave {startScene} through {gateNameCaptured}: {outcome.Reason}", result);
         }
 
         req.Result = result;
