@@ -22,8 +22,15 @@ internal sealed class GameCommands {
     public void Register(CommandDispatcher d) {
         d.RegisterSync("status", "Game, scene, hero, SSMP and harness state.", _ => Status());
         d.Register("scene/load",
-            "Transition to a scene. Args: scene, gate?, x?, y?, wait=true, method=transition|changeToScene.",
+            "Transition to a scene. Args: scene, gate?, x?, y?, wait=true, method=transition|changeToScene. An empty gate defaults to left1 (the game falls back to the first " +
+            "available transition point when it is missing): with NO entry gate the game never runs the hero's EnterScene and the hero stays uncontrollable (acceptingInput false) forever. " +
+            "After arriving, a hero that still does not accept input (and is not on a bench / in a cutscene) is given control back (hero/regain-control logic).",
             SceneLoad);
+        d.RegisterSync("hero/regain-control",
+            "Give a stuck hero control back (acceptingInput false although in gameplay: no entry gate, interrupted interaction). Does nothing while dead, transitioning, " +
+            "on a bench, paused or in a cutscene. Calls HeroController.RegainControl + AcceptInput, resets a stale WAITING_TO_ENTER_LEVEL/ENTERING state to WAITING_TO_TRANSITION " +
+            "when no scene transition is running. Refuses while control is deliberately relinquished (cutscene/dialogue) unless force=true. Returns before/after hero status and the steps taken.",
+            r => RegainControl(r.Bool("force") ?? false));
         d.RegisterSync("hero/position", "Get the hero position; with x,y set it. Args: x?, y?, snapCamera=true.",
             HeroPosition);
         d.RegisterSync("hero/set",
@@ -196,7 +203,8 @@ internal sealed class GameCommands {
     private IEnumerator SceneLoad(CommandRequest req) {
         RequireCheats();
         var scene = req.RequireStr("scene");
-        var gate = req.Str("gate") ?? "";
+        var gate = req.Str("gate");
+        if (string.IsNullOrEmpty(gate)) gate = "left1";
         var x = req.Float("x");
         var y = req.Float("y");
         var wait = req.Bool("wait") ?? true;
@@ -250,7 +258,59 @@ internal sealed class GameCommands {
             SetHeroPosition(RequireHero(), x.Value, y.Value, true);
         }
 
-        req.Result = new JObject { ["from"] = from, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
+        // Entering through a gate normally ends with control; if the hero still does not accept input, hand it back (see hero/regain-control).
+        JObject? regained = null;
+        var gameplay = gm.IsGameplayScene();
+        if (gameplay) {
+            var until = Time.realtimeSinceStartup + 6f;
+            var hc0 = HeroController.UnsafeInstance;
+            while (!req.Cancelled && hc0 != null && !hc0.acceptingInput && Time.realtimeSinceStartup < until) yield return null;
+            if (hc0 != null && !hc0.acceptingInput) regained = RegainControl(false);
+        }
+
+        req.Result = new JObject { ["from"] = from, ["scene"] = CurrentScene(), ["hero"] = HeroStatus(), ["regainedControl"] = regained };
+    }
+
+    /// <summary>Gives a stuck hero control back. Safe to call anywhere: it refuses (reports why) while the hero is dead, in a transition, sitting, paused or in a cutscene.</summary>
+    private JObject RegainControl(bool force) {
+        var gm = GM.UnsafeInstance;
+        var hc = HeroController.UnsafeInstance;
+        var result = new JObject { ["before"] = HeroStatus() };
+        var steps = new JArray();
+        result["steps"] = steps;
+        string? refused = null;
+        if (gm == null || hc == null) refused = "no game manager / hero";
+        else if (hc.cState != null && hc.cState.dead) refused = "hero is dead";
+        else if (gm.IsInSceneTransition) refused = "scene transition running";
+        else if (gm.GameState != GameState.PLAYING) refused = "game state " + gm.GameState;
+        else if (gm.IsGamePaused()) refused = "paused";
+        else if (PlayerData.instance != null && PlayerData.instance.atBench) refused = "sitting on a bench (press a direction to stand up)";
+        else if (!force && hc!.controlReqlinquished) refused = "control is relinquished (cutscene/dialogue); force=true overrides";
+        if (refused != null) {
+            result["refused"] = refused;
+            return result;
+        }
+
+        var h = hc!;
+        try {
+            if (h.acceptingInput) { steps.Add("already accepting input"); result["after"] = HeroStatus(); return result; }
+            if (h.transitionState != HeroTransitionState.WAITING_TO_TRANSITION) {
+                h.transitionState = HeroTransitionState.WAITING_TO_TRANSITION;
+                steps.Add("transitionState -> WAITING_TO_TRANSITION");
+            }
+
+            if (h.cState != null && h.cState.transitioning) { h.cState.transitioning = false; steps.Add("cState.transitioning -> false"); }
+            if (!h.isHeroInPosition) { h.isHeroInPosition = true; steps.Add("isHeroInPosition -> true"); }
+            h.RegainControl();
+            steps.Add("RegainControl()");
+            if (!h.acceptingInput) { h.AcceptInput(); steps.Add("AcceptInput()"); }
+        } catch (Exception e) {
+            steps.Add("failed: " + e.GetType().Name + ": " + e.Message);
+        }
+
+        result["after"] = HeroStatus();
+        result["regained"] = h.acceptingInput;
+        return result;
     }
 
     // Hero ------------------------------------------------------------------------------------------------------------

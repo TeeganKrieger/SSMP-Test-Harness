@@ -30,6 +30,10 @@
         { "path": "result.hero.atBench", "op": "ne", "value": true },
         { "path": "result.hero.acceptingInput", "value": true }
       ], "timeoutMs": 8000, "intervalMs": 250 },
+    // Gameplay scene, hero idle (WAITING_TO_TRANSITION) but acceptingInput stays false: the game never gave control back (a scene loaded with no entry gate, an
+    // interrupted interaction). /unstick does nothing then (no transition to recover). hero/regain-control calls HeroController.RegainControl/AcceptInput.
+    { "do": "call", "on": "${param.on}", "command": "hero/regain-control", "name": "${param.on}: hero not accepting input: regain control",
+      "if": [ { "path": "${param._}ctl", "op": "notExists" } ], "optional": true },
     { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: hero still not controllable (transition ${${param._}st.result.hero.transitionState}): /unstick",
       "if": [ { "path": "${param._}ctl", "op": "notExists" }, { "path": "${param._}st.result.ssmp.present", "op": "ne", "value": false } ],
       "args": { "text": "/unstick" }, "optional": true },
