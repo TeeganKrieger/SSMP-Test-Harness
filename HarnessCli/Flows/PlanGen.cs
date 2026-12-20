@@ -406,7 +406,9 @@ internal static class PlanGen {
                 var start = new JsonObject {
                     ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["bossId"] = id, ["world"] = world, ["god"] = "true", ["serverReset"] = (resetId.Length > 0 || !string.IsNullOrEmpty(flag) || enc.Length > 0) ? "true" : "false",
                     ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
-                    ["controllableTimeoutMs"] = waitMs.ToString()
+                    ["controllableTimeoutMs"] = waitMs.ToString(),
+                    // One shared server: /worlddata needs the server host's admin rights; pair B's host is only a client of it.
+                    ["admin"] = all[0]
                 };
                 if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
                 if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
@@ -422,7 +424,7 @@ internal static class PlanGen {
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
                 if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) s3["vars"]!["defeatState"] = defState;
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
-                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true" };
+                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = all[0] };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
                 var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
                 foreach (var s in new[] { s1, s2, s3, s4 }) {
