@@ -397,19 +397,50 @@ internal sealed class CompanionController : ISpotPicker {
     private void UpdateGateGuard(float now, HeroController hc, bool transitioning) {
         _gateEscape = 0;
         var arrival = now < _guardUntil;
+        // from the /tp until the arrival in the new scene: the arrival spot can be inside the gate the host came through, and the game takes it on the first frame
+        var pending = now - _crossTpAt < 20f && _tpScene == _scene;
         if (arrival && !transitioning) {
             RefreshGateRects(false);
             var p = hc.transform.position;
             _gateEscape = GateZone.EscapeDir(p.x, p.y, _gateRects, _gateRectCount, 1.5f);
+            // walking out did not work in the s30 re-check (43 guard events at the same x): put the hero out of the zone, after a moment to settle
+            if (_gateEscape != 0 && now - _guardStartedAt > 0.6f && !_gateMoved) {
+                _gateMoved = true;
+                MoveOutOfGate(hc, _gateEscape);
+            }
         }
 
-        // while the companion arrived inside a gate zone the game must not take the gate (only this game process)
-        var want = arrival && _gateEscape != 0;
+        // only this game process: while arriving inside a gate zone the game must not take the gate
+        var want = pending || (arrival && _gateEscape != 0);
         if (want != _gateBlockOwned) {
             TransitionPoint.IsTransitionBlocked = want;
             _gateBlockOwned = want;
-            if (want) _plugin.Events.AddState("companion.gate_guard", new JObject { ["scene"] = _scene, ["x"] = Math.Round(hc.transform.position.x, 2), ["y"] = Math.Round(hc.transform.position.y, 2), ["escapeDir"] = _gateEscape });
+            if (want && !_gateLogged) {
+                _gateLogged = true;
+                _plugin.Events.AddState("companion.gate_guard", new JObject { ["scene"] = _scene, ["x"] = Math.Round(hc.transform.position.x, 2), ["y"] = Math.Round(hc.transform.position.y, 2), ["escapeDir"] = _gateEscape, ["pending"] = pending });
+            }
         }
+    }
+
+    private string? _tpScene;
+    private float _guardStartedAt;
+    private bool _gateMoved, _gateLogged;
+
+    private void MoveOutOfGate(HeroController hc, int dir) {
+        var p = hc.transform.position;
+        foreach (var d in new[] { 3f, 4.5f, 6f, 8f, 10f }) {
+            var x = p.x + dir * d;
+            var floor = SceneMapCommands.NearestFloor(x, p.y, 3f, 6f);
+            if (floor == null) continue;
+            var y = floor.Value + _feetOff + 0.05f;
+            if (InGateZone(x, y) || GameCommands.HeroSpotProblem(hc, x, y) != null) continue;
+            if (SceneMapCommands.Hazards(new Bounds(new Vector3(x, floor.Value + 1.2f, 0f), new Vector3(2.5f, 3.5f, 100f))).Count > 0) continue;
+            GameCommands.SetHeroPosition(hc, x, y, true);
+            _plugin.Events.AddState("companion.gate_moved_out", new JObject { ["scene"] = _scene, ["from"] = Math.Round(p.x, 2), ["to"] = Math.Round(x, 2) });
+            return;
+        }
+
+        _plugin.Events.AddState("companion.gate_moved_out", new JObject { ["scene"] = _scene, ["from"] = Math.Round(p.x, 2), ["failed"] = "no safe spot" });
     }
 
     private float _blackAt;
@@ -425,7 +456,7 @@ internal sealed class CompanionController : ISpotPicker {
         _exitKnown = false;
         _hostPresent = _prevHostPresent = false;
         _gateAt = -100f;
-        if (now - _crossTpAt < 25f) _guardUntil = now + 8f;
+        if (now - _crossTpAt < 25f) { _guardUntil = now + 8f; _guardStartedAt = now; _gateMoved = false; _gateLogged = false; }
         _directClear = false;
         _entityAt = -100f;
     }
@@ -680,6 +711,7 @@ internal sealed class CompanionController : ISpotPicker {
                 if (!_haveRemote || string.IsNullOrEmpty(_remote.Name)) return;
                 _plugin.Ssmp.SubmitChat("/tp " + _remote.Name);
                 _crossTpAt = now;
+                _tpScene = _scene;
                 TpCommands++;
                 data["player"] = _remote.Name;
             } else {

@@ -314,7 +314,8 @@ internal sealed class CompanionBrain {
 
         if (o.Locked && !o.AtBench && !o.Transitioning && !o.Paused) {
             // the game waits for Bind (death respawn in the tutorial, start of a new game): press it after a human-like pause
-            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && o.SilkForBind && !o.InteractNear;
+            // no silk check: the tutorial's locked respawn waits for Bind even with an empty spool (s30 re-check: silk 0/9, Bind released it)
+            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && !o.InteractNear;
             ReleaseAll(keepBind: true);
             if (Await.Update(now, true, wants, _rng)) _bind.Tap(now, AwaitInputGate.HoldSeconds, 0f);
             i.Cast = _bind.Held(now);
