@@ -19,6 +19,7 @@ internal sealed class EntityCommands {
     public void Register(CommandDispatcher d) {
         d.RegisterSync("entities",
             "List HealthManager entities in loaded scenes. Args: includeInactive=false, includeDead=true, name? (case-insensitive; a name equal to an object name (ignoring (Clone)) selects ONLY those objects, otherwise substring), exact=false (force whole-name match), " +
+            "Every entity carries live (true = the copy simulated/shown on this player: the clone on a client, the original on the scene host; false = the stale twin): lookups by ssmpId/name must use live=true. " +
             "details=false (components, fsms, parent, baseName per entity), spawns=false (with details: what the entity can summon: FSM spawn/fling/create actions with fsm, state, action, prefab, mechanism).",
             List);
         d.RegisterSync("entities/damage",
@@ -28,11 +29,7 @@ internal sealed class EntityCommands {
     }
 
     /// <summary>"X(Clone)(Clone)" -> "X": SSMP's client-side copies carry the (Clone) suffix.</summary>
-    internal static string StripClone(string n) {
-        n = n.Trim();
-        while (n.EndsWith("(Clone)", StringComparison.Ordinal)) n = n.Substring(0, n.Length - 7).TrimEnd();
-        return n;
-    }
+    internal static string StripClone(string n) => SSMPTestHarness.Shared.EntityLive.StripClone(n);
 
     /// <summary>
     /// true = only objects whose name (without (Clone)) equals the filter, case-insensitive. Chosen when exact=true was given, or when such
@@ -282,6 +279,8 @@ internal sealed class EntityCommands {
             list.Add(d);
         }
 
+        MarkLive(list);
+
         // Previously seen entities (matching the filter) whose objects no longer exist: destroyed, typically killed.
         var destroyed = new JArray();
         if (includeDead) {
@@ -308,6 +307,23 @@ internal sealed class EntityCommands {
         };
         if (destroyed.Count > 0) result["destroyed"] = destroyed;
         return result;
+    }
+
+    /// <summary>
+    /// "live" on every listed entity: true for the copy that is simulated/shown on this player (the clone on a client, the original on the scene host); false for the stale twin
+    /// (deactivated original with an old hp). Copies of one ssmpId compete (<see cref="SSMPTestHarness.Shared.EntityLive.Rank"/>); entities without ssmpId are live when active.
+    /// A lookup by ssmpId or name takes the entry with live=true.
+    /// </summary>
+    private void MarkLive(JArray list) {
+        var liveRole = SSMPTestHarness.Shared.EntityLive.LiveRole(SafeSceneHost());
+        foreach (var e in list.OfType<JObject>()) e["live"] = e["ssmpId"] == null && (bool?) e["active"] != false;
+        foreach (var g in list.OfType<JObject>().Where(e => e["ssmpId"] != null).GroupBy(e => (int) e["ssmpId"]!)) {
+            // the entity root first (health managers on sub-parts share the id), then the best-ranked copy
+            var best = g.OrderByDescending(e => (bool?) e["ssmpRoot"] != false)
+                .ThenBy(e => SSMPTestHarness.Shared.EntityLive.Rank((bool?) e["active"] != false, (string?) e["ssmpRole"], liveRole)).First();
+            var bestRank = SSMPTestHarness.Shared.EntityLive.Rank((bool?) best["active"] != false, (string?) best["ssmpRole"], liveRole);
+            foreach (var e in g) e["live"] = SSMPTestHarness.Shared.EntityLive.Rank((bool?) e["active"] != false, (string?) e["ssmpRole"], liveRole) == bestRank && (bool?) e["ssmpRoot"] == (bool?) best["ssmpRoot"];
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex BattleDone = new(
@@ -364,8 +380,8 @@ internal sealed class EntityCommands {
             // The live object is the clone ("client" role) on every player but the scene host and the original ("host" role) on the scene host. Active objects first, then the
             // preferred role: a dead clone is still preferred over the inactive original (hitting that one is what hit 'Lilypad Fly' instead of the clone). The other role's
             // object is used only when it is active; an inactive other-role object is never hit.
-            var preferred = SafeSceneHost() == true ? "host" : "client";
-            var matches = found.OrderByDescending(x => x.h.gameObject.activeInHierarchy).ThenByDescending(x => x.role == preferred);
+            var preferred = SSMPTestHarness.Shared.EntityLive.LiveRole(SafeSceneHost());
+            var matches = found.OrderBy(x => SSMPTestHarness.Shared.EntityLive.Rank(x.h.gameObject.activeInHierarchy, x.role, preferred));
             var pick = matches.FirstOrDefault();
             if (pick.h == null) throw new HarnessException("not_found", $"No entity with ssmpId {ssmpId}");
             if (!pick.h.gameObject.activeInHierarchy && pick.role != preferred)

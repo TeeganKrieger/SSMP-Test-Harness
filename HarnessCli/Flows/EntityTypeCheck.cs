@@ -199,7 +199,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             }
 
             // The entity root first (health managers on sub-parts share the id), then a live object, a destroyed record last.
-            var pick = byId.OrderByDescending(e => (bool?) e["ssmpRoot"] != false).ThenByDescending(e => (bool?) e["destroyed"] != true).ThenByDescending(e => (bool?) e["active"] == true).FirstOrDefault();
+            var pick = byId.OrderByDescending(e => (bool?) e["ssmpRoot"] != false).ThenByDescending(e => (bool?) e["destroyed"] != true).ThenBy(e => EntityPick.Key(e)).ThenByDescending(e => (bool?) e["active"] == true).FirstOrDefault();
             if (pick != null) return pick;
         }
 
@@ -208,9 +208,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
 
     /// <summary>Name filter that matches both objects of an entity: the original and SSMP's "(Clone)".</summary>
     internal static string BaseName(string? n) {
-        n = (n ?? "").Trim();
-        while (n.EndsWith("(Clone)", StringComparison.Ordinal)) n = n[..^7].TrimEnd();
-        return n;
+        return SSMPTestHarness.Shared.EntityLive.StripClone(n);
     }
 
     internal static bool IsDead(JsonObject? e) => e == null || (bool?) e["isDead"] == true || (bool?) e["active"] == false || (bool?) e["destroyed"] == true;

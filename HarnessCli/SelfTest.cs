@@ -39,6 +39,7 @@ public static class SelfTest {
         EngageTests();
         KillJudgeTests();
         LateJoinTests();
+        LiveCopyTests();
         NotSyncedTests();
         TypeBucketTests();
         OverrideDirs();
@@ -145,6 +146,34 @@ public static class SelfTest {
             var sKey = c.PlayerData.Values.First(f => f.Merge == "session" && f.Type == "bool").Name;
             Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("world", sKey, true, false, c).expected == false, "late join: session flag expects the server value");
         }
+    }
+
+    /// <summary>Data of the s23 flow-boss-hp-sync report (Last Judge, 052258-826): on the client the deactivated original (hp 1260, isDead) is listed BEFORE the live clone (hp 1259), both ssmpId 53108.</summary>
+    private const string LastJudgeClient = """
+        {"result":{"entities":[
+          {"instanceId":1424784,"name":"Last Judge","path":"Boss Scene/Last Judge","active":false,"hp":1260,"initHp":1260,"isDead":true,"ssmpId":53108,"ssmpRole":"host","ssmpRoot":true},
+          {"instanceId":-648898,"name":"Last Judge(Clone)","path":"Last Judge(Clone)","active":true,"hp":1259,"initHp":1260,"isDead":false,"ssmpId":53108,"ssmpRole":"client","ssmpRoot":true}],"isSceneHost":false}}
+        """;
+
+    private static void LiveCopyTests() {
+        var client = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!;
+        var ents = client["result"]!["entities"]!;
+        Check(HarnessCli.Scenario.JsonPath.Select(client, "result.entities[?ssmpId=53108].hp")?.ToString() == "1259", "live copy: a first-match ssmpId lookup on a client reads the live clone (1259), not the stale original (1260), even from an older plugin without the live field");
+        var withLive = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!;
+        var arr = (System.Text.Json.Nodes.JsonArray) withLive["result"]!["entities"]!;
+        arr[0]!["live"] = false; arr[1]!["live"] = true;
+        Check(HarnessCli.Scenario.JsonPath.Select(withLive, "result.entities[?ssmpId=53108].hp")?.ToString() == "1259", "live copy: the plugin's live flag decides");
+        arr[0]!["live"] = true; arr[1]!["live"] = false; // flag beats the active heuristic
+        Check(HarnessCli.Scenario.JsonPath.Select(withLive, "result.entities[?ssmpId=53108].hp")?.ToString() == "1260", "live copy: live=true entry is taken whatever its position or state");
+        Check((string?) HarnessCli.Flows.EntityPick.BySsmpId(ents, "53108")?["name"] == "Last Judge(Clone)" && (string?) HarnessCli.Flows.EntityPick.ByName(ents, "Last Judge")?["name"] == "Last Judge(Clone)", "live copy: EntityPick finds the clone by ssmpId and by the name without (Clone)");
+        var bothActive = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!["result"]!["entities"]!;
+        bothActive[0]!["active"] = true;
+        Check((string?) HarnessCli.Flows.EntityPick.BySsmpId(bothActive, "53108", false)?["name"] == "Last Judge(Clone)" && (string?) HarnessCli.Flows.EntityPick.BySsmpId(bothActive, "53108", true)?["name"] == "Last Judge" && (string?) HarnessCli.Flows.EntityPick.BySsmpId(ents, "53108", true)?["name"] == "Last Judge(Clone)", "live copy: with both active the scene host takes the original and a client the clone; a deactivated original never wins");
+        Check(HarnessCli.Flows.EntityPick.BySsmpId(ents, "1") == null && HarnessCli.Flows.EntityPick.Live([]) == null, "live copy: nothing listed = null");
+        Check(SSMPTestHarness.Shared.EntityLive.StripClone("Skull King(Clone)") == "Skull King" && SSMPTestHarness.Shared.EntityLive.StripClone("Skull King(Clone)(Clone)") == "Skull King" && SSMPTestHarness.Shared.EntityLive.StripClone(" Skull King (Clone)") == "Skull King", "entity names: (Clone) suffixes are stripped");
+        Check(SSMPTestHarness.Shared.EntityLive.SameName("Skull King(Clone)", "skull king") && !SSMPTestHarness.Shared.EntityLive.SameName("Skull King Behaviour", "Skull King"), "entity names: Skull King(Clone) is Skull King, a longer name is not");
+        Check(SSMPTestHarness.Shared.EntityLive.RemoveCloneMarkers("Boss Scene/Spawn(Clone)/Part") == "Boss Scene/Spawn/Part", "entity names: clone markers inside paths are removed for twin lookups");
+        Check(SSMPTestHarness.Shared.EntityLive.Rank(true, "client", "client") < SSMPTestHarness.Shared.EntityLive.Rank(true, "host", "client") && SSMPTestHarness.Shared.EntityLive.Rank(true, "host", "client") < SSMPTestHarness.Shared.EntityLive.Rank(false, "client", "client") && SSMPTestHarness.Shared.EntityLive.LiveRole(true) == "host" && SSMPTestHarness.Shared.EntityLive.LiveRole(false) == "client", "entity rank: live role active < other role active < inactive; scene host = original, client = clone");
     }
 
     private static void KillJudgeTests() {

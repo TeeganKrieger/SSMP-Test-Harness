@@ -43,7 +43,7 @@ internal sealed class SpawnParity {
         return Hx.Ok(r) ? (Hx.R(r)?["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList() : [];
     }
 
-    private static string NoClone(string? x) => (x ?? "").Replace("(Clone)", "").Trim();
+    private static string NoClone(string? x) => SSMPTestHarness.Shared.EntityLive.RemoveCloneMarkers(x);
 
     private async Task Poll(bool baseline) {
         var pending = new List<(string inst, long id, Seen seen, string? ssmpId)>();

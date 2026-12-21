@@ -103,7 +103,7 @@ public static class JsonPath {
             }
 
             if (matches.Count == 0) return false;
-            node = matches[0];
+            node = PreferLive(matches);
             return true;
         }
 
@@ -116,6 +116,19 @@ public static class JsonPath {
         }
 
         return ApplyMember(ref node, inner);
+    }
+
+    /// <summary>
+    /// First match, except for entity lists: SSMP lists the stale deactivated original and the live "(Clone)" under one ssmpId, so a first-match lookup read the stale hp. When the
+    /// matches carry the plugin's live flag the live one wins; against an older plugin an ssmpId entry that is active wins over an inactive one.
+    /// </summary>
+    private static JsonNode? PreferLive(List<JsonNode?> matches) {
+        if (matches.Count < 2) return matches[0];
+        var objs = matches.OfType<JsonObject>().ToList();
+        if (objs.Count != matches.Count) return matches[0];
+        if (objs.Any(o => o.ContainsKey("live"))) return objs.FirstOrDefault(o => o["live"] is JsonValue v && v.TryGetValue<bool>(out var b) && b) ?? matches[0];
+        if (objs.All(o => o.ContainsKey("ssmpId") && o.ContainsKey("active"))) return objs.FirstOrDefault(o => (bool?) o["active"] != false) ?? matches[0];
+        return matches[0];
     }
 
     private static (string key, string op, string expected) ParseFilter(string expr) {

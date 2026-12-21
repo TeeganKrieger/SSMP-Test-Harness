@@ -57,7 +57,7 @@ public static class Unstick {
             await Task.Delay(500, ct);
         }
 
-        var boss = ents.OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).OrderByDescending(e => (bool?) e["active"] != false).ThenByDescending(e => Hx.Num(e["initHp"]) ?? 0).First();
+        var boss = ents.OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).OrderBy(e => EntityPick.Key(e)).ThenByDescending(e => Hx.Num(e["initHp"]) ?? 0).First();
         var path = (string?) boss["controlPath"] ?? (string?) boss["path"] ?? "";
         var fsmName = (string?) boss["controlFsm"] ?? "Control";
         lines.Add($"unstick: {boss["name"]} still alive after {graceMs} ms: hp={boss["hp"]} dying={boss["dying"]} invincible={boss["invincible"]} control={boss["controlState"]} ({path} [{fsmName}])");

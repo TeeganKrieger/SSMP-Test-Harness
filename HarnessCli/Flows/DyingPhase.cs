@@ -31,7 +31,7 @@ public static class DyingPhase {
     private static Look LookOf(JsonArray ents, ISet<string> endStates) {
         var live = ents.OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).ToList();
         if (live.Count == 0) return new Look(true, false, false, null);
-        var main = live.OrderByDescending(e => (bool?) e["active"] != false).ThenByDescending(e => Hx.Num(e["initHp"]) ?? 0).First();
+        var main = live.OrderBy(e => EntityPick.Key(e)).ThenByDescending(e => Hx.Num(e["initHp"]) ?? 0).First();
         var st = (string?) main["controlState"];
         var done = live.Any(e => endStates.Contains((string?) e["controlState"] ?? "\0"));
         return new Look(done, (bool?) main["dying"] == true, live.Any(e => (bool?) e["invincible"] == true && (bool?) e["active"] != false), st);
