@@ -1,0 +1,13 @@
+{
+  "description": "s23 X3 (hand written): the Savage Beastfly arena (Bone_East_08_boss_beastfly) is additively loaded by 'Boss Beastfly Loader' ONLY while quest 'Beastfly Hunt' is accepted, not completable and not completed (SceneAdditiveLoadConditional.questTests), and its 'Beastfly States/Active' child is activated by TestGameObjectActivator only while PlayerData.defeatedBoneFlyerGiantGolemScene == false. (The 'Boss Scene' Control FSM that sits in 'Defeated' belongs to the SONG GOLEM arena, defeatedSongGolem.) So: accept the quest, clear the flag, reload the scene without recipes (the additive load happens at scene load), walk into the arena. Restore with boss-restore (playerdata snapshot) + QuestCompletionData.SetData('Beastfly Hunt', {}) afterwards.",
+  "boss": "savagebeastfly-marrow",
+  "settleMs": 500,
+  "steps": [
+    { "command": "reflect/call", "name": "accept quest Beastfly Hunt", "args": { "type": "PlayerData", "member": "instance.QuestCompletionData.SetData", "args": ["Beastfly Hunt", { "HasBeenSeen": true, "IsAccepted": true }] } },
+    { "command": "playerdata/set", "name": "arena not defeated", "args": { "values": { "defeatedBoneFlyerGiantGolemScene": false } } },
+    { "command": "scene/load", "name": "reload so the additive beastfly arena loads", "args": { "scene": "Bone_East_08", "gate": "left1", "noRecipes": true }, "timeoutMs": 90000 },
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "hero/set", "name": "walk into the arena", "args": { "x": 82, "y": 17.6, "snapToFloor": true } },
+    { "sleepMs": 3000 }
+  ]
+}
