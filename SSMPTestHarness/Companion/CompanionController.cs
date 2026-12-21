@@ -162,6 +162,7 @@ internal sealed class CompanionController : ISpotPicker {
     public JObject Stop(string reason) {
         var was = _active;
         _active = false;
+        if (_gateBlockOwned) { try { TransitionPoint.IsTransitionBlocked = false; } catch { /* best effort */ } _gateBlockOwned = false; }
         try {
             InputInjector.ClearOwned();
         } catch (Exception e) {
@@ -209,7 +210,7 @@ internal sealed class CompanionController : ISpotPicker {
             ["target"] = _target != null ? _target.gameObject.name : null, ["hostTravelling"] = _brain?.Motion.Travelling,
             ["hostIdleSeconds"] = _brain != null ? Math.Round(_brain.Motion.IdleSeconds, 1) : null,
             ["awaitPresses"] = _brain?.Await.Presses, ["lockedSeconds"] = _brain != null ? Math.Round(_brain.Await.LockedFor(Time.realtimeSinceStartup), 1) : null,
-            ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["trailPoints"] = _trail.Count, ["line"] = _statusLine,
+            ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["fader"] = GameCommands.FaderInfo(), ["blackFixes"] = _black.Fixes, ["trailPoints"] = _trail.Count, ["line"] = _statusLine,
             ["uptimeSeconds"] = _active ? Math.Round(Time.realtimeSinceStartup - _startedAt, 1) : null,
             ["options"] = new JObject {
                 ["aggressiveness"] = _params.Aggressiveness, ["teleport"] = _params.Teleport, ["wander"] = _params.Wander,
@@ -326,7 +327,7 @@ internal sealed class CompanionController : ISpotPicker {
         if (playing && !transitioning) {
             if (now - _directAt >= 0.2f) {
                 _directAt = now;
-                _directClear = _hostPresent && WalkableFromHero(_hostPos.x, _hostPos.y);
+                _directClear = (_hostPresent || _exitKnown) && WalkableFromHero(_hostPos.x, _hostPos.y);
             }
 
             if (now - _targetAt >= 0.4f) { _targetAt = now; ScanTargets(hc, heroPos); }
@@ -335,6 +336,8 @@ internal sealed class CompanionController : ISpotPicker {
         }
 
         FillObs(gm, hc, pd, now, playing, paused, transitioning, heroPos);
+        UpdateGateGuard(now, hc, transitioning);
+        CheckBlackScreen(now, gm, playing && !paused && !transitioning && _obs.Controllable && !_obs.Dead);
         _brain!.Tick(_obs, _intent);
         ApplyIntent(hc, gm);
         FlushGates(false);
@@ -352,6 +355,66 @@ internal sealed class CompanionController : ISpotPicker {
         }
     }
 
+    /// <summary>A fader left at black while the hero plays and is controllable: fade in and bring the HUD back (the companion's window must be watchable). Evidence in companion.black_screen events.</summary>
+    private void CheckBlackScreen(float now, GM gm, bool shouldSee) {
+        if (now - _blackAt < 0.5f) return;
+        _blackAt = now;
+        if (!_black.Update(now, shouldSee && GameCommands.FaderBlack(), shouldSee)) return;
+        try {
+            var info = GameCommands.FaderInfo();
+            ScreenFaderUtils.Fade(Color.black, new Color(0f, 0f, 0f, 0f), 0.4f);
+            GameCameras.SilentInstance?.HUDIn();
+            _plugin.Events.AddState("companion.black_screen", new JObject { ["scene"] = _scene, ["before"] = info, ["fixes"] = _black.Fixes });
+            _plugin.Log.LogWarning($"Companion: the screen stayed black while playing ({info}); faded in and asked for the HUD");
+        } catch (Exception e) {
+            _plugin.Log.LogWarning("Companion: black screen fix failed: " + e.Message);
+        }
+    }
+
+    // Gate zones: after a /tp the hero stands where the host stood, which may be inside the trigger of the gate the host just came through; the game then takes the gate back at once.
+    private int _gateEscape;
+    private float _crossTpAt = -100f, _guardUntil = -1f;
+    private bool _gateBlockOwned;
+    private (float, float, float, float)[] _gateRects = new (float, float, float, float)[16];
+    private int _gateRectCount;
+
+    private void RefreshGateRects(bool force) {
+        var now = Time.realtimeSinceStartup;
+        if (!force && now - _gateAt < 3f) return;
+        RefreshGates(force);
+        _gateRectCount = 0;
+        foreach (var b in _gateBounds) {
+            if (_gateRectCount >= _gateRects.Length) break;
+            _gateRects[_gateRectCount++] = (b.min.x, b.min.y, b.max.x, b.max.y);
+        }
+    }
+
+    private bool InGateZone(float x, float y, float margin = 2.5f) {
+        RefreshGateRects(false);
+        return GateZone.EscapeDir(x, y, _gateRects, _gateRectCount, margin) != 0;
+    }
+
+    private void UpdateGateGuard(float now, HeroController hc, bool transitioning) {
+        _gateEscape = 0;
+        var arrival = now < _guardUntil;
+        if (arrival && !transitioning) {
+            RefreshGateRects(false);
+            var p = hc.transform.position;
+            _gateEscape = GateZone.EscapeDir(p.x, p.y, _gateRects, _gateRectCount, 1.5f);
+        }
+
+        // while the companion arrived inside a gate zone the game must not take the gate (only this game process)
+        var want = arrival && _gateEscape != 0;
+        if (want != _gateBlockOwned) {
+            TransitionPoint.IsTransitionBlocked = want;
+            _gateBlockOwned = want;
+            if (want) _plugin.Events.AddState("companion.gate_guard", new JObject { ["scene"] = _scene, ["x"] = Math.Round(hc.transform.position.x, 2), ["y"] = Math.Round(hc.transform.position.y, 2), ["escapeDir"] = _gateEscape });
+        }
+    }
+
+    private float _blackAt;
+    private readonly ScreenBlackWatch _black = new();
+
     private void OnSceneChanged(string scene, float now) {
         _scene = scene;
         _trail.Clear();
@@ -362,6 +425,7 @@ internal sealed class CompanionController : ISpotPicker {
         _exitKnown = false;
         _hostPresent = _prevHostPresent = false;
         _gateAt = -100f;
+        if (now - _crossTpAt < 25f) _guardUntil = now + 8f;
         _directClear = false;
         _entityAt = -100f;
     }
@@ -375,6 +439,7 @@ internal sealed class CompanionController : ISpotPicker {
         o.Dead = hc.cState.dead;
         o.AtBench = pd.atBench;
         var gs = gm.GameState;
+        o.GateEscapeDir = _gateEscape;
         o.Locked = _ssmpConnected && (gs == GameState.PLAYING || gs == GameState.CUTSCENE) && !paused && !transitioning && !hc.cState.dead &&
                    (hc.controlReqlinquished || !hc.acceptingInput);
         o.SilkForBind = pd.silk >= BindCost();
@@ -550,9 +615,9 @@ internal sealed class CompanionController : ISpotPicker {
         _interactNear = SceneMapCommands.Interactables(new Bounds(heroPos, new Vector3(7f, 7f, 100f))).Count > 0;
     }
 
-    private void RefreshGates() {
+    private void RefreshGates(bool force = false) {
         var now = Time.realtimeSinceStartup;
-        if (now - _gateAt < 3f) return;
+        if (!force && now - _gateAt < 3f) return;
         _gateAt = now;
         _gateBounds.Clear();
         foreach (var g in SceneMapCommands.Gates()) _gateBounds.Add(SceneMapCommands.BoundsOf(g));
@@ -560,11 +625,11 @@ internal sealed class CompanionController : ISpotPicker {
 
     // Exit of the host --------------------------------------------------------------------------------------------------------------
 
-    /// <summary>The host just left our scene: the gate nearest to where it was last seen (within 9 units, walk-through gates only; doors are never used: pressing Up could talk to someone).</summary>
+    /// <summary>The host just left our scene: the gate nearest to where it was last seen (within 12 units, walk-through gates only; doors are never used: pressing Up could talk to someone).</summary>
     private void DetermineExit(HeroController hc) {
         _exitKnown = false;
         TransitionPoint? best = null;
-        var bestD = 9f * 9f;
+        var bestD = 12f * 12f;
         var last = new Vector3(_lastHostPos.x, _lastHostPos.y, 0f);
         foreach (var g in SceneMapCommands.Gates()) {
             var b = SceneMapCommands.BoundsOf(g);
@@ -614,6 +679,7 @@ internal sealed class CompanionController : ISpotPicker {
             if (kind == TeleportKind.CrossScene) {
                 if (!_haveRemote || string.IsNullOrEmpty(_remote.Name)) return;
                 _plugin.Ssmp.SubmitChat("/tp " + _remote.Name);
+                _crossTpAt = now;
                 TpCommands++;
                 data["player"] = _remote.Name;
             } else {
@@ -644,6 +710,7 @@ internal sealed class CompanionController : ISpotPicker {
             if (floor == null || Mathf.Abs(floor.Value + _feetOff - _hostPos.y) > 2.5f) continue;
             var y = floor.Value + _feetOff + 0.05f;
             if (GameCommands.HeroSpotProblem(hc, x, y) != null) continue;
+            if (InGateZone(x, y)) continue; // a gate trigger there would take the companion out of the room
             if (SceneMapCommands.Hazards(new Bounds(new Vector3(x, floor.Value + 1.2f, 0f), new Vector3(2.5f, 3.5f, 100f))).Count > 0) continue;
             GameCommands.SetHeroPosition(hc, x, y, true);
             px = x; py = y;

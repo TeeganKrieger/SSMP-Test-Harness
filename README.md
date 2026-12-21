@@ -652,6 +652,8 @@ bot's own window. The other options live there too (`Player`, `Aggressiveness`, 
 
 What it does:
 
+* **Locked by the game**: after a death in the tutorial (and at the start of a new game) the game holds the hero until Bind is pressed (respawn marker with a custom wake-up; inferred, the script is not in the decompile). When the hero stays locked for 2 to 4 s, has less than full health and enough silk, and nothing to interact with is near, the companion holds Bind for 1.5 s (state `AwaitInput`, up to 6 tries). It never presses Submit or Jump, so no dialog, shop or menu is confirmed. A bench is left after a short pause. `status` shows `awaitPresses`, `lockedSeconds`, `gameState` and `fader` (screen fader alpha, HUD, main camera); a fader left black while playing is faded in again (event `companion.black_screen`).
+* **Gates**: after a `/tp` it may stand inside the trigger of the gate the host just came through, which would take it back to the previous room; it then blocks gate transitions in its own game for a moment and walks out of the zone (event `companion.gate_guard`). When the host leaves through a gate it follows the host's recorded route to where the host vanished, then walks through (a scene load via the gate is the fallback after 18 s).
 * **Travelling**: when you really move away it follows (small movements do nothing) and stops a few units short of you, not on top of you.
   It records your path and jumps where you jumped (height and hold time from your jump), drops where you dropped, and skips loops.
   On open ground it simply walks to you. Sprints with the dash when far behind.

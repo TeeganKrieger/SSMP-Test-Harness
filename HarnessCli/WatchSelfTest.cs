@@ -242,6 +242,12 @@ internal static class WatchSelfTest {
     private static JsonObject Ev(string name, JsonObject data, string? kind = null) => new() { ["kind"] = kind ?? "ssmp-test", ["name"] = name, ["data"] = data };
 
     private static void Effects() {
+        var own = new Sim();
+        own.Run(10, t => (Res("Bone_01", true), Res("Bone_01", false)));
+        for (var i = 0; i < 12; i++) own.E.OnEvent(own.T + i, i % 2 == 0 ? "host" : "client", Ev("camera_shake_started", new JsonObject { ["profile"] = "Hero Damage Shake", ["source"] = "Damage Effect", ["sourceType"] = "GameObject" }));
+        own.E.Tick(own.T + 120);
+        Check(own.E.Book.Groups.Count == 0 && !own.E.Events.Pairs.Stats.ContainsKey("shake:Hero Damage Shake") && WatchEvents.IsOwnShake("Hero Damage Shake") && !WatchEvents.IsOwnShake("Enemy Kill"),
+              "shake: a player's own Hero Damage Shake is never reported as unpaired");
         var sim = new Sim();
         sim.Run(10, t => (Res("Bone_01", true), Res("Bone_01", false)));
         JsonObject Sent(int i) => Ev("effect_sent", new JsonObject { ["kind"] = "camera_shake", ["action"] = "DoShake", ["state"] = "Slam", ["fsm"] = "Control", ["object"] = "Boss", ["seq"] = i });

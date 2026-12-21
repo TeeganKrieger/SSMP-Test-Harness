@@ -23,9 +23,11 @@ internal sealed class CompanionParams {
     public float TeleportDist = 38f, TeleportAfter = 6f, StuckSeconds = 2.2f;
     public float ReactMin = 0.12f, ReactMax = 0.32f;
     public float NailReachX = 3.0f, NailReachY = 3.0f, SideReachY = 1.3f;
-    public float ExitDelay = 2.0f, UnknownExitSeconds = 9f, ExitWalkTimeout = 10f;
+    public float ExitDelay = 2.0f, UnknownExitSeconds = 9f, ExitWalkTimeout = 18f;
     public float MinDwell = 1.0f;
     public float LeashSeconds = 4f;
+    /// <summary>An enemy that could not be reached (no progress) is ignored for this long; a fight that was just given up is not restarted sooner.</summary>
+    public float UnreachableIgnore = 8f;
 
     public float FightLeash => Leash > 0 ? Leash : 14f + 16f * Aggressiveness;
 }
@@ -46,6 +48,8 @@ internal struct CObs {
     // the game waits for a player input: hero in a locked state (control relinquished / not accepting input) while the game runs (PLAYING or CUTSCENE),
     // not paused, not transitioning, not dead. SilkForBind = enough silk for a bind; StartScene = the first level of a new game.
     public bool Locked, SilkForBind, StartScene;
+    // direction (-1/+1) that leaves the zone of a gate the hero stands in, 0 = not near a gate
+    public int GateEscapeDir;
     // target (a living enemy) ---------------------------------------------------------------------------
     public bool HasTarget, TargetIsBoss;
     public float TX, TY, TGapX, TGapY;
@@ -212,7 +216,9 @@ internal sealed class CompanionBrain {
     private int _lastHealth = -1, _lastTHp = -1;
     private float _lastHit = -100f, _backoffUntil, _healUntil, _healCool, _healStartHealth;
     // threat / evade
-    private float _threatSince = -1f, _evadeUntil;
+    private float _threatSince = -1f, _evadeUntil, _evadeCool, _lastIgnoreAt = -100f;
+    private int _ignoreStreak;
+    public int Ignores;
     // combat
     private float _nextSwing, _reposUntil, _targetIgnoreUntil, _firstSwingAt = -1f, _leashOutSince = -1f;
     private int _swingsSinceRepos, _swingsBeforeRepos = 3, _reposDir;
@@ -266,6 +272,7 @@ internal sealed class CompanionBrain {
 
     /// <summary>The plugin moved the hero (teleport): forget routes and settle for a moment.</summary>
     public void NotifyTeleported(float now) {
+        _arrivalUntil = now + 8f;
         _wp.Reset();
         _settleUntil = now + Rand(0.6f, 1.2f);
         _farSince = -1f;
@@ -276,6 +283,7 @@ internal sealed class CompanionBrain {
 
     /// <summary>The scene changed (loaded): everything about the old room is void.</summary>
     public void NotifySceneChanged(float now) {
+        _arrivalUntil = now + 8f;
         _wp.Reset();
         Motion.Reset();
         _hostGoneAt = -1f;
@@ -355,12 +363,20 @@ internal sealed class CompanionBrain {
             return;
         }
 
+        if (o.GateEscapeDir != 0 && now < _arrivalUntil && o.OnGround) {
+            // arrived (teleport, scene change) inside a gate's trigger: walk out of it before the game takes the gate back to the previous room
+            ReleaseAll();
+            if (o.GateEscapeDir > 0) i.Right = true; else i.Left = true;
+            i.Reason = "leaving a gate zone";
+            return;
+        }
+
         if (now < _settleUntil) {
             ReleaseAll();
             return;
         }
 
-        if (State == CState.ChangeScene) Enter(CState.Idle, "settled", now);
+        if (State == CState.ChangeScene && o.HostPresent) Enter(CState.Idle, "settled", now);
 
         // air bookkeeping
         if (o.OnGround) { _airSince = -1f; _doubleUsed = false; }
@@ -413,8 +429,11 @@ internal sealed class CompanionBrain {
         if (o.ThreatNear) {
             if (_threatSince < 0) _threatSince = now;
         } else _threatSince = -1f;
+        if (State == CState.Evade && now >= _evadeUntil && _evadeCool < _evadeUntil) _evadeCool = now + Rand(1.5f, 2.5f);
         if (State == CState.Evade && now < _evadeUntil) { DesireReason = "evading"; return CState.Evade; }
-        if (o.ThreatNear && _threatSince >= 0 && now - _threatSince >= 0.05f && State != CState.Heal) {
+        // after an evade the next one waits a moment (the boss' body or a long attack is "near" for seconds: flipping Evade/Engage twice a second looked like a twitch), unless the threat is on top of us
+        var imminent = Math.Abs(o.ThreatDx) < 1.3f && Math.Abs(o.ThreatDy) < 1.5f;
+        if (o.ThreatNear && _threatSince >= 0 && now - _threatSince >= 0.05f && State != CState.Heal && (now >= _evadeCool || imminent)) {
             _evadeUntil = now + Rand(0.35f, 0.6f);
             DesireReason = "incoming attack";
             return CState.Evade;
@@ -526,9 +545,15 @@ internal sealed class CompanionBrain {
         if (_hostGoneAt < 0) { _hostGoneAt = now; _exitWalkStart = -1f; }
         var gone = now - _hostGoneAt;
         if (o.ExitKnown && gone >= _p.ExitDelay) {
+            if (State == CState.Recover && now < _recoverUntil) { ActRecover(o, i, now); return; }
             Enter(CState.ChangeScene, "host left, taking its exit", now);
             if (_exitWalkStart < 0) { _exitWalkStart = now; ExitsTaken++; _bestMeasure = float.MaxValue; _lastProgress = now; }
-            WalkTo(o, i, o.ExitX, o.ExitY, 0.5f, true, true);
+            // first follow the host's recorded path to where it vanished (ledges, jumps), then walk straight through the gate
+            var hdx = o.HostX - o.X;
+            var hdy = o.HostY - o.Y;
+            var atGate = Math.Abs(o.ExitX - o.X) < 5f && Math.Abs(o.ExitY - o.Y) < 3.5f;
+            if (!atGate && (Math.Abs(hdx) > 2.5f || Math.Abs(hdy) > 2.5f)) ActFollow(o, i, (float) Math.Sqrt(hdx * hdx + hdy * hdy), now);
+            else WalkTo(o, i, o.ExitX, o.ExitY, 0.5f, true, true);
             if (now - _exitWalkStart > _p.ExitWalkTimeout) {
                 i.LoadExit = true;
                 ExitLoads++;
@@ -710,7 +735,19 @@ internal sealed class CompanionBrain {
         var tx = o.TY - o.Y > 2f ? o.TX : stand;
         WalkTo(o, i, tx, o.TY, 0.7f, true, true);
         Progress(o, Math.Abs(tx - o.X) + Math.Abs(o.TY - o.Y), now);
-        if (now - _lastProgress > _p.StuckSeconds + 1f && o.OnGround) { _targetIgnoreUntil = now + 3f; _lastProgress = now; }
+        if (now - _lastProgress > _p.StuckSeconds + 1f) {
+            // no way to the enemy (ledge, wall, other floor): ignore it for a while, longer each time, so Engage/Wander do not flip every few seconds
+            IgnoreTarget(now);
+            _lastProgress = now;
+        }
+    }
+
+    private void IgnoreTarget(float now) {
+        if (now - _lastIgnoreAt > 40f) _ignoreStreak = 0;
+        _targetIgnoreUntil = now + _p.UnreachableIgnore * (1f + Math.Min(_ignoreStreak, 2));
+        _ignoreStreak++;
+        _lastIgnoreAt = now;
+        Ignores++;
     }
 
     private void BackOff(in CObs o, CompanionIntent i) {
@@ -807,4 +844,5 @@ internal sealed class CompanionBrain {
     }
 
     private float _now;
+    private float _arrivalUntil;
 }

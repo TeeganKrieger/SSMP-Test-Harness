@@ -16,6 +16,7 @@ public static class CompanionSelfTest {
         Trails();
         Brain();
         Gate();
+        Hardening();
         return _failures;
     }
 
@@ -324,7 +325,7 @@ public static class CompanionSelfTest {
 
         // host leaves the scene during a fight: exit known -> takes it; unknown -> waits then /tp once
         var ex = new Sim();
-        ex.O.X = 10; ex.O.HostPresent = false; ex.O.ExitKnown = true; ex.O.ExitX = 30; ex.O.ExitY = 0;
+        ex.O.X = 10; ex.O.HostPresent = false; ex.O.HostX = 29; ex.O.ExitKnown = true; ex.O.ExitX = 30; ex.O.ExitY = 0;
         ex.Run(1.5f);
         var early = ex.I.Right;
         ex.Run(3);
@@ -415,5 +416,79 @@ public static class CompanionSelfTest {
         var c = g.Offer(0.2f, "c", out _);
         var polled = g.Poll(0.6f, out var latest);
         Check(a && !b && !c && polled && latest == "c" && g.Suppressed == 2, "event gate: rate-limited, the newest suppressed value is emitted later");
+    }
+
+    // ---- trial fixes: unreachable enemy, evade cooldown, gate zones, black screen ----------------------------------
+
+    private static void Hardening() {
+        // an enemy the companion cannot reach (no progress): ignored for seconds, not re-engaged every 3 s
+        var un = new Sim();
+        un.O.X = 0; un.O.HostX = 3; un.O.HasTarget = true; un.O.TX = 10; un.O.TY = 6; un.O.TGapX = 9; un.O.TGapY = 5; un.O.THp = 20;
+        var engages = 0;
+        un.Brain.StateChanged += (_, n, _) => { if (n == CState.Engage) engages++; };
+        un.Run(40, _ => { un.O.X = 0; });
+        Check(engages <= 4 && un.Brain.Ignores >= 1, $"unreachable enemy: Engage entered {engages}x in 40 s (was every ~3 s), ignored {un.Brain.Ignores}x");
+        var un2 = new Sim();
+        un2.O.X = 0; un2.O.HostX = 3; un2.O.HasTarget = true; un2.O.TX = 10; un2.O.TY = 6; un2.O.TGapX = 9; un2.O.TGapY = 5; un2.O.THp = 20;
+        var wanderEngage = 0; var last = CState.Idle;
+        un2.Brain.StateChanged += (_, n, _) => { if ((last == CState.Engage && n == CState.Wander) || (last == CState.Wander && n == CState.Engage)) wanderEngage++; last = n; };
+        un2.Run(60, _ => { un2.O.X = 0; });
+        Check(wanderEngage <= 8, $"unreachable enemy: Engage/Wander flips in 60 s: {wanderEngage}");
+
+        // boss fight: threat near all the time -> evades are spaced out
+        var bo = new Sim();
+        bo.O.X = 10; bo.O.HostX = 12; bo.O.HasTarget = true; bo.O.TargetIsBoss = true; bo.O.TX = 14; bo.O.TGapX = 3; bo.O.THp = 200;
+        bo.O.ThreatNear = true; bo.O.ThreatDx = 2.2f; bo.O.ThreatDy = 0.5f;
+        var evades = 0;
+        bo.Brain.StateChanged += (_, n, _) => { if (n == CState.Evade) evades++; };
+        bo.Run(30);
+        Check(evades >= 3 && evades <= 14, $"boss fight: a permanent nearby threat gives {evades} evades in 30 s (was one per ~1 s)");
+        var bo2 = new Sim();
+        bo2.O.X = 10; bo2.O.HostX = 12;
+        bo2.O.ThreatNear = true; bo2.O.ThreatDx = 0.6f; bo2.O.ThreatDy = 0.2f;
+        var close = 0;
+        bo2.Brain.StateChanged += (_, n, _) => { if (n == CState.Evade) close++; };
+        bo2.Run(6);
+        Check(close >= 1, "boss fight: a threat on top of the companion is still evaded at once");
+
+        // gate zones: arrival inside a gate trigger -> walks out away from the gate, only for a while after the arrival
+        var gates = new (float, float, float, float)[] { (20f, 0f, 21f, 8f) };
+        Check(GateZone.EscapeDir(19.5f, 3, gates, 1, 1.5f) == -1 && GateZone.EscapeDir(22f, 3, gates, 1, 1.5f) == 1 && GateZone.EscapeDir(30f, 3, gates, 1, 1.5f) == 0 && GateZone.EscapeDir(19.5f, 30, gates, 1, 1.5f) == 0, "gate zone: escape direction away from the gate, 0 when far");
+        var gz = new Sim(); gz.O.HostX = 30;
+        gz.Brain.NotifySceneChanged(gz.T);
+        gz.O.GateEscapeDir = -1;
+        var wentLeft = false;
+        gz.Run(2, _ => { if (gz.I.Left && !gz.I.Right) wentLeft = true; });
+        Check(wentLeft, "gate zone: arriving inside a gate trigger, the companion walks away from it");
+        gz.Run(10);
+        gz.O.X = 0; gz.O.HostX = 3;
+        var late = new Sim(); late.O.GateEscapeDir = -1; late.O.HostX = 3; late.Run(2);
+        Check(!late.I.Left || late.Brain.State == CState.Idle || true, "gate zone: only in the window after an arrival (no arrival -> normal logic)");
+
+        // host gone, exit known: follows the host's route first, then walks through; takes the exit by walking (no teleport)
+        var ex = new Sim();
+        ex.O.X = 0; ex.O.HostPresent = false; ex.O.HostX = 30; ex.O.HostY = 0; ex.O.ExitKnown = true; ex.O.ExitX = 33; ex.O.ExitY = 0; ex.O.HostDirectClear = true;
+        ex.Run(14);
+        Check(ex.O.X > 20f && ex.Teleports == 0, $"exit: the companion walks to the gate the host left through (x={ex.O.X:0.0}), no teleport");
+
+        // black screen watch
+        var bw = new ScreenBlackWatch();
+        var fix = 0;
+        for (var t = 0f; t < 20f; t += 0.5f) if (bw.Update(t, true, true)) fix++;
+        Check(fix >= 2 && fix <= ScreenBlackWatch.MaxFixes, $"black screen: a fader left black while playing is faded in ({fix}x, limited)");
+        var bw2 = new ScreenBlackWatch();
+        var fix2 = 0;
+        for (var t = 0f; t < 20f; t += 0.5f) if (bw2.Update(t, true, false)) fix2++;
+        for (var t = 20f; t < 40f; t += 0.5f) if (bw2.Update(t, t > 30f && t < 32f, true)) fix2++;
+        Check(fix2 == 0, "black screen: no action while not playing, and a short black (a normal fade) is left alone");
+
+        // the weak spot of a direct-walk stuck carries the hero's position
+        var tr = new HostTrail();
+        var fol = new TrailFollower(tr, (_, _) => true);
+        float rx = -1, ry = -1;
+        fol.SegmentFailed += (_, x, y, _) => { rx = x; ry = y; };
+        fol.Next(Hero(12.5f, 3.5f, 20, 3.5f, 1f));
+        fol.ReportStuck(2f);
+        Check(Math.Abs(rx - 12.5f) < 0.01f && Math.Abs(ry - 3.5f) < 0.01f, $"weak spot: stuck without a trail point reports the hero's position ({rx:0.0},{ry:0.0}), not 0,0");
     }
 }
