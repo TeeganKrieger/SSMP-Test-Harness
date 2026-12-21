@@ -437,7 +437,7 @@ internal static class TierSelfTest {
         var defeats = (JsonNode.Parse(File.ReadAllText(outp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-defeat-shared").ToDictionary(x => ((string) x["id"]!).Split((char) 45)[1]);
         JsonObject? V(string id) => defeats.GetValueOrDefault(id)?["vars"] as JsonObject;
         Check(V("widow")?["hpZeroOnOther"]?.ToString() == "true", "boss data: widow counts hp<=0 on the other player (hpZeroOnOther)");
-        Check(V("voltvyrm")?["deathEvents"]?.ToString() == "false" && V("voltvyrm")?["defeatState"]?.ToString() == "Open Arena" && V("groal")?["deathEvents"]?.ToString() == "true", "boss data: voltvyrm skips only the boss_death_follow events and keeps its end state; groal keeps the event checks");
-        Check(new[] { "groal", "lostlace", "forebrothers" }.All(id => V(id)?["damagePct"]?.ToString() == "5") && V("forebrothers")?["partnerName"]?.ToString() == "Dock Guard Slasher" && V("groal")?["partnerName"] == null, "boss data: groal, lostlace, forebrothers hit for 5% of max hp; forebrothers kills its partner too");
+        Check(V("voltvyrm")?["deathEvents"]?.ToString() == "false" && V("voltvyrm")?["defeatState"]?.ToString() == "Open Arena" && V("groal")?["deathEvents"]?.ToString() == "true" && V("groal")?["defeatState"]?.ToString() == "End Battle", "boss data: voltvyrm skips only the boss_death_follow events and keeps its end state; groal keeps the event checks and ends in 'End Battle'");
+        Check(new[] { "groal", "lostlace", "forebrothers" }.All(id => V(id)?["damagePct"]?.ToString() == "5") && V("forebrothers")?["partnerName"]?.ToString() == "Dock Guard Thrower" && V("forebrothers")?["bossName"]?.ToString() == "Dock Guard Slasher" && V("groal")?["partnerName"] == null, "boss data: groal, lostlace, forebrothers hit for 5% of max hp; forebrothers kills the Slasher first, then its partner the Thrower (s29)");
     }
 }

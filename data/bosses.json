@@ -183,7 +183,7 @@
    "enterY": null,
    "enterWalk": null,
    "defeatedFlags": [
-    "defeatedBoneFlyerGiant"
+    "defeatedBoneFlyerGiantGolemScene"
    ],
    "defeatedFlagType": "bool",
    "encounteredFlags": [],
@@ -202,12 +202,19 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Bone Flyer Giant",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "damage": 120,
+    "finisher": true,
+    "dyingWaitMs": 0,
+    "dyingGapMs": 1000,
+    "dyingHits": 60,
+    "note": "s29 B5 OBSERVED: death is the normal HealthManager.Die and is only allowed while hasSpecialDeath is false = while the boss x is inside 70.6..91.05 (its 'FSM' killable-range toggle; the promoted-object freeze of that FSM was a mod bug, fixed in the new kit). Hits outside that range leave hp<=0 and the boss alive, so the dying phase is a finisher: one hit of 120 every 1000 ms from hp<=0 until it is dead (about 10 s, 7-10 hits when the FSM is live). Flag set by the death: defeatedBoneFlyerGiantGolemScene (boss_defeat_shared, world)."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [],
    "confidence": "inferred",
-   "flagConfidence": "inferred",
+   "flagConfidence": "confirmed",
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
@@ -1205,7 +1212,12 @@
     "damagePct": 5,
     "hits": 80,
     "timeoutMs": 120000,
-    "note": "s22: two brothers share one fight (registry type ForebrothersSignisAndGron: Dock Guard Thrower + Dock Guard Slasher); the Thrower waits in Death Hit, possibly for its partner, so both are killed (partners) with 5% of max hp hits."
+    "note": "s29 B4 OBSERVED: kill order Slasher FIRST, then the Thrower (defeatOrder; boss-start / hp sync stay on the Thrower = bossEntityName). The Thrower killed first goes inactive, and when the Slasher dies afterwards the scene FSM (End Pause) re-activates it (hp 30, dying false, invincible, falls and stays in 'Death Hit'), so its dead check never passed although the fight was over (defeatedDockForemen true on both). With the natural order both pass (host 68.7 s, client 97.6 s). No boss_death_follow event exists for these bodies (deathEvents false). s22: two brothers share one fight (registry type ForebrothersSignisAndGron: Dock Guard Thrower + Dock Guard Slasher); the Thrower waits in Death Hit, possibly for its partner, so both are killed (partners) with 5% of max hp hits.",
+    "defeatOrder": [
+     "Dock Guard Slasher",
+     "Dock Guard Thrower"
+    ],
+    "deathEvents": false
    },
    "exactName": true,
    "summons": [],
@@ -1716,7 +1728,8 @@
     "noDeathEvent": true,
     "endFsmMatch": "Centipede Control",
     "endFsmState": "Bell Best Appear",
-    "note": "s26 C3 BELLEATER (live): at hp<=0 the Head needs ONE more hit inside the window Control 'Appear 3'..'Disappear 2' (Death Control Can Die -> Killable -> 'Death Hit V2'); hits outside the window do nothing, so one hit every 500 ms until Death Control = 'Death Hit V2' (the object never gets isDead). The fight then ends in the scene logic (Boss Scene/Centipede Control -> 'Bell Best Appear'). Head and Butt share hp and the Butt need not die separately (its Death Control stays 'Can Die', the Centipede chain still ran to its end), so no partner. The client's clone has no FSM: hp<=0 (hpZeroOnOther) is its end signal. No defeated flag exists for this fight (nothing to compare on both players); a live check of what the client player sees is open."
+    "note": "s29 B4/B5 OBSERVED (live): the scene FSM 'Boss Scene/Centipede Control' uses Total HP = Head + Butt (Death HP 0): the Head alone cannot finish the fight, so BOTH parts are hit (partner 'Giant Centipede Butt'; Head 699 -> -1 in 7 hits of 100, then Butt 700 -> 0). Then 'Can Die' -> Death Head ... -> 'Bell Best Appear' (end state, stays). Neither part ever gets isDead (hp<=0 and dying=true is the final state: partnerDyingIsDead); the clones on the other player show hp<=0 (hpZeroOnOther). Which part's 'Death Control' reaches 'Death Hit V2' is not stable (it stays a finisher end signal for the Head), so the fight end is judged by the scene FSM endFsmMatch/endFsmState and the defeatFsm check is skipped when endFsmMatch is set. At hp<=0 the Head needs ONE more hit inside the window Control 'Appear 3'..'Disappear 2'; hits outside it do nothing (s26 C3). No defeated flag exists.",
+    "partnerDyingIsDead": true
    },
    "exactName": true,
    "summons": [],
@@ -1726,7 +1739,10 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000. | s18: entity root is \"Giant Centipede Head\" (BellEater); \"Giant Centipede Coil\" is a body part that stays invincible -> engage never succeeds. | s26: the earlier assumption that the Butt must be hit/killed separately is REFUTED by the live data (see defeatCriteria.note)."
+   "notes": "session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000. | s18: entity root is \"Giant Centipede Head\" (BellEater); \"Giant Centipede Coil\" is a body part that stays invincible -> engage never succeeds. | s26 claimed the Butt need not be hit; s29 B4 REFUTED that live (Total HP = Head + Butt): the Butt is partner 'Giant Centipede Butt' (see defeatCriteria.note).",
+   "partners": [
+    "Giant Centipede Butt"
+   ]
   },
   {
    "id": "greatconchflies",
@@ -2077,7 +2093,8 @@
     "damagePct": 5,
     "hits": 80,
     "timeoutMs": 120000,
-    "note": "s22: remote kill left Swamp Shaman invincible in a FSM-guarded phase: percent-of-max hits so scripted phases are not skipped; hits never land while invincible."
+    "note": "s22: remote kill left Swamp Shaman invincible in a FSM-guarded phase: percent-of-max hits so scripted phases are not skipped; hits never land while invincible. s29 A3 OBSERVED: the full death sequence plays (Soul Roar > Death Hit > Death Steam > Blow) and Control then stays in 'End Battle' (one action: SendMessage DoEndBattle; no transitions) with hp<=0, isDead false = defeat state (controlState).",
+    "controlState": "End Battle"
    },
    "exactName": true,
    "summons": [],
@@ -2635,13 +2652,16 @@
     "damagePct": 5,
     "hits": 80,
     "timeoutMs": 120000,
-    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit. s27 live (p2 10a): after hp<=0 the end needs blocked hits (Death Control 'Ready') and a REAL parry: Control 'Parry Ready' is a 1.5 s window listening for QuickCast; the input injected within ~0.4 s -> 'Hornet Parry' -> Cross Slash -> Death Explode, defeatedPhantom true on both (fsm/send PARRY from outside arrives too late: s26). Step 'parry' (Flows/Parry.cs).",
+    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit. s27 live (p2 10a): after hp<=0 the end needs blocked hits (Death Control 'Ready') and a REAL parry: Control 'Parry Ready' is a 1.5 s window listening for QuickCast; the input injected within ~0.4 s -> 'Hornet Parry' -> Cross Slash -> Death Explode, defeatedPhantom true on both (fsm/send PARRY from outside arrives too late: s26). Step 'parry' (Flows/Parry.cs). s29 B5 OBSERVED (live, 4 runs): the parry works with the harness' own press; Control ends in 'Get Control' (defeatedPhantom true on both, the object stays active, hp<0, dying, never isDead) = defeat state (controlState). The old defeatState '__none__' let the parry step run its 120 s and the dying phase then hit the defeated boss, which RESTARTED the fight; a boss in its defeat state is never hit any more (parry and dying phase end at the state or the defeat flag). No boss_death_follow event exists (deathEvents false); the client clone shows hp<=0 and dying (hpZeroOnOther).",
     "parry": {
      "state": "Parry Ready",
      "action": "QuickCast",
      "nudgeHits": 6,
      "timeoutMs": 120000
-    }
+    },
+    "controlState": "Get Control",
+    "deathEvents": false,
+    "hpZeroOnOther": true
    },
    "exactName": true,
    "summons": [],
@@ -2849,10 +2869,18 @@
    "inBossRegistry": true,
    "bossEntityName": "Silk Boss",
    "defeatCriteria": {
-    "damagePct": 5,
+    "damagePct": 0,
     "hits": 80,
     "timeoutMs": 120000,
-    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit."
+    "note": "s29 B5 OBSERVED: every phase of 'Phase Control' (P1..P6) needs a TOOK DAMAGE hit while hp<=0 (hp is refilled per phase: AddHP 192/240/110/242/340), so small percent hits fail (the dying phase ends once hp>0 again). 5000 damage per hit keeps hp clamped at <=0 across the refills: the chain P1 > ... > P6 > Death Hit > Start Death Sequence > 'Disappear' (end state, no transitions) ran in 28 s with about one hit per phase step (finisher: a hit every 1500 ms from hp<=0 until Phase Control = Disappear). No defeated flag (ending), isDead stays false, no boss_death_follow. The end FSM is read by exact object name (match '(^|/)Silk Boss$'); the substring name 'Silk Boss' selected 'Silk Boss WebStrand (7)'.",
+    "damage": 5000,
+    "finisher": true,
+    "dyingWaitMs": 0,
+    "dyingGapMs": 1500,
+    "dyingHits": 60,
+    "defeatFsm": "Phase Control=Disappear",
+    "deathEvents": false,
+    "hpZeroOnOther": true
    },
    "exactName": true,
    "summons": [],

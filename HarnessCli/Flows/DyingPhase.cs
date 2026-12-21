@@ -90,7 +90,7 @@ public static class DyingPhase {
         return new Look(done, (bool?) main["dying"] == true, live.Any(e => (bool?) e["invincible"] == true && (bool?) e["active"] != false), st, Hx.Num(main["hp"]));
     }
 
-    public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, JsonNode? amount, int waitMs, int gapMs, int maxHits, ISet<string> endStates, Action<string> log, CancellationToken ct, bool finisher = false, IReadOnlyCollection<string>? endFsm = null) {
+    public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, JsonNode? amount, int waitMs, int gapMs, int maxHits, ISet<string> endStates, Action<string> log, CancellationToken ct, bool finisher = false, IReadOnlyCollection<string>? endFsm = null, Func<Task<bool>>? externalDone = null) {
         var hits = new JsonArray();
         var states = new List<string>();
         async Task<JsonArray> Ents() => await WithEndFsms(b, observeOn, (await Hx.Call(b, observeOn, "entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = false }, 20000))["result"]?["entities"] as JsonArray ?? [], endFsm);
@@ -106,6 +106,8 @@ public static class DyingPhase {
         double invincibleMs = 0, observedMs = 0, lastT = 0;
         while (true) {
             var look = LookOf(await Ents(), endStates, endFsm);
+            // External defeat signal (scene end FSM, defeat flag; DefeatGuard): the boss is defeated, nothing may hit it any more.
+            if (!look.Done && externalDone != null && await externalDone()) look = look with { Done = true };
             var t = (DateTime.UtcNow - started).TotalMilliseconds;
             if (!first) { observedMs += t - lastT; if (prevInvincible) invincibleMs += t - lastT; }
             lastT = t;

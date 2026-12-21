@@ -204,8 +204,8 @@ internal static class EngageSelfTest {
         var bosses = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json")))!["bosses"]!.AsArray();
         var bel = bosses.First(b => (string?) b!["id"] == "belleater")!;
         var dc = bel["defeatCriteria"]!;
-        Check((bool?) dc["finisher"] == true && (string?) dc["defeatFsm"] == "Death Control=Death Hit V2" && (string?) dc["endFsmState"] == "Bell Best Appear" && (bool?) dc["hpZeroOnOther"] == true && bel["partners"] == null,
-            "belleater data: finisher, end signal Death Hit V2 / Centipede Control 'Bell Best Appear', client judged by hp<=0, no separate Butt partner");
+        Check((bool?) dc["finisher"] == true && (string?) dc["defeatFsm"] == "Death Control=Death Hit V2" && (string?) dc["endFsmState"] == "Bell Best Appear" && (bool?) dc["hpZeroOnOther"] == true && (string?) bel["partners"]?[0] == "Giant Centipede Butt" && (bool?) dc["partnerDyingIsDead"] == true,
+            "belleater data: finisher, end signal Death Hit V2 / Centipede Control 'Bell Best Appear', client judged by hp<=0, the Butt is a partner whose hp<=0 + dying counts as dead (s29)");
     }
 
     private static void TrobbioChecks() {
