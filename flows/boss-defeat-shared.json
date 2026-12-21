@@ -5,7 +5,7 @@
 //   harness flow boss-start --instance pc-a --var scene=Tut_03 --var bossName="Mossbone Mother" --var serverReset=true \
 //     --var defeatedFlag=defeatedMossMother --var otherInstance=pc-a-2 --var enterX=...   (and pc-a-2 in Tut_03)
 //   harness flow boss-defeat-shared --var scene=Tut_03 --var bossName="Mossbone Mother" --var defeatedFlag=defeatedMossMother
-// killer=scenehost (default) | nonhost: who deals the killing hit (entities/damage {damage} ignoring invulnerability,
+// killer=scenehost (default) | nonhost | host | client: who deals the killing hit (entities/damage {damage} ignoring invulnerability,
 // up to {hits} times until the boss is dead or gone). A boss with phases/a scripted death may need more hits or
 // the game's own sequence; the flow then fails at the defeat event.
 // spawnParity=true (default; false skips): from before the kill until the boss is dead, HealthManager objects that appear on the host vs the client
@@ -23,15 +23,19 @@
 // blackThreadWorld and {defeatedFlag} (playerdata/restore, in memory + undo log; a snapshot that does not exist on an instance is skipped), so a
 // host that ran boss-start world=normal + serverReset does not stay at blackThreadWorld=false / defeated=false. The server's per-player
 // world data is NOT touched: use boss-restore with defeatedFlag/defeatedValue for that. restoreAfter=false keeps the post-fight state: USE IT for persistence tests (shared kill persists after rejoin/save checks), since the restore resets the flag in memory. The restore is memory only (never writes a save).
+// SYNC VERDICT (hard): the kill is verified by SSMP's boss death events plus the entity death: boss_death_follow on the scene host (the real object died), boss_death_follow_applied on
+// the other player (only when the host reports mode!=none; deathEvents=false skips both for unregistered bosses) and the boss dead/gone on both players. The vanilla game does NOT set the boss's
+// PlayerData defeat flag at the kill (defeatedLaceTower, spinnerDefeated ... come from a later cutscene / scene exit), so the flag + boss_defeat_shared checks are INFORMATIONAL
+// (optional, a miss is a warning): they only run when the flag was NOT already true before the kill, and they sit BEFORE the harness's own playerdata/restore steps, whose writes can never count.
 {
   "name": "boss-defeat-shared",
   "description": "Kill the boss with both players in the scene; boss_defeat_shared on the server and the defeated flag true on both.",
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "damagePct": "${damagePct}", "hitIntervalMs": "${hitIntervalMs}", "dyingHits": "${dyingHits}", "unstickAfterMs": "${unstickAfterMs}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
-              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}" },
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}", "deathEvents": "${deathEvents}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "10", "unstickAfterMs": "10000", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__" },
+            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "10", "unstickAfterMs": "10000", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__", "deathEvents": "true" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
@@ -40,7 +44,7 @@
       "timeoutMs": 10000 },
     // Both players must survive the fight (lostlace: a player died without god mode, left the scene, and "boss dead" then passed on an empty scene).
     { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "hero/godmode", "name": "god mode on for both players", "args": { "on": true }, "saveAs": "${param._}god" },
-    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} before", "if": { "left": "${param.defeatedFlag}", "op": "truthy" },
+    { "do": "call", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} before", "if": { "left": "${param.defeatedFlag}", "op": "truthy" }, "saveAs": "${param._}fb",
       "args": { "names": [ "${param.defeatedFlag}" ] }, "print": "result.values" },
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "ssmp/status", "name": "scene host determined", "saveAs": "${param._}sh",
       "until": [ { "path": "${param.host}.result.isSceneHost", "op": "ne", "valuePath": "${param.client}.result.isSceneHost" } ], "timeoutMs": 15000 },
@@ -50,6 +54,8 @@
     { "do": "set", "saveAs": "${param._}k", "value": "${param.client}",
       "if": { "any": [ { "all": [ { "left": "${param.killer}", "value": "scenehost" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "value": true } ] },
                        { "all": [ { "left": "${param.killer}", "value": "nonhost" }, { "path": "${param._}sh.${param.client}.result.isSceneHost", "op": "ne", "value": true } ] } ] } },
+    { "do": "set", "saveAs": "${param._}k", "value": "${param.host}", "if": { "left": "${param.killer}", "value": "host" } },
+    { "do": "set", "saveAs": "${param._}k", "value": "${param.client}", "if": { "left": "${param.killer}", "value": "client" } },
     { "do": "log", "message": "scene host: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.client}=${${param._}sh.${param.client}.result.isSceneHost}; killer (${param.killer}) = ${${param._}k}" },
     // Spawn parity window (summons/adds): HealthManager objects that appear on the host vs the client until the boss is dead.
     { "do": "spawnParity", "action": "start", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: start", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
@@ -107,6 +113,15 @@
     { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "status", "name": "both players still in ${param.scene} after the kill (a player that left makes the death check meaningless)",
       "until": [ { "path": "${param.host}.result.game.scene", "value": "${param.scene}" }, { "path": "${param.client}.result.game.scene", "value": "${param.scene}" } ], "timeoutMs": 3000 },
     { "do": "spawnParity", "action": "stop", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: host and client spawned the same objects", "allowDiff": "${param.spawnParityReport}", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
+    // SYNC VERDICT: SSMP's own boss death events (host: the real object died; client: it follows, unless the host says mode=none and the client just dies).
+    { "do": "set", "saveAs": "${param._}nshost", "value": "${param.client}", "if": { "left": "${${param._}shost}", "value": "${param.host}" } },
+    { "do": "set", "saveAs": "${param._}nshost", "value": "${param.host}", "if": { "left": "${${param._}shost}", "value": "${param.client}" } },
+    { "do": "waitEvent", "on": "${${param._}shost}", "since": "${param._}kill", "name": "${${param._}shost} (scene host): boss_death_follow ${param.bossName}", "saveAs": "${param._}df",
+      "if": { "left": "${param.deathEvents}", "op": "ne", "value": "false" },
+      "match": { "kind": "ssmp-test", "name": "boss_death_follow" }, "print": "data", "timeoutMs": "${=${param.deathWaitMs}}" },
+    { "do": "waitEvent", "on": "${${param._}nshost}", "since": "${param._}kill", "name": "${${param._}nshost}: boss_death_follow_applied ${param.bossName}",
+      "if": [ { "left": "${param.deathEvents}", "op": "ne", "value": "false" }, { "path": "${param._}df.data.mode", "op": "ne", "value": "none" } ],
+      "match": { "kind": "ssmp-test", "name": "boss_death_follow_applied" }, "print": "data", "timeoutMs": "${=${param.eventWaitMs}}" },
     // Death propagation: the boss is dead (or gone) on the player that did NOT kill it as well (needs a synced boss; deathOnOther=false for unregistered ones).
     { "do": "set", "saveAs": "${param._}o", "value": "${param.client}", "if": { "left": "${${param._}k}", "value": "${param.host}" } },
     { "do": "set", "saveAs": "${param._}o", "value": "${param.host}", "if": { "left": "${${param._}k}", "value": "${param.client}" } },
@@ -115,11 +130,12 @@
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
                             { "path": "result.entities[?controlState=${param.defeatState}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState2}]", "op": "exists" }, { "path": "result.entities[?controlState=${param.defeatState3}]", "op": "exists" },
                             { "path": "result.entities[?dying=${param.hpZeroOnOther}]", "op": "exists" } ] } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 500 },
-    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "server: boss_defeat_shared ${param.defeatedFlag}",
-      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" } ],
+    { "do": "waitEvent", "on": "${param.host}", "since": "${param._}kill", "name": "INFO server: boss_defeat_shared ${param.defeatedFlag} (set by the game, not by the harness restore; a miss is a warning)", "optional": true,
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.expectEvent}", "op": "ne", "value": "false" }, { "path": "${param._}fb.${param.host}.result.values.${param.defeatedFlag}", "op": "ne", "value": true } ],
       "match": { "kind": "ssmp-test", "name": "boss_defeat_shared" }, "where": [ { "path": "data.flag", "value": "${param.defeatedFlag}" } ],
       "print": "data", "timeoutMs": "${=${param.eventWaitMs}}" },
-    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both", "if": { "left": "${param.defeatedFlag}", "op": "truthy" },
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "INFO ${param.defeatedFlag} true on both (game-set, before the harness restore; a miss is a warning)", "optional": true,
+      "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "path": "${param._}fb.${param.host}.result.values.${param.defeatedFlag}", "op": "ne", "value": true } ],
       "args": { "names": [ "${param.defeatedFlag}" ] },
       "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
                  { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": "${=${param.flagWaitMs}}" },

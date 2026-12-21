@@ -526,7 +526,7 @@ internal static class PlanGen {
                 }, null, 90000, "pairs");
                 var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag ?? "",
-                    ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost", ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false"
+                    ["killer"] = killer == "scenehost" ? "scenehost" : "nonhost", ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false", ["deathEvents"] = registered ? "true" : "false"
                 }, null, 180000, "pairs");
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
                 // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
