@@ -386,7 +386,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             }
 
             var st = Hx.R(await Hx.Call(backend, instance, "status", null, 10000));
-            FlowContext.Result.Issues.Add($"{what} of {instance}, attempt {attempt}/3 failed ({r}); state: {(string?) st?["game"]?["gameState"]} scene {(string?) st?["game"]?["scene"]}, connected {(string?) st?["ssmp"]?["connected"]}, saveFolder {(string?) st?["ssmp"]?["saveFolder"] ?? (string?) st?["game"]?["saveFolder"]}");
+            FlowContext.Result.Issues.Add($"{what} of {instance}, attempt {attempt}/3 failed ({r}); state: {(string?) st?["game"]?["gameState"]} scene {(string?) st?["game"]?["scene"]}, connected {st?["ssmp"]?["connected"]?.ToString()}, saveFolder {(string?) st?["ssmp"]?["saveFolder"] ?? (string?) st?["game"]?["saveFolder"]}");
             await Task.Delay(5000 * attempt, FlowContext.Ct);
         }
 

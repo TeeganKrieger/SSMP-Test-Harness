@@ -62,10 +62,20 @@ internal static class PlanGen {
     /// </summary>
     internal static int PairPort(Args a, string host, int position) {
         var basePort = int.TryParse(a.Option("port-base"), out var pb) ? pb : 26960;
-        if (int.TryParse(a.Option("pair-index"), out var pi)) return basePort + pi;
-        var m = System.Text.RegularExpressions.Regex.Match(host, @"^pc-a(?:-(\d+))?$");
-        return basePort + (m.Success ? (m.Groups[1].Success ? (int.Parse(m.Groups[1].Value) - 1) / 2 : 0) : position);
+        return basePort + PairIndex(a, host, position);
     }
+
+    /// <summary>Index of a pair: --pair-index, else derived from the host's default name (pc-a = 0, pc-a-3 = 1, pc-a-5 = 2), else the position in the plan's pair list.</summary>
+    internal static int PairIndex(Args a, string host, int position) {
+        if (int.TryParse(a.Option("pair-index"), out var pi)) return pi;
+        var m = System.Text.RegularExpressions.Regex.Match(host, @"^pc-a(?:-(\d+))?$");
+        return m.Success ? (m.Groups[1].Success ? (int.Parse(m.Groups[1].Value) - 1) / 2 : 0) : position;
+    }
+
+    /// <summary>Default save slot of the k-th (0 = host, 1 = client) instance of a pair: pair A 1/2, pair B 3/4 (slots 1-4 of the multiplayer folder; each pair its own files).</summary>
+    internal static string PairSlot(int pairIndex, int k) => ((pairIndex * 2 + k) % 4 + 1).ToString();
+
+    private static JsonObject WithPort(this JsonObject o, string? port) { if (port != null) o["port"] = port; return o; }
 
     /// <summary>Both pairs by default (slots 1-4 are allowed; work is taken from one shared queue, so the faster pair does more).</summary>
     internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
@@ -155,7 +165,7 @@ internal static class PlanGen {
             var first = true;
             for (var pi = 0; pi < pairs.Count; pi++) {
                 var pr = pairs[pi];
-                var sl = string.Join(",", Enumerable.Range(pi * 2, 2).Select(k => k < slotList.Count ? slotList[k] : (k % 2 + 1).ToString()));
+                var sl = string.Join(",", Enumerable.Range(pi * 2, 2).Select(k => k < slotList.Count ? slotList[k] : PairSlot(PairIndex(a, pr.host, pi), k % 2)));
                 var (pb, prb) = BringupSteps([pr.host, pr.client], a, sl, PairPort(a, pr.host, pi), first);
                 if (first) {
                     // ensure-usernames covers all instances once
@@ -613,9 +623,9 @@ internal static class PlanGen {
     /// Save slot the late joiner (the first client, all[1]) rejoins with: its own bring-up slot, which must not be the host's slot (one server, one
     /// save per slot); --rejoin-slot overrides. Slots follow --slots / the default 1..n of the bring-up.
     /// </summary>
-    internal static string RejoinSlot(Args a, int instances) {
+    internal static string RejoinSlot(Args a, int instances, int pairIndex = 0, bool perPair = false) {
         var slots = (a.Option("slots") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-        string Slot(int i) => i < slots.Count ? slots[i] : (i + 1).ToString();
+        string Slot(int i) => i < slots.Count ? slots[i] : perPair ? PairSlot(pairIndex, i) : (i + 1).ToString();
         var host = Slot(0);
         var pick = a.Option("rejoin-slot") ?? Slot(1);
         if (pick == host) pick = Enumerable.Range(1, 4).Select(n => n.ToString()).Concat(Enumerable.Range(0, instances).Select(Slot)).First(s => s != host && int.TryParse(s, out var n) && n is >= 1 and <= 4);
@@ -675,8 +685,13 @@ internal static class PlanGen {
                         "and every assertion is scoped to the batch's own keys and the listed clients. To split a full run over several sessions use --shard I/N " +
                         "(disjoint batches) and/or --resume (skip keys that passed on the current SSMP commit).";
         var steps = new JsonArray();
-        Prelude(plan, steps, all, a, null, tier);
-        var rejoinSlot = RejoinSlot(a, all.Count);
+        var perPair = Topology(a) == "per-pair";
+        Prelude(plan, steps, all, a, null, tier, perPair ? pairs : null);
+        plan["topology"] = Topology(a);
+        // per-pair: the pair's own server port and slots (pair B = pc-a-3/pc-a-4 = port 26961, slots 3/4), also for the late-join/rejoin inside the batches
+        var pairIdx = PairIndex(a, host, 0);
+        var rejoinSlot = RejoinSlot(a, all.Count, pairIdx, perPair);
+        var serverPort = perPair ? PairPort(a, host, 0).ToString() : null;
         // Late-join check (to-main-menu + join) per batch is the slow part: every batch in full, every 3rd in normal, none in quick unless --rejoin-every says otherwise.
         var rejoinEvery = int.Parse(a.Option("rejoin-every") ?? tier.Cfg.RejoinEvery(tier.Tier).ToString());
         var (shardI, shardN) = ParseShard(a.Option("shard"));
@@ -725,7 +740,7 @@ internal static class PlanGen {
             steps.Add(FlowStep($"wf-{c.Label}-{c.Index + 1:000}", $"{c.Label} {c.Index + 1} ({c.Keys.Count})", "world-flag-batch", new JsonObject {
                 ["mode"] = c.Mode, ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["keys"] = string.Join(",", c.Keys.Select(k => k.Key)),
                 ["types"] = string.Join(",", c.Keys.Select(k => k.VType)), ["rejoin"] = rejoin, ["rejoinSlot"] = rejoinSlot
-            }, null, c.Mode is "items" or "pitems" ? 1800000 : 900000));
+            }.WithPort(serverPort), null, c.Mode is "items" or "pitems" ? 1800000 : 900000));
         }
 
         if (planned.Count > 0 && !a.Flag("no-shard-check"))

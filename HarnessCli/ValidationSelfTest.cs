@@ -289,6 +289,7 @@ internal static class ValidationSelfTest {
             PlanGen.Command(new Args(["bringup", "--out", bpp, "--pairs", "pc-a-3:pc-a-4", "--topology", "per-pair", "--ledger", Path.Combine(tmp, "no-ledger.json")]));
             var bsteps = (JsonNode.Parse(File.ReadAllText(bpp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] is "host" or "join").ToList();
             Check(bsteps.Count == 2 && bsteps.All(x => (string?) x["vars"]!["port"] == "26961") && PlanGen.PairPort(new Args([]), "pc-a", 1) == 26960 && PlanGen.PairPort(new Args([]), "pc-a-5", 0) == 26962, "bringup --topology per-pair: pair B (pc-a-3) hosts/joins on 26961");
+            Check(bsteps.Select(x => (string?) x["vars"]!["slot"]).SequenceEqual(["3", "4"]) && PlanGen.RejoinSlot(new Args([]), 2, 1, true) == "4" && PlanGen.RejoinSlot(new Args([]), 2, 0, true) == "2", "bringup --topology per-pair: pair B gets slots 3/4 (pair A 1/2), rejoin slot follows the pair");
             var wsp = Path.Combine(tmp, "world2.json");
             PlanGen.Command(new Args(["world-matrix", "--out", wsp, "--tier", "full", "--save-data", sd, "--item-batch", "3", "--shard", "1/2", "--no-bringup", "--ledger", Path.Combine(tmp, "no-ledger.json")]));
             var w2 = JsonNode.Parse(File.ReadAllText(wsp))!;
