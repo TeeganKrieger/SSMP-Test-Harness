@@ -630,6 +630,45 @@ about moving platforms. Check the map first and use intermediate `x` targets.
 | `GET /api/events` | `since, limit, source, kind` | `{events, lastSeq, latestSeq}` |
 | `GET /api/ssmp-server/status`, `POST .../start \| stop \| input` | start: `{path, port, fullSync, copy, pty, waitReady}`; input: `{line}` | process status |
 
+## Watching a live session (`harness watch-sync`)
+
+For when you just want to play. You host (or play next to an AI companion or a second client) and the harness quietly checks in the background that both games show the same thing. Nothing is changed in either game: it only asks for information the plugin already offers.
+
+Start it in a second terminal (the daemon must be running, as for every other command), then play:
+
+```
+harness watch-sync --host pc-a --client pc-a-2
+```
+
+Stop it with Ctrl+C (or start it with `--for 2h`). It prints a short line only when something stays different for long enough to matter, and a small "ok" line every 5 minutes. When you stop it you get a plain-language summary, also saved as files in a new `watch-<time>` folder under the usual reports folder (`~/.local/state/ssmp-harness/reports`):
+
+- `summary.md` / `summary.json`: what was compared and for how long, what differed, where and when, grouped per enemy type and scene with a count. Problems are split in **certain** (lasted well beyond network delay) and **worth a look** (lasted, but may be harmless).
+- `watch.jsonl`: every finding and state change with its time, one JSON object per line.
+- `marks/`: one file per marker (below).
+
+If something looks wrong while you play, say so without leaving the game:
+
+```
+harness watch-mark "the boss froze for a second"
+```
+
+The watch saves the state of both games around that moment (the last polls, a fresh list of every enemy on both sides, open differences, the latest events, and the poll right after) in `marks/` and lists the note in the summary. Bind it to a shell alias or a key if you like.
+
+What it checks, only while both players are in the same scene, not in a transition, not paused (and a few seconds after entering a scene, so late joins and scene loads do not cause false alarms):
+
+- enemies: there on one side only, dead on one side only, hp, position (with allowance for network delay and movement);
+- world flags (PlayerData of the world class, and the world scene items of the current scene); collectibles, abilities, quests and the map are personal by design and are never compared;
+- from the event log: effects the scene host sent that the other player never replayed, camera shakes, boss titles and boss rewards that exist on one side only, errors/exceptions in the logs, disconnects, repaired states (`entity_client_body_kinematic`, `client_nail_immunity`... listed as information only);
+- frame rate drops and signs of a hang (a game that answers slowly or not at all).
+
+It copes with a client that restarts or leaves (it waits and starts comparing again), a scene change, a pause, and a plugin that lacks a command (that check is skipped and listed as "NOT CHECKED").
+
+Useful options: `--poll-sec 5` (how often to look), `--flag-poll-sec 30` (world flags), `--max-duty 1` (the watch slows itself down so that its calls take at most this percent of the time), `--no-world`, `--no-events`, `--with-dead` (also ask for the list of dead enemies: more precise "died on one side" wording, but a heavier call), `--fps-low 20`, `--quiet`, `--verbose` (also print "cleared after..." lines).
+
+Expected false alarms (all listed at the end of every summary): fast or flying enemies far from a player, hp that is exactly 2x or 4x apart (black thread / health scaling), shakes from one player's own hits, a background client that the system throttles, scene items that only update when a scene is left. Lines with "worth a look" are the ones to judge yourself; "certain" lines have persisted for at least 12 to 120 seconds depending on the kind.
+
+Cost: every poll sends one `status` call per game (a few ms), an `entities` list per game while both are comparable, and about every 30 s one `playerdata/get` (about 350 shared keys) per game and, in a scene with shared items, one `scenedata/get`. Events come from the daemon's store and cost the games nothing. The summary reports the measured round trip of every command and the share of time they took.
+
 ## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
 
 Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes
