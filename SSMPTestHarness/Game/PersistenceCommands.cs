@@ -107,7 +107,10 @@ internal sealed class PersistenceCommands {
             "SaveDataUtility.DeserializeSaveData<SaveGameData>) and return values from it. Args: slot (required, 0..9), names? [PlayerData fields] (simple " +
             "fields as values; absent in the file = the game's default), match? (regex on PlayerData field names, simple fields), scenes? [scene names] and " +
             "ids? [item ids] (SceneData persistent bools/ints of those scenes; items missing from the file are listed in missingItems for ids given as 'Scene|id'). " +
-            "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value; the last type wins}, itemsTyped {'Scene|id|bool' / 'Scene|id|int': value}, counts; at most 1500 entries (truncated=true).",
+            "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value; the last type wins}, itemsTyped {'Scene|id|bool' / 'Scene|id|int': value}, counts; at most 1500 entries (truncated=true). " +
+            "Older copies (slot 1..4 only, no other path input): file=NAME (a file of that slot: user<N>.dat.bak*, user<N>_<version>.dat, Restore_Points<N>/[NODEL]restoreData<M>.dat; default user<N>.dat), snapshot=NAME (the same file from a harness snapshot, sha256 checked against its manifest), " +
+            "list=true (the slot's files with size and mtimeUtc, from the multiplayer folder or the snapshot instead of decoding), dump=true (ALL PlayerData fields in playerData and every persistent scene item of EVERY scene in sceneItems {scene: {'id|bool': v}}, no 1500 limit; for the save-diff flow). " +
+            "Restore points / version backups wrap the save (RestorePointFileWrapper.data -> RestorePointData.saveGameData): unwrapped automatically, result.layers says how.",
             SaveRead);
         d.RegisterSync("undo/mark", "Mark the current undo log position. Args: name.", req => {
             var name = req.RequireStr("name");
@@ -132,9 +135,61 @@ internal sealed class PersistenceCommands {
         defDir = (string?) info["defaultSaveDir"];
         if (defDir != null && string.Equals(System.IO.Path.GetFullPath(defDir).TrimEnd('\\', '/'), mpFull, StringComparison.OrdinalIgnoreCase))
             throw new HarnessException(SaveGuard.Code, "save/read refused: the multiplayer save folder equals the default save folder", info);
-        var file = System.IO.Path.GetFullPath(System.IO.Path.Combine(mpFull, slot == 0 ? "user.dat" : $"user{slot}.dat"));
-        if (!string.Equals(System.IO.Path.GetDirectoryName(file), mpFull, StringComparison.OrdinalIgnoreCase)) throw new HarnessException("bad_args", "path escapes the multiplayer folder");
-        var result = new JObject { ["slot"] = slot, ["file"] = file };
+        var fileArg = req.Str("file");
+        var snapName = req.Str("snapshot");
+        var list = req.Bool("list") ?? false;
+        var dump = req.Bool("dump") ?? false;
+        string file;
+        var result = new JObject { ["slot"] = slot };
+        JObject? manifest = null;
+        string? snapFilesDir = null;
+        if (fileArg != null || snapName != null || list) {
+            if (!SSMPTestHarness.Shared.SaveSnapshotPolicy.IsValidSlot(slot)) throw new HarnessException("bad_args", "file / snapshot / list need a slot 1..4");
+            var baseDir = mpFull;
+            if (snapName != null) {
+                var nameErr = SSMPTestHarness.Shared.SaveSnapshotPolicy.CheckName(snapName);
+                if (nameErr != null) throw new HarnessException("bad_args", nameErr);
+                var folders = new SaveSnapshotCommands(_plugin).ResolveFolders("save/read", false);
+                var snapDir = SaveSnapshotCommands.Dir(folders.Root, "snapshots", snapName);
+                var manifestPath = System.IO.Path.Combine(snapDir, "manifest.json");
+                if (!System.IO.File.Exists(manifestPath)) throw new HarnessException("snapshot_not_found", $"no snapshot '{snapName}' (save/snapshots lists them)");
+                try { manifest = JObject.Parse(System.IO.File.ReadAllText(manifestPath, System.Text.Encoding.UTF8)); }
+                catch (Exception e) { throw new HarnessException("snapshot_corrupt", $"manifest of '{snapName}' is unreadable: {e.Message}"); }
+                snapFilesDir = System.IO.Path.Combine(snapDir, "files");
+                baseDir = snapFilesDir;
+                result["snapshot"] = snapName;
+            }
+
+            if (list) {
+                var files = new JArray();
+                if (manifest != null) {
+                    foreach (var f in (manifest["slots"]?[slot.ToString()] as JArray) ?? new JArray())
+                        files.Add(new JObject { ["path"] = f["path"], ["size"] = f["size"], ["sha256"] = f["sha256"] });
+                    result["createdUtc"] = manifest["createdUtc"];
+                } else {
+                    foreach (var (rel, full) in SaveSnapshotCommands.SlotFiles(mpFull, slot)) {
+                        var fi0 = new System.IO.FileInfo(full);
+                        files.Add(new JObject { ["path"] = rel, ["size"] = fi0.Length, ["mtimeUtc"] = fi0.LastWriteTimeUtc.ToString("o") });
+                    }
+                }
+
+                result["files"] = files;
+                result["count"] = files.Count;
+                return result;
+            }
+
+            var pathErr = SSMPTestHarness.Shared.SaveSnapshotPolicy.ResolveSlotFile(baseDir, slot, fileArg, out var relName, out var resolved);
+            if (pathErr != null) throw new HarnessException("bad_args", "save/read: " + pathErr);
+            if (manifest != null && !((manifest["slots"]?[slot.ToString()] as JArray) ?? new JArray()).Any(f => (string?) f["path"] == relName))
+                throw new HarnessException("not_found", $"snapshot '{snapName}' holds no file '{relName}' for slot {slot} (list=true snapshot=... shows them)");
+            file = System.IO.Path.GetFullPath(resolved);
+            result["path"] = relName;
+        } else {
+            file = System.IO.Path.GetFullPath(System.IO.Path.Combine(mpFull, slot == 0 ? "user.dat" : $"user{slot}.dat"));
+            if (!string.Equals(System.IO.Path.GetDirectoryName(file), mpFull, StringComparison.OrdinalIgnoreCase)) throw new HarnessException("bad_args", "path escapes the multiplayer folder");
+        }
+
+        result["file"] = file;
         if (!System.IO.File.Exists(file)) { result["exists"] = false; return result; }
         byte[] bytes;
         System.IO.FileInfo fi;
@@ -151,16 +206,24 @@ internal sealed class PersistenceCommands {
         result["exists"] = true;
         result["size"] = bytes.Length;
         result["mtimeUtc"] = fi.LastWriteTimeUtc.ToString("o");
-        result["sha256"] = BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        result["sha256"] = SSMPTestHarness.Shared.SaveSnapshotPolicy.Sha256Hex(bytes);
+        if (manifest != null) {
+            var want = (string?) ((manifest["slots"]?[slot.ToString()] as JArray) ?? new JArray()).FirstOrDefault(f => (string?) f["path"] == (string?) result["path"])?["sha256"];
+            result["snapshotShaOk"] = want == (string?) result["sha256"];
+            if (want != (string?) result["sha256"]) throw new HarnessException("snapshot_corrupt", $"snapshot '{snapName}': {result["path"]} does not match its manifest sha256");
+        }
+
         SaveGameData data;
         try {
-            data = SaveDataUtility.DeserializeSaveData<SaveGameData>(GameManager.GetJsonForSaveBytesStatic(bytes));
+            data = DecodeSaveBytes(bytes, out var layers);
+            result["layers"] = layers;
         } catch (Exception e) {
             throw new HarnessException("decode_error", $"save/read: could not decode {file}: {e.GetType().Name}: {e.Message}");
         }
 
         var pd = data?.playerData;
         var sd = data?.sceneData;
+        if (dump) return SaveDump(result, pd, sd);
         var total = 0;
         var truncated = false;
         var values = new JObject();
@@ -220,6 +283,61 @@ internal sealed class PersistenceCommands {
         result["itemsTyped"] = itemsTyped;
         result["counts"] = counts;
         if (truncated) result["truncated"] = true;
+        return result;
+    }
+
+    /// <summary>
+    /// Decodes a slot file the way the game does and unwraps what older copies wrap the save in: a restore point file is a RestorePointFileWrapper (data = the encoded bytes of a
+    /// RestorePointData), a version backup / restore point holds a RestorePointData (saveGameData = the save); user{N}.dat and .bak hold the SaveGameData itself.
+    /// </summary>
+    private static SaveGameData DecodeSaveBytes(byte[] bytes, out string layers) {
+        var steps = new List<string>();
+        var tok = JToken.Parse(GameManager.GetJsonForSaveBytesStatic(bytes));
+        for (var depth = 0; depth < 5; depth++) {
+            if (tok is not JObject o) throw new InvalidOperationException("decoded save is not a JSON object");
+            if (o["playerData"] != null) {
+                layers = string.Join(">", steps.Concat(new[] { "saveGameData" }));
+                return SaveDataUtility.DeserializeSaveData<SaveGameData>(o.ToString(Newtonsoft.Json.Formatting.None));
+            }
+
+            if (o["saveGameData"] is JObject inner) { steps.Add("restorePointData"); tok = inner; continue; }
+            if (o["data"] is { } d && (d.Type == JTokenType.String || d.Type == JTokenType.Array)) {
+                var raw = d.Type == JTokenType.String ? Convert.FromBase64String((string) d!) : d.Select(x => (byte) (int) x).ToArray();
+                steps.Add("restorePointFileWrapper");
+                tok = JToken.Parse(GameManager.GetJsonForSaveBytesStatic(raw));
+                continue;
+            }
+
+            throw new InvalidOperationException("unknown save layout (keys: " + string.Join(",", o.Properties().Select(p => p.Name).Take(8)) + ")");
+        }
+
+        throw new InvalidOperationException("save wrapped too deeply");
+    }
+
+    /// <summary>dump=true: every PlayerData field and every persistent scene item of every scene in the file (no limit, no scene list).</summary>
+    private static JToken SaveDump(JObject result, PlayerData? pd, SceneData? sd) {
+        var values = new JObject();
+        if (pd != null) {
+            foreach (var f in pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).OrderBy(x => x.Name, StringComparer.Ordinal)) {
+                try { values[f.Name] = Summarise(f.GetValue(pd)); } catch (Exception) { /* unreadable field: skipped */ }
+            }
+        }
+
+        var scenes = new JObject();
+        var n = 0;
+        void Add<T>(PersistentItemData<T> item, string tn) {
+            if (item == null) return;
+            var sc = item.SceneName ?? "";
+            if (scenes[sc] is not JObject so) scenes[sc] = so = new JObject();
+            so[$"{item.ID}|{tn}"] = JToken.FromObject(item.Value!);
+            n++;
+        }
+
+        sd?.PersistentBools?.Mutate(i => Add(i, "bool"));
+        sd?.PersistentInts?.Mutate(i => Add(i, "int"));
+        result["playerData"] = values;
+        result["sceneItems"] = scenes;
+        result["counts"] = new JObject { ["playerData"] = values.Count, ["scenes"] = scenes.Count, ["sceneItems"] = n };
         return result;
     }
 

@@ -56,7 +56,7 @@ internal sealed class SaveSnapshotCommands {
 
     // Folders -------------------------------------------------------------------------------------------------------------------------
 
-    private sealed class Folders {
+    internal sealed class Folders {
         public string Mp = "";
         public string? Default;
         public string Root = "";
@@ -71,7 +71,7 @@ internal sealed class SaveSnapshotCommands {
         return string.IsNullOrWhiteSpace(local) ? "" : Path.Combine(local, "ssmp-harness", "save-snapshots");
     }
 
-    private Folders ResolveFolders(string command, bool requireDefault) {
+    internal Folders ResolveFolders(string command, bool requireDefault) {
         var info = _plugin.Ssmp.SaveInfo();
         var mp = (string?) info["multiplayerSaveDir"];
         var def = (string?) info["defaultSaveDir"];
@@ -84,7 +84,7 @@ internal sealed class SaveSnapshotCommands {
         return new Folders { Mp = Path.GetFullPath(mp!), Default = def, Root = Path.GetFullPath(root) };
     }
 
-    private static string Dir(string root, string kind, string name) => Path.Combine(root, kind, name);
+    internal static string Dir(string root, string kind, string name) => Path.Combine(root, kind, name);
 
     // Lock ----------------------------------------------------------------------------------------------------------------------------
 
@@ -124,7 +124,7 @@ internal sealed class SaveSnapshotCommands {
 
     // Files ---------------------------------------------------------------------------------------------------------------------------
 
-    private static List<(string Rel, string Full)> SlotFiles(string mp, int slot) {
+    internal static List<(string Rel, string Full)> SlotFiles(string mp, int slot) {
         var result = new List<(string, string)>();
         if (Directory.Exists(mp)) {
             foreach (var f in Directory.GetFiles(mp)) {
@@ -145,7 +145,7 @@ internal sealed class SaveSnapshotCommands {
         return result;
     }
 
-    private static byte[] ReadShared(string path) {
+    internal static byte[] ReadShared(string path) {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var ms = new MemoryStream();
         fs.CopyTo(ms);

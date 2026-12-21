@@ -1,0 +1,12 @@
+// Built-in flow (HarnessCli/Flows/SaveDiff.cs): what differs between two copies of a save slot. Read-only (the plugin's save/read, multiplayer save folder only).
+// Sources a / b: "current" (user<slot>.dat), a file of the slot ("user2.dat.bak1", "Restore_Points2/restoreData1.dat", "user2_1.1.33404.dat", optionally "file:NAME"),
+// or a harness snapshot ("snapshot:NAME" or "snapshot:NAME:FILE"). List a slot's files first: harness call pc-a save/read '{"slot":2,"list":true}' (add "snapshot":"NAME" for a snapshot).
+// Prints PlayerData fields and scene items (EVERY scene in the files) that were added / removed / changed, grouped world / personal (SSMP save-field-classes.json) with known
+// noise (timers, crowd values) apart; the full list is in the report file. Example (older copy = A, newer = B):
+//   harness flow save-diff --instance pc-a --var slot=2 --var a=snapshot:before-s23 --var b=current
+{
+  "name": "save-diff",
+  "builtin": "save-diff",
+  "description": "Diff two copies of a save slot (slot file, backup, restore point, snapshot): PlayerData and scene items added/removed/changed, world vs personal.",
+  "vars": { "slot": "", "a": "current", "b": "current", "slotA": "", "slotB": "", "maxLines": "150", "classes": "" }
+}

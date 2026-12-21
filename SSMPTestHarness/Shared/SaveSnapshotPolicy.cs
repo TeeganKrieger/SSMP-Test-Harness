@@ -183,6 +183,19 @@ public static class SaveSnapshotPolicy {
         return Regex.IsMatch(rel, $@"^Restore_Points{n}/(NODEL)?restoreData[0-9]+\.dat$");
     }
 
+    /// <summary>
+    /// save/read's `file` argument: null = ok. Only a file that belongs to the slot (<see cref="IsSlotFile"/>: user{N}.dat, backups, version backups, Restore_Points{N}/...) is accepted,
+    /// slot 1..4 only; the path is then resolved inside <paramref name="baseDir"/> (the multiplayer folder, or a snapshot's files folder) with <see cref="ResolveInside"/>.
+    /// <paramref name="rel"/> = the name with '/' separators.
+    /// </summary>
+    public static string? ResolveSlotFile(string baseDir, int slot, string? file, out string rel, out string full) {
+        rel = ""; full = "";
+        if (!IsValidSlot(slot)) return "file/snapshot/list need a slot 1..4";
+        rel = string.IsNullOrEmpty(file) ? PrimaryFile(slot) : file!.Replace('\\', '/');
+        if (!IsSlotFile(slot, rel)) return $"'{file}' is not a file of slot {slot} (allowed: user{slot}.dat, user{slot}.dat.bak*, user{slot}_<version>.dat, Restore_Points{slot}/[NODEL]restoreData<N>.dat; list=true shows them)";
+        return ResolveInside(baseDir, rel, out full);
+    }
+
     /// <summary>Which slot a snapshot file name belongs to (1..4), 0 when none.</summary>
     public static int SlotOfFile(string? relative) {
         for (var s = FirstSlot; s <= LastSlot; s++) if (IsSlotFile(s, relative)) return s;
