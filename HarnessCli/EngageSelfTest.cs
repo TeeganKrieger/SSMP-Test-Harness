@@ -217,6 +217,17 @@ internal static class EngageSelfTest {
             "trobbio: a boss in its end state 'Fanning' needs no unstick events (ZERO HP / STUN / ENTER replayed its whole death)");
     }
 
+    private static void RequiredFlagOrderChecks() {
+        var t = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-start.json"));
+        int At(string s) => t.IndexOf(s, StringComparison.Ordinal);
+        var restore = At("PlayerData back to the fresh state");
+        var record = At("record fresh PlayerData");
+        var req = At("required flag ${param.reqFalse1} = false");
+        var load = At("\"name\": \"${param.on}: load ${param.scene}");
+        Check(restore > 0 && record > restore && req > record && load > req && At("required flag ${param.reqTrue1} = true") > record,
+            "boss-start: requiredFlags are set AFTER the fresh-state restore/record and before the scene load (s27 firstsinner: the restore put hasSilkBomb back to true)");
+    }
+
     private static void CorpseChecks() {
         var landed = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : (10.4 + n * 0.4, 5.0)); // 0.4 .. 1.2 units apart (s26 control: 0..1.7)
         Check(landed.Any(c => c.Name == "corpses" && c.Pass) && landed.Any(c => c.Name == "corpse displaced" && c.Pass), "corpses: a corpse that lands near the host's (0.4..1.2 units, looks at 0.3/0.8/1.5 s) passes both checks");
@@ -238,6 +249,7 @@ internal static class EngageSelfTest {
         ProbeChecks();
         FinisherChecks();
         TrobbioChecks();
+        RequiredFlagOrderChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");
