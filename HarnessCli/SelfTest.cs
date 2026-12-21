@@ -42,6 +42,7 @@ public static class SelfTest {
         LiveCopyTests();
         NotTestableTests();
         TimeStallTests();
+        EventTallyTests();
         FailOnEventTests();
         NotSyncedTests();
         TypeBucketTests();
@@ -202,6 +203,40 @@ public static class SelfTest {
 
     /// <summary>An entity that is inactive on the scene host at arrival (encounter beaten) is "not testable in this world state": its own verdict, never a pass, never a failure or regression, with the gating flag where bosses.json knows it.</summary>
     /// <summary>Session 23 (Dock_09 -> Shellwood_18 stuck in EXITING_LEVEL, waitForFade true, timeScale 3.125e-7): a stalled clock is recognised, pause / cheat menu / normal speed are not.</summary>
+    /// <summary>The event tally survives ring eviction, groups errors by normalised text, stays bounded and diffs per session.</summary>
+    private static void EventTallyTests() {
+        var store = new HarnessCli.Daemon.EventStore(1000);
+        System.Text.Json.Nodes.JsonObject Ev(string name, string? level = null, string? msg = null) {
+            var o = new System.Text.Json.Nodes.JsonObject { ["kind"] = name == "log" ? "log" : "ssmp-test", ["name"] = name == "log" ? null : name };
+            if (level != null) o["level"] = level;
+            if (msg != null) o["message"] = msg;
+            return o;
+        }
+
+        for (var i = 0; i < 5; i++) store.Add("pc-a", Ev("net_stats"));
+        var before = store.Tally.Snapshot();
+        for (var i = 0; i < 3000; i++) store.Add("pc-a", Ev("net_stats"));
+        store.Add("pc-a", Ev("boss_defeat_shared"));
+        store.Add("pc-a", Ev("log", "Error", "NullReferenceException at Foo id 4711 after 12.5 s\n  at Bar"));
+        store.Add("pc-a", Ev("log", "Error", "NullReferenceException at Foo id 9 after 3 s"));
+        store.Add("pc-a", Ev("log", "Info", "an Exception word in an info log"));
+        store.Add("pc-a-2", Ev("net_stats"));
+        var after = store.Tally.Snapshot();
+        Check(store.Query(-1, 5000).Count == 1000 && store.LastSeq == 3010, "event tally: the ring buffer dropped old lines (1000 kept of 3010)");
+        var d = HarnessCli.Daemon.EventTally.Diff(before, after);
+        Check((long?) d["pc-a"]?["byName"]?["net_stats"] == 3000 && (long?) d["pc-a"]?["byName"]?["boss_defeat_shared"] == 1, "event tally: per-session counts by event name include the lines the ring already dropped");
+        var errs = d["pc-a"]?["errors"] as System.Text.Json.Nodes.JsonObject;
+        Check(errs?.Count == 2 && errs.All(kv => (long?) kv.Value == 1 || (long?) kv.Value == 2) && errs.Sum(kv => (long?) kv.Value ?? 0) == 3, "event tally: error texts are grouped with numbers normalised (2 same + 1 Exception word in a log)");
+        Check((long?) d["pc-a-2"]?["total"] == 1 && d["nobody"] == null, "event tally: per source counts, sources without new events are dropped");
+        var t2 = new HarnessCli.Daemon.EventTally();
+        for (var i = 0; i < 1000; i++) { t2.Note("s", Ev("evt" + i)); t2.Note("s", Ev("log", "Error", "err kind " + (char) ('a' + i % 26) + new string('x', i % 50) + (char) ('A' + i % 7) + i % 97)); }
+        var snap = t2.Snapshot()["sources"]!["s"]!;
+        Check(((System.Text.Json.Nodes.JsonObject) snap["byName"]!).Count <= HarnessCli.Daemon.EventTally.MaxNames + 1 && ((System.Text.Json.Nodes.JsonObject) snap["errors"]!).Count <= HarnessCli.Daemon.EventTally.MaxErrors + 1 && (long?) snap["total"] == 2000 && ((System.Text.Json.Nodes.JsonObject) snap["byName"]!).Sum(kv => (long?) kv.Value ?? 0) == 2000, "event tally: bounded number of distinct keys, overflow counted under (other), nothing lost from the total");
+        var restart = HarnessCli.Daemon.EventTally.Diff(after, before);
+        Check((long?) restart["pc-a"]?["total"] == 5, "event tally: a daemon restart between the snapshots (counts went down) counts the new values");
+        Check(HarnessCli.Daemon.EventTally.Markdown(d).Any(l => l.Contains("net_stats 3000")) && HarnessCli.Daemon.EventTally.Markdown(d).Any(l => l.Contains("error x")), "event tally: the markdown lists names and error texts");
+    }
+
     private static void TimeStallTests() {
         Check(SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(3.125e-7f, false, false), "time stall: the s23 timeScale 3.125e-7 is a stalled clock");
         Check(!SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(3.125e-7f, true, false) && !SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0f, false, true), "time stall: a paused game or an open cheat menu is not a stall");

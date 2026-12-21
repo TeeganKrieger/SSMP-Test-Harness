@@ -12,6 +12,8 @@ public interface IHarnessBackend : IAsyncDisposable {
     Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs);
     Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false);
     Task<long> LatestEventSeq();
+    /// <summary>Cumulative event counts per source (see EventTally.Snapshot); an empty object when the backend has none.</summary>
+    Task<JsonObject> EventTally() => Task.FromResult(new JsonObject());
     Task<JsonObject> SsmpServer(string action, JsonObject? args);
 }
 
@@ -70,6 +72,8 @@ public sealed class HttpBackend(string baseUrl) : IHarnessBackend {
 
     public async Task<long> LatestEventSeq() => (long?) (await Send(HttpMethod.Get, "api/health"))["lastEventSeq"] ?? 0;
 
+    public Task<JsonObject> EventTally() => Send(HttpMethod.Get, "api/events/tally");
+
     public Task<JsonObject> SsmpServer(string action, JsonObject? args) =>
         action == "status"
             ? Send(HttpMethod.Get, "api/ssmp-server/status")
@@ -103,6 +107,8 @@ public sealed class InProcessBackend : IHarnessBackend {
         Task.FromResult(_hub.QueryEvents(since, limit, source, kind, allProcesses, null));
 
     public Task<long> LatestEventSeq() => Task.FromResult(_hub.Events.LastSeq);
+
+    public Task<JsonObject> EventTally() => Task.FromResult(_hub.Events.Tally.Snapshot());
 
     public async Task<JsonObject> SsmpServer(string action, JsonObject? args) => action switch {
         "start" => await _hub.SsmpServer.StartAsync(args ?? new JsonObject()),

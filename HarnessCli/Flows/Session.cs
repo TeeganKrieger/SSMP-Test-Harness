@@ -169,6 +169,8 @@ internal sealed class Session {
         _state["restores"] ??= new JsonArray();
 
         _state["units"] ??= new JsonObject();
+        // Cumulative event counts at the start (kept across --resume); the report shows the difference to the counts at the end.
+        if (_state["eventTallyStart"] == null && await SafeTally() is { } tallyStart) _state["eventTallyStart"] = tallyStart;
         _total = steps.Count;
         _planName = name;
         var sw = Stopwatch.StartNew();
@@ -193,6 +195,7 @@ internal sealed class Session {
 
         if ((bool?) _plan["defaults"]?["finalCheckpoint"] != false && !_abort && (steps.Any(s => (string?) s["checkpoint"] != null) || _checkpointEvery > 0) && !(steps[^1]["checkpoint"] != null && ((string?) steps[^1]["mode"] ?? "verify") == "verify")) await Checkpoint("final");
         _state["finishedAt"] = DateTime.UtcNow.ToString("o");
+        if (await SafeTally() is { } tallyEnd) _state["eventTallyEnd"] = tallyEnd;
         Save();
         WriteReports(sw.Elapsed);
         var counts = Counts();
@@ -1043,6 +1046,16 @@ internal sealed class Session {
         public void Dispose() { try { File.Delete(_path); } catch (IOException) { /* ignore */ } }
     }
 
+    /// <summary>The daemon's cumulative event tally (null when the backend has none or fails: the report just leaves the section out).</summary>
+    private async Task<JsonObject?> SafeTally() {
+        try {
+            var t = await _backend.EventTally();
+            return t["sources"] is JsonObject { Count: > 0 } ? t : null;
+        } catch (Exception e) when (e is HttpRequestException or HubException or CliError or TaskCanceledException) {
+            return null;
+        }
+    }
+
     private void WriteReports(TimeSpan elapsed) {
         List<(string id, JsonObject st)> steps;
         lock (_lock) steps = ((JsonObject) _state["steps"]!).Select(kv => (id: kv.Key, st: (JsonObject) kv.Value!.DeepClone())).ToList();
@@ -1068,6 +1081,8 @@ internal sealed class Session {
         json["unitsSummary"] = UnitsSummary();
         json["regressions"] = _state["regressions"]?.DeepClone() ?? new JsonArray();
         json["hangs"] = _state["hangs"]?.DeepClone() ?? new JsonArray();
+        var tallyDiff = _state["eventTallyEnd"] is JsonObject te ? HarnessCli.Daemon.EventTally.Diff(_state["eventTallyStart"] as JsonObject, te) : new JsonObject();
+        json["eventCounts"] = tallyDiff;
         var gaps = ComputeRestoreGaps();
         json["restoreGaps"] = gaps.DeepClone();
         json["units"] = _state["units"]?.DeepClone();
@@ -1099,6 +1114,15 @@ internal sealed class Session {
             sb.AppendLine("## Hangs and recoveries");
             sb.AppendLine();
             foreach (var h in hangs.OfType<JsonObject>()) sb.AppendLine($"- `{h["instance"]}` {h["reason"]} in scene **{h["scene"]}** (state {h["gameState"]}) during `{h["step"]}`: {h["outcome"]}");
+            sb.AppendLine();
+        }
+
+        if (tallyDiff.Count > 0) {
+            sb.AppendLine("## Events and errors seen in this session");
+            sb.AppendLine();
+            sb.AppendLine("Counts from the daemon (every event, also those the ring buffer has already dropped), by event name and by Error/Exception text (numbers normalised).");
+            sb.AppendLine();
+            foreach (var l in HarnessCli.Daemon.EventTally.Markdown(tallyDiff)) sb.AppendLine(l);
             sb.AppendLine();
         }
 
