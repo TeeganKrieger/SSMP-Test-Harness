@@ -265,7 +265,7 @@
     // that, and if needed walks the hero into the arena/boss triggers, then sends start-like FSM events (BATTLE START, START, WAKE, ... read from the
     // FSMs' current transitions) until the boss is engaged; evidence lines are printed, and a recipe recipes/<bossId>.json is written when it worked.
     // engage=false skips it (and the fight-started check below then reports what happened without help).
-    { "do": "engage", "on": "${param.on}", "bossName": "${param.bossName}", "boss": "${param.bossId}", "battleScene": "${param.battleScene}", "waitMs": "${param.engageMs}",
+    { "do": "engage", "on": "${param.on}", "otherInstance": "${param.otherInstance}", "bossName": "${param.bossName}", "boss": "${param.bossId}", "battleScene": "${param.battleScene}", "waitMs": "${param.engageMs}",
       "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.engage}", "value": "true" } ] },
     // Fight started? Poll until a battle-scene or boss FSM left its state at entry (up to waitMs).
     { "do": "waitFor", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: battle-scene FSMs react (up to ${param.waitMs} ms)",

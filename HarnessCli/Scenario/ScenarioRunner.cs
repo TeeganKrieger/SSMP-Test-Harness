@@ -945,8 +945,18 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         bool Flag(string k, bool d) => step[k] is null ? d : (step[k]?.ToString() ?? "").ToLowerInvariant() is not ("false" or "0" or "");
         var results = new JsonArray();
         var failed = new List<string>();
+        var otherName = step["otherInstance"]?.ToString() is { Length: > 0 } oi ? ResolveInstance(oi) : null;
         foreach (var t in Targets(step)) {
             var inst = ResolveInstance(t);
+            // The arena only starts on the scene host's game: judge (and engage) there, not on a fixed first game.
+            if (otherName != null && otherName != inst) {
+                var mine = Flows.Hx.R(await Flows.Hx.Call(backend, inst, "ssmp/status", null, 8000))?["isSceneHost"]?.GetValue<bool>();
+                var theirs = Flows.Hx.R(await Flows.Hx.Call(backend, otherName, "ssmp/status", null, 8000))?["isSceneHost"]?.GetValue<bool>();
+                var pick = Flows.Engage.PickSceneHost(inst, otherName, mine, theirs);
+                output.WriteLine($"         > engage: scene host check: {inst}={mine?.ToString() ?? "?"}, {otherName}={theirs?.ToString() ?? "?"} -> engage on {pick}");
+                inst = pick;
+            }
+
             var r = await Flows.Engage.Run(backend, inst, name, (string?) step["boss"], (string?) step["battleScene"], (int?) step["waitMs"] ?? 60000,
                 Flag("writeRecipe", true), Flag("walk", true), Flag("events", true), _ct, step["graceMs"] is null ? null : IntOf(step["graceMs"], 0));
             foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > engage {inst}: {l}");

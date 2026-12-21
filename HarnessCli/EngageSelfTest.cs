@@ -252,6 +252,9 @@ internal static class EngageSelfTest {
             var g2 = new Game { EngagesOnHeroSet = true };
             var r2 = Engage.Run(g2, "pc-a", "Lace Boss1", "lace1", null, 20000, false, true, false, CancellationToken.None, 1000).GetAwaiter().GetResult();
             Check((bool?) r2["engaged"] == true && (string?) r2["method"] != "natural" && g2.Commands.Contains("hero/set"), "engage: a boss still idle after the grace period is walked to as before");
+            Check(Engage.PickSceneHost("pc-a", "pc-a-2", false, true) == "pc-a-2" && Engage.PickSceneHost("pc-a", "pc-a-2", true, false) == "pc-a" && Engage.PickSceneHost("pc-a", "pc-a-2", null, null) == "pc-a"
+                && Engage.PickSceneHost("pc-a", null, false, true) == "pc-a" && Engage.PickSceneHost("pc-a", "pc-a-2", false, false) == "pc-a",
+                "engage: the scene host (the other game when it is the host) is the instance the fight is judged on");
         } catch (Exception e) {
             Check(false, "engage selftest threw " + e);
         } finally {
