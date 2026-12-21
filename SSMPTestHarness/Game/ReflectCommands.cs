@@ -61,7 +61,7 @@ internal sealed class ReflectCommands {
 
     public void Register(CommandDispatcher d) {
         const string target = "Target: static type=NAME (full or unique simple type name, any loaded assembly) | instance go=PATH|NAME (hierarchy path, optionally Scene:path; * ? wildcards) " +
-                              "[component=TypeName] [index=N] | instanceId=N. member = field/property path \"a.b.c\" (segments may index: list[2]). ";
+                              "[component=TypeName] [componentIndex=N (default 0: which of several components of that type, in GetComponents order; results report components/componentIndex)] [index=N (which of several matching GameObjects)] | instanceId=N. member = field/property path \"a.b.c\" (segments may index: list[2]). ";
         d.RegisterSync("reflect/get", "Read a field/property (nested path) as JSON. " + target + "Args: member (required), depth=1 (object expansion). Never refused (read-only), but the denylist (save/IO/process APIs) applies. See reflect/denylist.", Get);
         d.RegisterSync("reflect/set", "Set a field/property (nested path; struct members are written back). " + target + "Args: member, value (JSON; enums by name, Vector2/3/Color as {x,y,z}/{r,g,b,a}, GameObject by path string). " +
                                       "Refused in the default save folder; logged for reflect/undo; emits reflect_set.", Set);
@@ -75,9 +75,9 @@ internal sealed class ReflectCommands {
             ["defaultSaveFolder"] = "all mutating reflect/go/fsm ops refused (default_saves_protected); reflect/call only for getter-like names"
         });
         d.RegisterSync("go/find", "Find GameObjects. Args: name? (exact, or glob with * ?), path? (glob over the hierarchy path, Scene:path ok), contains? (substring of name), component? (type name, incl. base classes), scene?, " +
-                                  "includeInactive=true, limit=100. Result: matches [{index, path, scene, activeSelf, active, instanceId, components}]. Use index with reflect/*, fsm/* (instanceId).", GoFind);
+                                  "includeInactive=true, limit=100. Result: matches [{index, path, scene, activeSelf, active, instanceId, components, componentCounts (only types occurring more than once)}]. Use index with reflect/*, fsm/* (instanceId).", GoFind);
         d.RegisterSync("go/set-active", "SetActive on a GameObject. Args: go|instanceId [index], active (bool). Refused in the default save folder; undoable.", GoSetActive);
-        d.RegisterSync("component/enable", "Set Behaviour.enabled (or Collider/Renderer enabled) of a component. Args: go|instanceId [index], component (type name), enabled (bool). Refused in the default save folder; undoable.", ComponentEnable);
+        d.RegisterSync("component/enable", "Set Behaviour.enabled (or Collider/Renderer enabled) of a component. Args: go|instanceId [index], component (type name), componentIndex=0 (which of several components of that type; result reports components/componentIndex), enabled (bool). Refused in the default save folder; undoable.", ComponentEnable);
         d.Register("wait/until", "Poll a condition each frame until it holds or timeoutMs (default 10000, never longer than the command timeout). Condition source (one of): " +
                                  "reflect={reflect/get args}, fsm={fsm target args: path|name|match, fsm?} (value = active state; any=true: any matching FSM), hero=\"controllable\", playerdata=NAME, scene=true (current scene name), go={go/find args} (value = match count). " +
                                  "op = eq (default) | ne | gt | ge | lt | le | truthy | falsy | exists | contains | matches (regex); value = JSON. Result {met, value, waitedMs}; error wait_timeout otherwise.", WaitUntil);
@@ -178,7 +178,31 @@ internal sealed class ReflectCommands {
         return found[index];
     }
 
-    private static object ResolveInstanceTarget(JObject a, out Type type, out string description, out int matches) {
+    /// <summary>All components of go matching the type name (incl. base classes), in GetComponents order.</summary>
+    private static List<Component> MatchingComponents(GameObject go, string comp) => go.GetComponents<Component>().Where(x => x != null && HasType(x, comp)).ToList();
+
+    /// <summary>Picks the componentIndex-th (default 0) of the matching components; bad_args when out of range.</summary>
+    private static Component PickComponent(List<Component> matching, int? componentIndex, string description, string comp, GameObject go) {
+        if (matching.Count == 0) {
+            throw new HarnessException("not_found", $"{description} has no component '{comp}' (has: {string.Join(", ", go.GetComponents<Component>().Where(x => x != null).Select(x => x.GetType().Name))})");
+        }
+
+        var i = componentIndex ?? 0;
+        if (i < 0 || i >= matching.Count) throw new HarnessException("bad_args", $"componentIndex {i} out of range ({matching.Count} matching components)");
+        return matching[i];
+    }
+
+    /// <summary>The components / componentIndex (+ note when ambiguous and no componentIndex was given) result fields.</summary>
+    private static JObject CompInfo(int count, int index, bool given) {
+        var o = new JObject { ["components"] = count, ["componentIndex"] = index };
+        if (count > 1 && !given) o["note"] = $"{count} components of this type; used index 0, pass componentIndex";
+        return o;
+    }
+
+    private static int? ComponentIndexArg(JObject a) => a["componentIndex"] == null || a["componentIndex"]!.Type == JTokenType.Null ? null : (int) a["componentIndex"]!;
+
+    private static object ResolveInstanceTarget(JObject a, out Type type, out string description, out int matches, out JObject? compInfo) {
+        compInfo = null;
         var go = ResolveGo(a, out matches);
         description = QualifiedPath(go);
         var comp = (string?) a["component"];
@@ -187,8 +211,10 @@ internal sealed class ReflectCommands {
             return go;
         }
 
-        var c = go.GetComponents<Component>().FirstOrDefault(x => x != null && HasType(x, comp))
-                ?? throw new HarnessException("not_found", $"{description} has no component '{comp}' (has: {string.Join(", ", go.GetComponents<Component>().Where(x => x != null).Select(x => x.GetType().Name))})");
+        var matching = MatchingComponents(go, comp);
+        var ci = ComponentIndexArg(a);
+        var c = PickComponent(matching, ci, description, comp, go);
+        compInfo = CompInfo(matching.Count, ci ?? 0, ci != null);
         description += "#" + c.GetType().Name;
         type = c.GetType();
         return c;
@@ -365,9 +391,12 @@ internal sealed class ReflectCommands {
         return parts.Where(p => p.Length > 0).ToArray();
     }
 
-    private object? Start(JObject a, out Type type, out string description) {
+    private object? Start(JObject a, out Type type, out string description) => Start(a, out type, out description, out _);
+
+    private object? Start(JObject a, out Type type, out string description, out JObject? compInfo) {
+        compInfo = null;
         if (a["go"] != null || a["instanceId"] != null) {
-            var o = ResolveInstanceTarget(a, out type, out description, out _);
+            var o = ResolveInstanceTarget(a, out type, out description, out _, out compInfo);
             return o;
         }
 
@@ -469,8 +498,10 @@ internal sealed class ReflectCommands {
 
     // reflect/get | set | call ------------------------------------------------------------------------------------------
 
-    internal JToken GetValue(JObject a, out string description) {
-        var start = Start(a, out var type, out description);
+    internal JToken GetValue(JObject a, out string description) => GetValue(a, out description, out _);
+
+    private JToken GetValue(JObject a, out string description, out JObject? compInfo) {
+        var start = Start(a, out var type, out description, out compInfo);
         var segs = SplitMember(((string?) a["member"]) ?? throw new HarnessException("bad_args", "member is required"));
         if (segs.Length == 0) return ToJson(start, (int?) a["depth"] ?? 1);
         var (value, _, _) = Walk(start, type, segs, segs.Length);
@@ -478,14 +509,16 @@ internal sealed class ReflectCommands {
     }
 
     private JToken Get(CommandRequest req) {
-        var v = GetValue(req.Args, out var desc);
-        return new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["value"] = v };
+        var v = GetValue(req.Args, out var desc, out var ci);
+        var res = new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["value"] = v };
+        if (ci != null) res.Merge(ci);
+        return res;
     }
 
     private JToken Set(CommandRequest req) {
         RequireMutation(_plugin, req);
         var a = req.Args;
-        var start = Start(a, out var type, out var desc);
+        var start = Start(a, out var type, out var desc, out var compInfo);
         var segs = SplitMember(req.RequireStr("member"));
         if (segs.Length == 0) throw new HarnessException("bad_args", "member is required");
         if (a["value"] == null) throw new HarnessException("bad_args", "value is required (use null explicitly for null)");
@@ -538,14 +571,16 @@ internal sealed class ReflectCommands {
         });
         var nowJson = ToJson(ReadBack(start, type, segs), 0);
         Emit(_plugin, "reflect_set", new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["old"] = oldJson, ["new"] = nowJson });
-        return new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["old"] = oldJson, ["new"] = nowJson };
+        var setRes = new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["old"] = oldJson, ["new"] = nowJson };
+        if (compInfo != null) setRes.Merge(compInfo);
+        return setRes;
     }
 
     private static object? ReadBack(object? start, Type type, string[] segs) => Walk(start, type, segs, segs.Length).value;
 
     private JToken Call(CommandRequest req) {
         var a = req.Args;
-        var start = Start(a, out var type, out var desc);
+        var start = Start(a, out var type, out var desc, out var compInfo);
         var segs = SplitMember(req.RequireStr("member"));
         if (segs.Length == 0) throw new HarnessException("bad_args", "member is required");
         var method = ParseSegment(segs[^1]).name;
@@ -592,7 +627,9 @@ internal sealed class ReflectCommands {
             var json = ToJson(result, (int?) a["depth"] ?? 1);
             LogUndo($"reflect/call {desc} {req.Str("member")}({args.ToString(Newtonsoft.Json.Formatting.None)}) (not undoable)", null);
             Emit(_plugin, "reflect_call", new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["args"] = args, ["result"] = json });
-            return new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["method"] = m.ToString(), ["result"] = json, ["coroutineStarted"] = ran };
+            var callRes = new JObject { ["target"] = desc, ["member"] = req.Str("member"), ["method"] = m.ToString(), ["result"] = json, ["coroutineStarted"] = ran };
+            if (compInfo != null) callRes.Merge(compInfo);
+            return callRes;
         }
 
         throw last ?? new HarnessException("bad_args", "No overload accepted the arguments");
@@ -648,6 +685,9 @@ internal sealed class ReflectCommands {
                 ["position"] = GameCommands.Vec(g.transform.position),
                 ["components"] = new JArray(g.GetComponents<Component>().Where(c => c != null).Select(c => c.GetType().Name))
             };
+            var counts = new JObject();
+            foreach (var grp in g.GetComponents<Component>().Where(c => c != null).GroupBy(c => c.GetType().Name).Where(x => x.Count() > 1)) counts[grp.Key] = grp.Count();
+            if (counts.Count > 0) entry["componentCounts"] = counts;
             // Trigger colliders (arena / boss triggers): world bounds center + size, for the harness' engage step (walk the hero into them).
             var trig = new JArray();
             foreach (var c in g.GetComponents<Collider2D>()) {
@@ -680,8 +720,9 @@ internal sealed class ReflectCommands {
         var enabled = req.Bool("enabled") ?? throw new HarnessException("bad_args", "enabled (bool) is required");
         var comp = req.RequireStr("component");
         var go = ResolveGo(req.Args, out _);
-        var c = go.GetComponents<Component>().FirstOrDefault(x => x != null && HasType(x, comp))
-                ?? throw new HarnessException("not_found", $"{QualifiedPath(go)} has no component '{comp}'");
+        var matching = MatchingComponents(go, comp);
+        var ci = ComponentIndexArg(req.Args);
+        var c = PickComponent(matching, ci, QualifiedPath(go), comp, go);
         Deny(ReflectGuard.CheckType(c.GetType().FullName));
         var prop = c.GetType().GetProperty("enabled", All) ?? throw new HarnessException("bad_args", $"{c.GetType().Name} has no 'enabled' property");
         var was = (bool) prop.GetValue(c)!;
@@ -689,7 +730,9 @@ internal sealed class ReflectCommands {
         var path = QualifiedPath(go) + "#" + c.GetType().Name;
         LogUndo($"component/enable {path} {enabled} (was {was})", () => { if (c != null) prop.SetValue(c, was); });
         Emit(_plugin, "component_enable", new JObject { ["component"] = path, ["was"] = was, ["enabled"] = enabled });
-        return new JObject { ["component"] = path, ["was"] = was, ["enabled"] = enabled };
+        var enRes = new JObject { ["component"] = path, ["was"] = was, ["enabled"] = enabled };
+        enRes.Merge(CompInfo(matching.Count, ci ?? 0, ci != null));
+        return enRes;
     }
 
     // wait/until --------------------------------------------------------------------------------------------------------
