@@ -22,7 +22,7 @@ internal sealed class Session {
     private readonly Dictionary<string, string> _vars = new(StringComparer.Ordinal);
     private IHarnessBackend _backend = null!;
     private TextWriter _out = null!;
-    private string _statePath = "", _reportBase = "";
+    private string _statePath = "", _reportBase = "", _uniqueReportBase = "";
     private JsonObject _state = null!;
     private readonly object _lock = new();
     private readonly HashSet<string> _dead = new(StringComparer.OrdinalIgnoreCase);
@@ -128,6 +128,9 @@ internal sealed class Session {
             return 0;
         }
 
+        // One live session per state file: two sessions sharing an --out dir (same plan name) would overwrite each other's state and report.
+        using var stateLock = StateLock.Acquire(_statePath);
+
         _noSkipUp = a.Flag("no-skip-up");
         _allowPcRestart = a.Flag("allow-pc-restart");
         _daemonUrl = Program.DaemonUrl(a);
@@ -188,7 +191,7 @@ internal sealed class Session {
         Save();
         WriteReports(sw.Elapsed);
         var counts = Counts();
-        _out.WriteLine($"session {name}: {counts}{(UnitsSummary() is { Length: > 0 } us2 ? "; " + us2 : "")}; report {_reportBase}.md");
+        _out.WriteLine($"session {name}: {counts}{(UnitsSummary() is { Length: > 0 } us2 ? "; " + us2 : "")}; report {_uniqueReportBase}.md (latest copy: {_reportBase}.md)");
         OverlayLabel.Set(_backend, null, new JsonObject {
             ["title"] = name, ["phase"] = $"Session finished: {counts}", ["description"] = null, ["eta"] = null,
             ["progress"] = $"{_total}/{_total}", ["toast"] = $"Session {name} finished: {counts}", ["toastSeconds"] = 20
@@ -801,6 +804,39 @@ internal sealed class Session {
         return line;
     }
 
+    /// <summary>Report path base unique per run: plan name + the run's start timestamp (kept across --resume), so reports never overwrite each other.</summary>
+    private string UniqueReportBase() {
+        var started = DateTime.TryParse((string?) _state["startedAt"], null, System.Globalization.DateTimeStyles.RoundtripKind, out var t) ? t.ToUniversalTime() : DateTime.UtcNow;
+        return Path.Combine(Path.GetDirectoryName(_reportBase)!, $"{_planName}.{started:yyyyMMdd-HHmmss}.report");
+    }
+
+    /// <summary>Lock file next to the state file holding the owning pid; a second live session on the same state file is refused (stale locks of dead pids are taken over).</summary>
+    private sealed class StateLock : IDisposable {
+        private readonly string _path;
+        private StateLock(string path) { _path = path; }
+
+        public static StateLock Acquire(string statePath) {
+            var path = statePath + ".lock";
+            if (File.Exists(path)) {
+                try {
+                    var parts = File.ReadAllText(path).Split(' ', 2);
+                    if (int.TryParse(parts[0], out var pid) && IsAlive(pid))
+                        throw new CliError($"another session (pid {pid}) holds {path}: use a different --out/--state, or wait for it to finish");
+                } catch (IOException) { /* unreadable lock: take over */ }
+            }
+
+            File.WriteAllText(path, $"{Environment.ProcessId} {DateTime.UtcNow:o}");
+            return new StateLock(path);
+        }
+
+        private static bool IsAlive(int pid) {
+            if (pid == Environment.ProcessId) return true;
+            try { using var p = System.Diagnostics.Process.GetProcessById(pid); return !p.HasExited; } catch (ArgumentException) { return false; }
+        }
+
+        public void Dispose() { try { File.Delete(_path); } catch (IOException) { /* ignore */ } }
+    }
+
     private void WriteReports(TimeSpan elapsed) {
         List<(string id, JsonObject st)> steps;
         lock (_lock) steps = ((JsonObject) _state["steps"]!).Select(kv => (id: kv.Key, st: (JsonObject) kv.Value!.DeepClone())).ToList();
@@ -832,7 +868,9 @@ internal sealed class Session {
             t2.Remove("run"); t2.Remove("skippedUnits");
             json["tier"] = t2;
         }
+        _uniqueReportBase = UniqueReportBase();
         Hx.WriteAtomic(_reportBase + ".json", json.ToJsonString(Json.Pretty));
+        Hx.WriteAtomic(_uniqueReportBase + ".json", json.ToJsonString(Json.Pretty));
         var sb = new StringBuilder();
         sb.AppendLine($"# Session {_state["plan"]}");
         sb.AppendLine();
@@ -879,5 +917,6 @@ internal sealed class Session {
         }
 
         Hx.WriteAtomic(_reportBase + ".md", sb.ToString());
+        Hx.WriteAtomic(_uniqueReportBase + ".md", sb.ToString());
     }
 }
