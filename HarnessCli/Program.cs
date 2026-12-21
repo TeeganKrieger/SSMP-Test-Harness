@@ -69,6 +69,12 @@ public static class Program {
               Set the in-game status overlay (ui/label) of instances; sessions/flows/census fill it automatically.
           harness companion <instance> start|stop|status [--player NAME] [--aggressiveness 0..1|low|medium|high] [--no-teleport] [--invulnerable] [--no-wander] [--wander-radius N] [--leash N]
               AI companion on one instance (see README "AI companion"): follows another player, wanders when they idle, fights with real inputs.
+          harness watch-sync --host INSTANCE --client INSTANCE [--poll-sec 5] [--flag-poll-sec 30] [--for 2h] [--max-duty 1] [--out DIR] [--no-world] [--no-events] [--with-dead] [--quiet] [--verbose]
+              Live sync watch while people play (read-only): compares both games' enemies, deaths, hp, positions, world flags, effect/shake/title/reward
+              events, errors, frame rate and hang signs; prints only differences that last; writes watch.jsonl, summary.md and summary.json under
+              <reports>/watch-<time>/. Runs until Ctrl+C (or --for). See README "Watching a live session".
+          harness watch-mark "text"
+              While a watch-sync runs: note "something looked wrong now"; the state of both games around that moment is saved under <run>/marks/.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -109,6 +115,8 @@ public static class Program {
                 "recipes" => await Flows.Recipes.Command(args),
                 "crashes" => Crashes(args),
                 "status" => await Status(args),
+                "watch-sync" => await Flows.WatchSync.Command(args),
+                "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
                 "map" => await MapCommand(args),
                 "token" => TokenCommand(args),
@@ -1195,7 +1203,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

@@ -63,6 +63,7 @@ public static class SelfTest {
         _failures += DefeatSelfTest.Run();
         _failures += CompanionSelfTest.Run();
         _failures += ManualSessionSelfTest.Run();
+        _failures += WatchSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
