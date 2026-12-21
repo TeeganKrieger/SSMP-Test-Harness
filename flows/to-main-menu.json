@@ -10,7 +10,8 @@
 // folder stays "multiplayer" (either is accepted; the next open-multiplayer/host handles both).
 // A return to the menu already in flight (SSMP's own GameManager.ReturnToMainMenu after the host left / a disconnect; status game.menuReturn.inFlight, from the
 // menu_return events start..main_menu_reached) is NOT repeated (a second call loads Quit_To_Menu twice and hangs the game): the flow waits up to 30 s for MAIN_MENU first.
-// menu/main and game/force-menu skip a duplicate themselves too (result skippedDuplicate=true, saved=false) and just wait for the menu.
+// menu/main and game/force-menu skip a duplicate themselves too (result skippedDuplicate=true, joinedReturn=true, saved=false) and just wait for the menu; two concurrent menu/main calls end in ONE return that both wait for.
+// The in-flight mark is cleared when Menu_Title is reached or a new game session starts, so a return that already finished never makes the next menu/main wait (session 22 V7: 30 s stalls).
 // Menu buttons are polled for up to 5 s after MAIN_MENU before the menu counts as broken (the menu is often still building); the report shows whether a
 // reload was needed (step "menu reload needed" / "menu ok without reload").
 // Broken menu detection: status game.mainMenuButtons counts active interactable buttons of the main menu screen; 0 at

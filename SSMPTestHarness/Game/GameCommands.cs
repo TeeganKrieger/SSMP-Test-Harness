@@ -164,13 +164,21 @@ internal sealed class GameCommands {
         return status;
     }
 
-    /// <summary>True while SSMP's own ReturnToMainMenu (menu_return start ... main_menu_reached) is running and the game is not at the menu yet.</summary>
-    private bool MenuReturnInFlight(GM? gm) =>
-        gm != null && gm.GameState != GameState.MAIN_MENU && _plugin.Events.MenuReturnInFlight(45, out _, out _);
+    /// <summary>
+    /// True while a return to the main menu is in flight (SSMP's own ReturnToMainMenu, or one started by menu/main / game/force-menu of this plugin) and the game is not at the
+    /// menu yet. The mark is cleared when Menu_Title is reached or a new game session starts (see MenuReturnTracker), so a finished return never blocks the next menu/main.
+    /// </summary>
+    private bool MenuReturnInFlight(GM? gm) => MenuReturnInFlight(gm, out _, out _);
+
+    private bool MenuReturnInFlight(GM? gm, out string? stage, out double ageSec) {
+        var settled = gm != null && (gm.GameState is GameState.PLAYING or GameState.PAUSED or GameState.CUTSCENE) && !Try(() => gm.IsInSceneTransition) && !Try(() => gm.isLoading);
+        var inFlight = _plugin.Events.MenuReturn.InFlight(DateTime.UtcNow, 45, settled, out stage, out ageSec);
+        return gm != null && gm.GameState != GameState.MAIN_MENU && inFlight;
+    }
 
     private JObject MenuReturnStatus(GM? gm) {
-        var inFlight = _plugin.Events.MenuReturnInFlight(45, out var stage, out var age);
-        return new JObject { ["lastStage"] = stage, ["ageSec"] = stage == null ? null : Math.Round(age, 1), ["inFlight"] = inFlight && gm != null && gm.GameState != GameState.MAIN_MENU };
+        var inFlight = MenuReturnInFlight(gm, out var stage, out var age);
+        return new JObject { ["lastStage"] = stage, ["ageSec"] = stage == null ? null : Math.Round(age, 1), ["inFlight"] = inFlight, ["clearedBy"] = _plugin.Events.MenuReturn.ClearedBy };
     }
 
     /// <summary>Waits (up to maxSec) while a return to the menu started by SSMP / the game is in flight; true if the main menu was reached.</summary>
@@ -623,18 +631,22 @@ internal sealed class GameCommands {
         }
 
         InputInjector.Clear();
-        // SSMP's own return is already running (host left, disconnect): a second ReturnToMainMenu loads Quit_To_Menu twice and can hang the game. Just wait.
-        if (MenuReturnInFlight(gm)) {
+        var wait = req.Bool("wait") ?? true;
+        // A return is already running: SSMP's own (host left, disconnect), or the one another menu/main call started a moment ago. A second ReturnToMainMenu loads
+        // Quit_To_Menu twice and can hang the game, so this call joins it: it waits for the same return (wait=true) instead of issuing its own.
+        if (MenuReturnInFlight(gm, out var inFlightStage, out _)) {
             var reached = false;
-            if (req.Bool("wait") ?? true) yield return WaitInFlightReturn(req, 30f, r => reached = r);
-            req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["saved"] = false, ["skippedDuplicate"] = true, ["reachedMenu"] = reached };
+            if (wait) yield return WaitInFlightReturn(req, 30f, r => reached = r);
+            req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["saved"] = false, ["skippedDuplicate"] = true, ["joinedReturn"] = true, ["joinedStage"] = inFlightStage, ["reachedMenu"] = reached };
             yield break;
         }
 
         var saveRequested = req.Bool("save") ?? true;
         var save = saveRequested && GuardedSave(req);
+        // Marked before the first yield: a concurrent menu/main call (any later frame) sees it and joins this return instead of starting a second one or skipping both.
+        _plugin.Events.MenuReturn.OwnStart(DateTime.UtcNow);
         gm.StartCoroutine(gm.ReturnToMainMenu(save));
-        if (req.Bool("wait") ?? true) {
+        if (wait) {
             while (!req.Cancelled && (GM.UnsafeInstance == null || GM.UnsafeInstance.GameState != GameState.MAIN_MENU)) {
                 yield return null;
             }
@@ -917,7 +929,8 @@ internal sealed class GameCommands {
         var save = (req.Bool("save") ?? false) && GuardedSave(req);
         var start = Time.realtimeSinceStartup;
         var escalate = (req.Int("escalateMs") ?? 20000) / 1000f;
-        // Stage 1: unblock a pending scene load, then the game's own ReturnToMainMenu (no game-state guard).
+        // Stage 1: unblock a pending scene load, then the game's own ReturnToMainMenu (no game-state guard). A concurrent menu/main waits for this return.
+        _plugin.Events.MenuReturn.OwnStart(DateTime.UtcNow);
         AllowPendingSceneLoad(gm, steps);
         gm.StartCoroutine(gm.ReturnToMainMenu(save, null, false, true));
         steps.Add("ReturnToMainMenu(forceMainMenu)");

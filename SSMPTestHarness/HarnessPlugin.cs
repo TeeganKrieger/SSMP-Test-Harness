@@ -183,6 +183,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     private void DetectStateChanges() {
         var gm = GameManager.UnsafeInstance;
         var gameState = gm != null ? gm.GameState.ToString() : null;
+        // A return to the main menu in flight ends at the main menu; leaving it starts a new session (see MenuReturnTracker).
+        Events.MenuReturn.GameState(gameState, DateTime.UtcNow);
         if (gameState != _lastGameState) {
             Events.AddState("game.state", new JObject { ["from"] = _lastGameState, ["to"] = gameState });
             _lastGameState = gameState;

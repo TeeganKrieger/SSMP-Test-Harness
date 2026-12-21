@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using BepInEx.Logging;
 using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Shared;
 
 namespace SSMPTestHarness.Core;
 
@@ -17,8 +18,9 @@ internal sealed class EventLog {
     private readonly object _lock = new();
     private readonly JObject?[] _buffer;
     private long _nextSeq = 1;
-    private string? _menuReturnStage;
-    private DateTime _menuReturnAt;
+
+    /// <summary>Tracks a return to the main menu in flight (SSMP's menu_return stages, returns started by the harness, game state). See <see cref="MenuReturnTracker"/>.</summary>
+    internal MenuReturnTracker MenuReturn { get; } = new();
 
     public EventLog(int capacity) {
         _buffer = new JObject?[Math.Max(16, capacity)];
@@ -31,24 +33,9 @@ internal sealed class EventLog {
         }
     }
 
-    /// <summary>
-    /// SSMP's own return to the main menu (its menu_return test events): true while the last stage seen is a start/hook stage
-    /// without a later main_menu_reached / main_menu_timeout and it is younger than <paramref name="maxAgeSec"/>.
-    /// </summary>
-    public bool MenuReturnInFlight(double maxAgeSec, out string? stage, out double ageSec) {
-        lock (_lock) {
-            stage = _menuReturnStage;
-            ageSec = stage == null ? 0 : (DateTime.UtcNow - _menuReturnAt).TotalSeconds;
-            return stage != null && ageSec < maxAgeSec && stage != "main_menu_reached" && stage != "main_menu_timeout" && stage != "skipped_already_returning";
-        }
-    }
-
     private void TrackMenuReturn(JObject evt) {
         if (evt["kind"]?.ToString() != "ssmp-test" || evt["name"]?.ToString() != "menu_return") return;
-        var stage = (evt["data"] as JObject)?["stage"]?.ToString();
-        if (stage == null || stage == "skipped_already_returning") return; // a skipped duplicate says nothing about the running one
-        _menuReturnStage = stage;
-        _menuReturnAt = DateTime.UtcNow;
+        MenuReturn.Stage((evt["data"] as JObject)?["stage"]?.ToString(), DateTime.UtcNow);
     }
 
     /// <summary>Raised (on the adding thread) after an event was added. Must not throw or log.</summary>

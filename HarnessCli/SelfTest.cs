@@ -47,6 +47,7 @@ public static class SelfTest {
         _failures += ValidationSelfTest.Run();
         _failures += TierSelfTest.Run();
         _failures += LauncherSelfTest.Run();
+        _failures += PluginLogicSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
