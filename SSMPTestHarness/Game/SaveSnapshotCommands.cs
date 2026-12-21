@@ -318,12 +318,16 @@ internal sealed class SaveSnapshotCommands {
         try { return f(); } catch (Exception) { return null; }
     }
 
-    private static void ClearSlotCaches() {
+    /// <summary>
+    /// Makes the main menu's slot buttons rescan the files like the game does when the save store remounts (UIManager.OnSaveStoreStateChanged -> ReloadSaves -> SaveSlotButton.ResetButton).
+    /// ClearCache alone is not enough: it leaves the button's finished PreloadOperation in place, so the next Prepare reuses the OLD save (observed: "slot 3 is LoadedStats" after the files were moved away).
+    /// </summary>
+    internal static void ClearSlotCaches() {
         try {
             var ui = UIManager._instance;
-            if (ui == null) return;
+            if (ui == null || ui.slotOne == null) return;
             ui.ClearSaveCache();
-            foreach (var b in new[] { ui.slotOne, ui.slotTwo, ui.slotThree, ui.slotFour }) b?.ClearCache();
+            ui.ReloadSaves();
         } catch (Exception) {
             // the main menu rebuilds its slot previews on the next swap anyway
         }

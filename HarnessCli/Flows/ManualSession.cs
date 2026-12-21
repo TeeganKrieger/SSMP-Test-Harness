@@ -89,7 +89,17 @@ public sealed class ManualSession {
 
     private string V(string name, string def = "") => Hx.Var(_v, name, def);
 
+    private JsonObject? _runState;
+
+    /// <summary>A failed start ends the record: the next start needs no force (the slots are still safe in the snapshot).</summary>
+    public static void MarkFailed(JsonObject state, string message) {
+        state["endedUtc"] = DateTime.UtcNow.ToString("o");
+        state["phase"] = "failed";
+        state["failure"] = message;
+    }
+
     private int Fail(string message, string? recovery = null) {
+        if (_runState != null) { MarkFailed(_runState, message); SaveState(_runState); _runState = null; }
         var res = FlowContext.Result;
         res.Evidence = message;
         res.Issues.Add(message);
@@ -160,6 +170,7 @@ public sealed class ManualSession {
             ["snapshot"] = snapshot, ["snapshotHadFiles"] = !snapNothing, ["windowed"] = windowed, ["hostOpening"] = playOpening ? "play" : "skip", ["phase"] = "snapshot taken"
         };
         SaveState(state);
+        _runState = state;
 
         // 2. empty the two slots (the plugin snapshots again first, then moves)
         _o.WriteLine($"[2/6] empty slots {hostSlot} ({host}) and {clientSlot} ({client}) ...");
@@ -242,6 +253,7 @@ public sealed class ManualSession {
         var users = new JsonObject();
         foreach (var i in new[] { host, client }) users[i] = (string?) Hx.R(await Hx.Call(_b, i, "ssmp/status", null, 15000))?["username"];
 
+        _runState = null;
         state["phase"] = "ready";
         state["readyUtc"] = DateTime.UtcNow.ToString("o");
         state["usernames"] = users;
