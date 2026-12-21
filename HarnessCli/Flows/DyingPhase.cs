@@ -55,6 +55,32 @@ public static class DyingPhase {
         return false;
     }
 
+    /// <summary>
+    /// The entities command only reports the entity's BRAIN FSMs (Control, Behaviour ...); helper FSMs such as belleater's 'Death Control' are left out (s27: the end signal
+    /// 'Death Control=Death Hit V2' could never be seen, the finisher ran on, and the unstick sent DEATH). The FSMs named in endFsm ('Fsm=State') are therefore read with fsm/list
+    /// on each live entity's own object and added to its fsmStates (when the entity does not report that FSM name itself). Errors leave the entities as they are.
+    /// </summary>
+    public static async Task<JsonArray> WithEndFsms(IHarnessBackend b, string instance, JsonArray ents, IReadOnlyCollection<string>? endFsm) {
+        var wanted = (endFsm ?? []).Select(sp => sp.IndexOf('=') is var i and > 0 ? sp[..i] : "").Where(n => n.Length > 0 && n != "__none__").ToHashSet(StringComparer.Ordinal);
+        if (wanted.Count == 0) return ents;
+        foreach (var e in ents.OfType<JsonObject>()) {
+            if ((bool?) e["isDead"] == true || (string?) e["path"] is not { Length: > 0 } path) continue;
+            var states = e["fsmStates"] as JsonObject ?? new JsonObject();
+            var need = wanted.Where(n => !states.ContainsKey(n)).ToList();
+            if (need.Count == 0) continue;
+            try {
+                var r = await Hx.Call(b, instance, "fsm/list", new JsonObject { ["path"] = path, ["includeInactive"] = true }, 20000);
+                foreach (var f in (r["result"]?["fsms"] as JsonArray ?? []).OfType<JsonObject>()) {
+                    var n = (string?) f["fsmName"] ?? "";
+                    if (need.Contains(n) && (string?) f["path"] == path && !states.ContainsKey(n)) states[n] = (string?) f["activeState"] ?? "";
+                }
+            } catch (Exception ex) when (ex is not OperationCanceledException) { }
+            e["fsmStates"] = states;
+        }
+
+        return ents;
+    }
+
     private static Look LookOf(JsonArray ents, ISet<string> endStates, IReadOnlyCollection<string>? endFsm = null) {
         var live = ents.OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).ToList();
         if (live.Count == 0) return new Look(true, false, false, null);
@@ -67,7 +93,7 @@ public static class DyingPhase {
     public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, JsonNode? amount, int waitMs, int gapMs, int maxHits, ISet<string> endStates, Action<string> log, CancellationToken ct, bool finisher = false, IReadOnlyCollection<string>? endFsm = null) {
         var hits = new JsonArray();
         var states = new List<string>();
-        async Task<JsonArray> Ents() => (await Hx.Call(b, observeOn, "entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = false }, 20000))["result"]?["entities"] as JsonArray ?? [];
+        async Task<JsonArray> Ents() => await WithEndFsms(b, observeOn, (await Hx.Call(b, observeOn, "entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = false }, 20000))["result"]?["entities"] as JsonArray ?? [], endFsm);
         var started = DateTime.UtcNow;
         DateTime? lastHit = null;
         string? prev = null;

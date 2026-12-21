@@ -46,7 +46,7 @@ public static class Unstick {
         var lines = new List<string>();
         var sent = new JsonArray();
         async Task<JsonObject> Call(string cmd, JsonObject args) => await Hx.Call(b, instance, cmd, args, 20000);
-        async Task<JsonArray> Ents() => (await Call("entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = false }))["result"]?["entities"] as JsonArray ?? [];
+        async Task<JsonArray> Ents() => await DyingPhase.WithEndFsms(b, instance, (await Call("entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = false }))["result"]?["entities"] as JsonArray ?? [], endFsm);
         JsonObject Out(bool needed) => new() { ["needed"] = needed, ["sent"] = sent, ["lines"] = new JsonArray(lines.Select(l => (JsonNode?) JsonValue.Create(l)).ToArray()) };
 
         var started = DateTime.UtcNow;

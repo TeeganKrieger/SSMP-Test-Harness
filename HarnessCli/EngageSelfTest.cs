@@ -152,7 +152,7 @@ internal static class EngageSelfTest {
 
     /// <summary>Belleater like: Head Control cycles; at hp&lt;=0 a hit only counts while Control is in the window (Idle/Slash/Spit); then Death Control = 'Death Hit V2' and Control = 'Stay Away'.</summary>
     private sealed class Centipede : IHarnessBackend {
-        public int Reads, Hits, HitsInWindow;
+        public int Reads, Hits, HitsInWindow, FsmListCalls;
         public bool Killed;
         private static readonly string[] Cycle = ["Away", "Appear Antic", "Appear 1", "Idle", "Slash", "Recover", "Disappear 2", "Away", "Appear Antic", "Idle", "Spit"];
         private static readonly HashSet<string> Window = ["Idle", "Slash", "Spit", "Recover", "Disappear 2"];
@@ -167,8 +167,14 @@ internal static class EngageSelfTest {
             var res = new JsonObject();
             if (command == "entities") {
                 Reads++;
-                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Giant Centipede Head", ["isDead"] = false, ["dying"] = true, ["hp"] = -20, ["initHp"] = 700, ["invincible"] = false, ["controlState"] = State,
-                    ["fsmStates"] = new JsonObject { ["Control"] = State, ["Death Control"] = Killed ? "Death Hit V2" : "Can Die" } });
+                // like the real plugin: only the brain FSM ('Control') is reported, NOT the helper FSM 'Death Control' (s27)
+                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Giant Centipede Head", ["path"] = "Boss Scene/Giant Centipede Head", ["isDead"] = false, ["dying"] = true, ["hp"] = -20, ["initHp"] = 700, ["invincible"] = false, ["controlState"] = State,
+                    ["fsmStates"] = new JsonObject { ["Control"] = State } });
+            } else if (command == "fsm/list") {
+                FsmListCalls++;
+                res["fsms"] = new JsonArray(
+                    new JsonObject { ["path"] = "Boss Scene/Giant Centipede Head", ["fsmName"] = "Control", ["activeState"] = State },
+                    new JsonObject { ["path"] = "Boss Scene/Giant Centipede Head", ["fsmName"] = "Death Control", ["activeState"] = Killed ? "Death Hit V2" : "Can Die" });
             } else if (command == "entities/damage") { Hits++; if (Window.Contains(State)) { HitsInWindow++; Killed = true; } }
             return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
         }
@@ -185,6 +191,13 @@ internal static class EngageSelfTest {
         var g = new Centipede();
         var r = DyingPhase.Run(g, "pc-a", "pc-a", "Giant Centipede Head", JsonValue.Create(1), 0, 150, 40, new HashSet<string>(), _ => { }, CancellationToken.None, true, ["Death Control=Death Hit V2"]).GetAwaiter().GetResult();
         Check((string?) r["outcome"] == "done" && g.Killed && g.HitsInWindow == 1 && g.Hits >= 2 && g.Hits <= 12, $"finisher run: hits at hp<=0 until one lands in the kill window, then the end signal ends the phase ({g.Hits} hits, {g.HitsInWindow} in the window): {r["summary"]}");
+        Check(g.FsmListCalls > 0, "finisher run: 'Death Control' is read with fsm/list (the entities command does not report helper FSMs)");
+        var flowTxt = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-defeat-shared.json"));
+        Check(flowTxt.Contains("reaches ${param.defeatFsmState} (the object itself never dies)") && flowTxt.Contains("\"result.fsms[?activeState=${param.defeatFsmState}]\""),
+            "flow boss-defeat-shared: a defeatFsm boss waits for its end FSM with fsm/list (not for entities isDead)");
+        var gNone = new Centipede();
+        DyingPhase.WithEndFsms(gNone, "pc-a", new JsonArray(new JsonObject { ["path"] = "x", ["fsmStates"] = new JsonObject() }), ["__none__=__none__"]).GetAwaiter().GetResult();
+        Check(gNone.FsmListCalls == 0, "end FSM: bosses without an end FSM cause no fsm/list traffic");
         Check(HarnessCli.Scenario.JsonPath.TrySelect(JsonNode.Parse("{\"result\":{\"entities\":[{\"fsmStates\":{\"Death Control\":\"Death Hit V2\"}}]}}"), "result.entities[?fsmStates.Death Control=Death Hit V2]", out var hit) && hit != null
               && !HarnessCli.Scenario.JsonPath.TrySelect(JsonNode.Parse("{\"result\":{\"entities\":[{\"fsmStates\":{\"Death Control\":\"Can Die\"}}]}}"), "result.entities[?fsmStates.Death Control=Death Hit V2]", out _),
             "finisher: flow path filter on another FSM of the entity ('fsmStates.Death Control') works");

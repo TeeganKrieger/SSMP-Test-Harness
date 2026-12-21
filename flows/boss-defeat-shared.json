@@ -176,7 +176,14 @@
       "amount": "${=if(${param.damagePct}, floor(${${param._}b0.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}",
       "waitMs": 0, "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "finisher": "${param.finisher}", "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ],
       "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ] },
+    // defeatFsm bosses (belleater: the object never dies): the end signal is a helper FSM the entities command does not report ('Death Control' = 'Death Hit V2'), read with fsm/list on the
+    // boss object; the entity wait below is then replaced by this one (s27: it waited 120 s for an isDead that never comes).
+    { "do": "waitFor", "on": "${${param._}shost}", "command": "fsm/list", "name": "${${param._}shost} (scene host): ${param.bossName} FSM ${param.defeatFsmKey2} reaches ${param.defeatFsmState} (the object itself never dies)",
+      "if": { "left": "${param.defeatFsmState}", "op": "ne", "value": "__none__" },
+      "args": { "name": "${param.bossName}", "fsm": "${param.defeatFsmKey2}", "includeInactive": true },
+      "until": [ { "path": "result.fsms[?activeState=${param.defeatFsmState}]", "op": "exists", "message": "${param.defeatFsmKey2} reached ${param.defeatFsmState}" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): ${param.bossName} dead (real object; waits up to ${param.deathWaitMs} ms for the death sequence)",
+      "if": { "left": "${param.defeatFsmState}", "value": "__none__" },
       "args": { "name": "${param.bossName}", "includeInactive": false },
       "trace": [ "result.entities[?isDead=false].hp", "result.entities[?isDead=false].dying", "result.entities[?isDead=false].invincible", "result.entities[?isDead=false].controlState" ],
       "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" },
