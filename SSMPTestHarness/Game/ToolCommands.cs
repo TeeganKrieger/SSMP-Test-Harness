@@ -31,6 +31,77 @@ internal sealed class ToolCommands {
             "Use/throw an equipped attack tool (red tool or skill) as if the tool button was pressed: the hero throws it (animation, object, silk/amount cost) and SSMP sends the tool effect. Args: name. " +
             "Fails with not_equipped, not_attack_tool, cannot_throw (cooldown/silk/empty/hero busy; says why). Result: thrown, isToolThrowing, amount/silk before/after.",
             ToolsUse);
+        d.RegisterSync("tools/unlock",
+            "Unlock tools in memory (no popup/tutorial/replacement, like the game's infinite-tool code writes the saved data) so tool sync can be tested on saves that do not own them; save-touching, so only with the multiplayer save folder. " +
+            "Args: name (tool name or display name, or \"all\") or all=true; refill=true (also set the ammo of every touched tool to its storage amount; with all also tools already owned); type? (red|blue|yellow|skill, filter for all). " +
+            "Unlocking does NOT equip (use tools/equip). Recorded in the undo log: playerdata/undo reverts it. Result: unlocked, refilled, alreadyOwned, skipped [{name,reason}], count, undoLogged.",
+            ToolsUnlock);
+    }
+
+    private static JObject DataToJson(ToolItemsData.Data d) => new() {
+        ["isUnlocked"] = d.IsUnlocked, ["isHidden"] = d.IsHidden, ["amountLeft"] = d.AmountLeft, ["hasBeenSeen"] = d.HasBeenSeen, ["hasBeenSelected"] = d.HasBeenSelected
+    };
+
+    private static ToolItemsData.Data DataFromJson(JToken j) {
+        var d = new ToolItemsData.Data {
+            IsUnlocked = j.Value<bool?>("isUnlocked") ?? false, IsHidden = j.Value<bool?>("isHidden") ?? false, AmountLeft = j.Value<int?>("amountLeft") ?? 0,
+            HasBeenSeen = j.Value<bool?>("hasBeenSeen") ?? false, HasBeenSelected = j.Value<bool?>("hasBeenSelected") ?? false
+        };
+        return d;
+    }
+
+    /// <summary>Writes saved tool data (the underlying call of ToolItem.SavedData) and refreshes the inventory/tool UI; used by tools/unlock and its undo.</summary>
+    internal static void RestoreToolData(string toolName, JToken data) {
+        PlayerData.instance.SetToolData(toolName, DataFromJson(data));
+        RefreshToolUi(ToolItemManager.GetToolByName(toolName));
+    }
+
+    private static void RefreshToolUi(ToolItem? tool) {
+        try {
+            if (tool != null) {
+                var b = ToolItemManager.GetAttackToolBinding(tool);
+                if (b.HasValue) ToolItemManager.ReportBoundAttackToolUpdated(b.Value);
+            }
+        } catch (Exception) { /* UI refresh only */ }
+        try { ToolItemManager.IncrementVersion(); } catch (Exception) { /* ignore */ }
+        try { CollectableItemManager.IncrementVersion(); } catch (Exception) { /* ignore */ }
+        try { ToolItemManager.SendEquippedChangedEvent(true); } catch (Exception) { /* ignore */ }
+    }
+
+    private static JToken ToolsUnlock(CommandRequest req) {
+        var name = req.Str("name");
+        var all = req.Bool("all") ?? false;
+        if (string.Equals(name, "all", StringComparison.OrdinalIgnoreCase)) all = true;
+        if (!all && string.IsNullOrEmpty(name)) throw new HarnessException("bad_args", "give name (tool name, display name or \"all\") or all=true");
+        var refill = req.Bool("refill") ?? true;
+        var typeArg = req.Str("type")?.ToLowerInvariant();
+        if (typeArg != null && typeArg != "red" && typeArg != "blue" && typeArg != "yellow" && typeArg != "skill") throw new HarnessException("bad_args", "type must be red|blue|yellow|skill");
+        List<ToolItem> targets;
+        if (all) targets = ToolItemManager.GetAllTools().Where(t => t != null && (typeArg == null || TypeName(t.Type) == typeArg)).ToList();
+        else targets = new List<ToolItem> { Find(name!) ?? throw new HarnessException("not_found", $"no tool named '{name}' (tools/list all=true lists them)") };
+        var unlocked = new JArray(); var refilled = new JArray(); var already = new JArray(); var skipped = new JArray();
+        var count = 0;
+        var pd = PlayerData.instance;
+        foreach (var tool in targets) {
+            try {
+                var old = pd.GetToolData(tool.name);
+                var nw = old;
+                var wasOwned = old.IsUnlocked;
+                nw.IsUnlocked = true;
+                nw.IsHidden = false;
+                if (refill) nw.AmountLeft = ToolItemManager.GetToolStorageAmount(tool);
+                var oldJ = DataToJson(old); var newJ = DataToJson(nw);
+                if (JToken.DeepEquals(oldJ, newJ)) { if (wasOwned) already.Add(tool.name); continue; }
+                pd.SetToolData(tool.name, nw);
+                RefreshToolUi(tool);
+                PersistenceCommands.RecordToolChange(tool.name, oldJ, newJ);
+                count++;
+                if (!wasOwned) unlocked.Add(tool.name); else already.Add(tool.name);
+                if (old.AmountLeft != nw.AmountLeft) refilled.Add(tool.name);
+            } catch (Exception e) { skipped.Add(new JObject { ["name"] = tool?.name, ["reason"] = e.GetType().Name + ": " + e.Message }); }
+        }
+
+        return new JObject { ["unlocked"] = unlocked, ["refilled"] = refilled, ["alreadyOwned"] = already, ["skipped"] = skipped, ["count"] = count, ["undoLogged"] = true };
     }
 
     private static string DisplayOf(ToolItem t) {

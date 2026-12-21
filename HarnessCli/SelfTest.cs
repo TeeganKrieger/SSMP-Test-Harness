@@ -183,7 +183,7 @@ public static class SelfTest {
         Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, def, mp, true), "saveguard: flag says multiplayer but active dir is the default dir: refused");
         Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", false, mp, mp, true), "saveguard: separateSaves off refused");
         Check(!SaveGuardPolicy.IsStableMultiplayer(null, null, null, null, null), "saveguard: unknown state refused");
-        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore" }) {
+        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore", "tools/equip", "tools/unlock" }) {
             Check(SaveGuardPolicy.IsSaveTouching(c), $"saveguard: {c} is save-touching (guarded for every via/args)");
         }
         Check(!SaveGuardPolicy.IsSaveTouching("status") && !SaveGuardPolicy.IsSaveTouching("playerdata/get"), "saveguard: reads are not guarded");
