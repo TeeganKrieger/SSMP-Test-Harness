@@ -17,8 +17,8 @@
       "command": "hero/set",
       "name": "walk into Boss Scene/Cloverstag White Boss/Alert Range (BoxCollider2D)",
       "args": {
-        "x": 37.58,
-        "y": 26.52,
+        "x": 31.1,
+        "y": 17.44,
         "snapToFloor": true
       },
       "optional": true
