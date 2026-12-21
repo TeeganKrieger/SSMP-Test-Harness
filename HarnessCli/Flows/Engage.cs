@@ -76,15 +76,37 @@ public static class Engage {
             .Concat(steps.Select(s => (JsonObject) s.DeepClone())).Cast<JsonNode?>().ToArray())
     };
 
-    /// <summary>Writes the recipe unless a hand-written one exists. Returns a message for the evidence.</summary>
+    /// <summary>
+    /// Writes the recipe unless a hand-written or "verified" one exists in the override OR the shipped dir (an override copy of a shipped hand-written recipe would
+    /// shadow it with a worse generated one: s24 forebrothers/sistersplinter). An older AUTO recipe that is replaced is kept next to the new one as NAME.json.prev-TIMESTAMP,
+    /// so a regenerated recipe that works worse can be put back (`"verified": true` in a recipe protects it for good).
+    /// </summary>
     public static string WriteRecipe(string id, JsonObject recipe) {
-        var existing = Recipes.LoadAll().FirstOrDefault(r => string.Equals(r.Name, id, StringComparison.OrdinalIgnoreCase));
-        if (existing != null && (bool?) existing.Doc["auto"] != true) return $"recipe {id} exists ({existing.Origin}, hand-written): not overwritten";
+        var all = Recipes.LoadAll();
         var dir = Overrides.Dir("recipes");
+        foreach (var r in all.Where(r => string.Equals(r.Name, id, StringComparison.OrdinalIgnoreCase)))
+            if ((bool?) r.Doc["auto"] != true || (bool?) r.Doc["verified"] == true) return $"recipe {id} exists ({r.Origin}, {((bool?) r.Doc["verified"] == true ? "verified" : "hand-written")}): not overwritten";
+        // LoadAll lets an override shadow the shipped file: look at the shipped copies too.
+        foreach (var sd in Recipes.ShippedDirs().Where(d => !string.IsNullOrEmpty(d))) {
+            var sp = Path.Combine(sd!, id + ".json");
+            if (!File.Exists(sp) || Path.GetFullPath(sp).StartsWith(Path.GetFullPath(dir), StringComparison.Ordinal)) continue;
+            try {
+                if (JsonNode.Parse(File.ReadAllText(sp), documentOptions: new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true }) is JsonObject sdoc
+                    && ((bool?) sdoc["auto"] != true || (bool?) sdoc["verified"] == true)) return $"recipe {id} exists (shipped {sp}, {((bool?) sdoc["verified"] == true ? "verified" : "hand-written")}): not overwritten";
+            } catch (Exception e) when (e is System.Text.Json.JsonException or IOException) { }
+        }
+
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, id + ".json");
+        var kept = "";
+        if (File.Exists(path)) {
+            var prev = $"{path}.prev-{DateTime.UtcNow:yyyyMMddTHHmmss}";
+            File.Copy(path, prev, true);
+            kept = $"; the replaced auto recipe is kept as {prev}";
+        }
+
         Hx.WriteAtomic(path, recipe.ToJsonString(Json.Pretty));
-        return $"recipe written: {path} (boss {id}); `harness recipes export` copies it into the repo";
+        return $"recipe written: {path} (boss {id}); `harness recipes export` copies it into the repo{kept}";
     }
 
     /// <summary>

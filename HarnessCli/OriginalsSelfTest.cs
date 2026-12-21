@@ -35,6 +35,8 @@ internal static class OriginalsSelfTest {
         _failures = 0;
         var tmp = Path.Combine(Path.GetTempPath(), "harness-orig-selftest-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(tmp);
+        var oldReport = Environment.GetEnvironmentVariable("HARNESS_REPORT_DIR");
+        var oldOverride = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");
         Environment.SetEnvironmentVariable("HARNESS_REPORT_DIR", tmp);
         try {
             var g = new Game();
@@ -54,10 +56,25 @@ internal static class OriginalsSelfTest {
             g.Pd["profileID"] = 1;
             var ok = Originals.Restore(g, "pc-a", _ => { }).GetAwaiter().GetResult();
             Check((bool?) ok["ok"] == true && (bool) g.Pd["DefeatedSwampShaman"]! && (bool) g.Pd["blackThreadWorld"]! && !File.Exists(Originals.PathFor("pc-a")), "originals: restore puts DefeatedSwampShaman/blackThreadWorld back to true, verified, journal removed");
+            // recipe regeneration never replaces a hand-written/verified recipe; an auto one is kept as .prev
+            var ovr = Path.Combine(tmp, "ovr");
+            Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", ovr);
+            var rdir = Path.Combine(ovr, "recipes");
+            Directory.CreateDirectory(rdir);
+            var newRecipe = Engage.BuildRecipe("zzboss", "Z", "walk", []);
+            File.WriteAllText(Path.Combine(rdir, "zzboss.json"), "{\"boss\":\"zzboss\",\"steps\":[]}");
+            Check(Engage.WriteRecipe("zzboss", newRecipe).Contains("not overwritten"), "recipes: a hand-written recipe is not overwritten by the engage step");
+            File.WriteAllText(Path.Combine(rdir, "zzboss.json"), "{\"boss\":\"zzboss\",\"auto\":true,\"verified\":true,\"steps\":[]}");
+            Check(Engage.WriteRecipe("zzboss", newRecipe).Contains("verified"), "recipes: a verified auto recipe is not overwritten");
+            File.WriteAllText(Path.Combine(rdir, "zzboss.json"), "{\"boss\":\"zzboss\",\"auto\":true,\"steps\":[]}");
+            var wr = Engage.WriteRecipe("zzboss", newRecipe);
+            Check(wr.Contains("recipe written") && Directory.GetFiles(rdir, "zzboss.json.prev-*").Length == 1, "recipes: an older auto recipe is replaced but kept as .prev");
             Check(Originals.SameValue(JsonValue.Create(1), JsonValue.Create(1.0)) && !Originals.SameValue(JsonValue.Create(true), JsonValue.Create(false)), "originals: value comparison");
         } catch (Exception e) {
             Check(false, "originals selftest threw " + e);
         } finally {
+            Environment.SetEnvironmentVariable("HARNESS_REPORT_DIR", oldReport);
+            Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", oldOverride);
             try { Directory.Delete(tmp, true); } catch (IOException) { }
         }
 
