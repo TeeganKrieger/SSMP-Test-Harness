@@ -65,6 +65,10 @@
       "args": { "snapshot": "boss-start", "names": "${param.quests}" } },
     { "do": "call", "on": "${param.otherInstance}", "command": "quest/snapshot", "name": "${param.otherInstance}: quest entries snapshot 'boss-start' (${param.quests})",
       "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "left": "${param.quests}", "op": "truthy" } ], "args": { "snapshot": "boss-start", "names": "${param.quests}" } },
+    // DURABLE original values (Flows/Originals.cs, boss-originals/<instance>.json in the report dir): every flag/item this start may change, recorded BEFORE the first change.
+    // First writer wins: after an aborted run the journal still holds the true original (the 'boss-start' snapshot above would already hold the changed value). boss-restore puts them back and verifies.
+    { "do": "originals", "on": "${param.on}", "action": "record", "tag": "boss-start ${param.bossId}", "flags": [ "${param.defeatedFlag}", "${param.encounteredFlag}", "blackThreadWorld", "${param.reqTrue1}", "${param.reqTrue2}", "${param.reqTrue3}", "${param.reqTrue4}", "${param.reqFalse1}", "${param.reqFalse2}" ], "items": [ "${${param._}ds}|${param.resetId}" ] },
+    { "do": "originals", "on": "${param.otherInstance}", "action": "record", "if": "${param.otherInstance}", "tag": "boss-start ${param.bossId}", "flags": [ "${param.defeatedFlag}", "${param.encounteredFlag}", "blackThreadWorld", "${param.reqTrue1}", "${param.reqTrue2}", "${param.reqTrue3}", "${param.reqTrue4}", "${param.reqFalse1}", "${param.reqFalse2}" ], "items": [ "${${param._}ds}|${param.resetId}" ] },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: blackThreadWorld before",
       "args": { "names": ["blackThreadWorld"] }, "print": "result.values", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: world = normal",

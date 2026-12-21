@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick", "dyingPhase"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick", "dyingPhase", "originals"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -550,6 +550,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             "unstick" => await UnstickStep(step),
             // dyingPhase: on (observed: the scene host's real boss), hitOn (killer), bossName, amount, [waitMs=20000], [gapMs=10000], [maxHits=3], [endStates]. Waits WITHOUT hitting, then single hits; see Flows/DyingPhase.cs. Never fails.
             "dyingPhase" => await DyingPhaseStep(step),
+            // originals: on, action=record|restore, [flags=[PlayerData names]], [items=["Scene|id"]], [tag]. Durable original values of what a boss test changes (Flows/Originals.cs); restore FAILS when a value is not back.
+            "originals" => await OriginalsStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
     }
@@ -952,6 +954,21 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
         var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct);
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
+    }
+
+    private async Task<StepOutcome> OriginalsStep(JsonObject step) {
+        var inst = ResolveInstance((string?) step["on"] ?? throw new ScenarioException("originals needs on"));
+        var action = (string?) step["action"] ?? "record";
+        void Log(string l) => output.WriteLine($"         > originals {inst}: {l}");
+        IEnumerable<string> Strs(string key) => (step[key] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(s => s.Length > 0 && s != "__none__");
+        if (action == "record") {
+            var r = await Flows.Originals.Record(backend, inst, Strs("flags"), Strs("items"), (string?) step["tag"] ?? "", Log);
+            return StepOutcome.Pass(r, null, $"{r["added"]} new, {r["kept"]} kept{((bool?) r["resumed"] == true ? " (resumed an unrestored journal)" : "")}");
+        }
+
+        if (action != "restore") throw new ScenarioException("originals action must be record or restore");
+        var rr = await Flows.Originals.Restore(backend, inst, Log);
+        return (bool?) rr["ok"] == true ? StepOutcome.Pass(rr, null, "originals back") : StepOutcome.Fail("ORIGINALS NOT RESTORED: " + string.Join(" | ", (rr["mismatches"] as JsonArray ?? []).Select(m => m?.ToString())), null, rr);
     }
 
     private async Task<StepOutcome> SleepStep(JsonObject step) {

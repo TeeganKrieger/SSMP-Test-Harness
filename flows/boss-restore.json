@@ -46,6 +46,10 @@
       "if": { "left": "${param.restoreFromSnapshot}", "value": "true" }, "args": { "snapshot": "${param.snapshot}", "scene": "*" }, "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "scenedata/restore", "name": "${param.otherInstance}: SceneData (all scenes) back to the '${param.snapshot}' snapshot values",
       "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "snapshot": "${param.snapshot}", "scene": "*" }, "print": "result.lines", "optional": true },
+    // The DURABLE originals journal (written by boss-start before its first change, survives aborted runs and game restarts) is the final authority: every journalled flag/item is set back, read back and
+    // compared. A value that is not back FAILS this step (flow result: failed, journal kept for the next boss-restore) but the later steps still run (keepGoing).
+    { "do": "originals", "on": "${param.on}", "action": "restore", "keepGoing": true, "saveAs": "${param._}jr1" },
+    { "do": "originals", "on": "${param.otherInstance}", "action": "restore", "keepGoing": true, "if": "${param.otherInstance}", "saveAs": "${param._}jr2" },
     // Quest log entries recorded by boss-start (quests=...): the Beastfly Hunt entry the savagebeastfly-marrow recipe accepts is put back whatever changed it.
     { "do": "call", "on": "${param.on}", "command": "quest/restore", "name": "${param.on}: quest entries (${param.quests}) back to the '${param.snapshot}' snapshot",
       "if": "${param.quests}", "args": { "snapshot": "${param.snapshot}" }, "print": "result.restored", "optional": true },
@@ -74,6 +78,8 @@
     { "do": "set", "saveAs": "${param._}d1", "value": "${${param._}o1.result.value}", "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "path": "${param._}o1.result.value", "op": "exists" } ] },
     { "do": "set", "saveAs": "${param._}d2", "value": "${param.defeatedValue}", "if": { "left": "${param.restoreFromSnapshot}", "op": "ne", "value": "true" } },
     { "do": "set", "saveAs": "${param._}d2", "value": "${${param._}o2.result.value}", "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "path": "${param._}o2.result.value", "op": "exists" } ] },
+    { "do": "set", "saveAs": "${param._}d1", "value": "${${param._}jr1.flags.${param.defeatedFlag}}", "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "path": "${param._}jr1.flags.${param.defeatedFlag}", "op": "exists" } ] },
+    { "do": "set", "saveAs": "${param._}d2", "value": "${${param._}jr2.flags.${param.defeatedFlag}}", "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" }, { "path": "${param._}jr2.flags.${param.defeatedFlag}", "op": "exists" } ] },
     { "do": "call", "on": "${${param._}adm.n}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${${param._}d1} ${${param._}me.result.username} (original)",
       "if": [ { "left": "${param.defeatedFlag}", "op": "truthy" }, { "path": "${param._}d1", "op": "exists" } ], "args": { "text": "/worlddata set pd ${param.defeatedFlag} ${${param._}d1} ${${param._}me.result.username}" }, "optional": true },
     { "do": "call", "on": "${${param._}adm.n}", "command": "ssmp/command", "name": "server: /worlddata set pd ${param.defeatedFlag} ${${param._}d2} ${${param._}other.result.username} (original)",

@@ -55,6 +55,7 @@ public static class SelfTest {
         _failures += LauncherSelfTest.Run();
         _failures += PluginLogicSelfTest.Run();
         _failures += SaveSnapshotSelfTest.Run();
+        _failures += OriginalsSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }
