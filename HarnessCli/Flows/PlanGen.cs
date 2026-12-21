@@ -573,7 +573,7 @@ internal static class PlanGen {
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
                 // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
                 var dc = b["defeatCriteria"] as JsonObject;
-                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000"), ("unstickAfterMs", "10000") })
+                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000") })
                     s3["vars"]![key] = dc?[key]?.ToString() ?? def;
                 // damagePct (percent of the boss max hp per hit, multi-phase bosses: grandmothersilk, phantom): about one hit per second instead of 750 ms overkill-style hits.
                 if (dc?["damagePct"] is { } dpct && double.TryParse(dpct.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var dpv) && dpv > 0) s3["vars"]!["hitIntervalMs"] = dc?["hitIntervalMs"]?.ToString() ?? "1000";

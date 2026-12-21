@@ -217,13 +217,39 @@ public static class Program {
     /// Rejects --var names that nothing in the (expanded) scenarios references as ${name}, ${name.x}, ${name[..]} or
     /// ${vars.name}: a misspelt var would otherwise be ignored silently and the default used.
     /// </summary>
-    private static void CheckVarOverrides(IEnumerable<string> names, List<JsonObject> scenarios, string? what = null) {
+    /// <summary>Vars the harness no longer reads (dropped from a flow) but old plans may still pass: ignored with a warning, never an error.</summary>
+    internal static readonly HashSet<string> LegacyVars = new(StringComparer.Ordinal) { "unstickAfterMs" };
+
+    /// <summary>The names no part of the (expanded) scenarios references (misspelt or obsolete vars).</summary>
+    internal static List<string> UnusedVars(IEnumerable<string> names, List<JsonObject> scenarios, out List<string> known) {
         var texts = scenarios.Select(s => s.ToJsonString()).ToList();
         bool Used(string n) => texts.Any(t => System.Text.RegularExpressions.Regex.IsMatch(
             t, @"\$\{\s*(vars\.)?" + System.Text.RegularExpressions.Regex.Escape(n) + @"\s*[}.\[]"));
-        var unused = names.Where(n => !Used(n)).ToList();
+        known = scenarios.SelectMany(s => (s["vars"] as JsonObject)?.Select(kv => kv.Key) ?? []).Distinct().Where(Used).OrderBy(n => n).ToList();
+        return names.Where(n => !Used(n)).ToList();
+    }
+
+    /// <summary>The vars of <paramref name="names"/> that flow <paramref name="flowName"/> does not use (legacy vars excluded).</summary>
+    internal static List<string> UnusedFlowVars(string flowName, IEnumerable<string> names) {
+        var path = FlowPath(flowName);
+        if (JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson) is JsonObject { } f && f.ContainsKey("builtin")) return []; // built-in flows read their vars in C#
+        var scenario = ExpandScenario(new JsonObject {
+            ["name"] = $"flow {flowName}", ["instances"] = new JsonArray(),
+            ["steps"] = new JsonArray(new JsonObject { ["include"] = Path.GetFullPath(path) })
+        }, Path.GetFullPath(path));
+        return UnusedVars(names.Where(n => !LegacyVars.Contains(n)), [scenario], out _);
+    }
+
+    /// <summary>
+    /// Rejects --var names that nothing in the (expanded) scenarios references as ${name}, ${name.x}, ${name[..]} or
+    /// ${vars.name}: a misspelt var would otherwise be ignored silently and the default used. Legacy vars (see
+    /// <see cref="LegacyVars"/>) are only warned about.
+    /// </summary>
+    private static void CheckVarOverrides(IEnumerable<string> names, List<JsonObject> scenarios, string? what = null) {
+        var all = names.ToList();
+        foreach (var l in all.Where(LegacyVars.Contains)) Console.Error.WriteLine($"warning: --var {l} is obsolete and ignored ({what ?? "the scenario"} no longer uses it)");
+        var unused = UnusedVars(all.Where(n => !LegacyVars.Contains(n)), scenarios, out var known);
         if (unused.Count == 0) return;
-        var known = scenarios.SelectMany(s => (s["vars"] as JsonObject)?.Select(kv => kv.Key) ?? []).Distinct().Where(Used).OrderBy(n => n);
         throw new CliError($"--var {string.Join(", ", unused)}: not used by {what ?? "the scenario"}. " +
                            $"Vars it uses: {string.Join(", ", known)}");
     }
