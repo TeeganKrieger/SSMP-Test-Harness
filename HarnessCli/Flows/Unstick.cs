@@ -30,17 +30,19 @@ public static class Unstick {
             .OrderBy(e => e.Equals("ZERO HP", StringComparison.OrdinalIgnoreCase) ? 0 : Preferred.IsMatch(e) ? 1 : 2).ToList();
     }
 
-    private static bool Done(JsonArray ents, ISet<string> endStates, out string why) {
+    public static bool Done(JsonArray ents, ISet<string> endStates, out string why, IReadOnlyCollection<string>? endFsm = null) {
         var live = ents.OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).ToList();
         if (live.Count == 0) { why = "boss dead or gone"; return true; }
         var st = live.FirstOrDefault(e => endStates.Contains((string?) e["controlState"] ?? "\0"));
         if (st != null) { why = $"boss in defeat state '{st["controlState"]}'"; return true; }
+        var fs = endFsm == null ? null : live.FirstOrDefault(e => DyingPhase.FsmEnd(e, endFsm));
+        if (fs != null) { why = "boss in its end FSM state (" + string.Join(", ", endFsm!) + ")"; return true; }
         why = "";
         return false;
     }
 
     /// <summary>Result: sent (list of {event, before, after}), needed (false when the boss died by itself), lines.</summary>
-    public static async Task<JsonObject> Run(IHarnessBackend b, string instance, string bossName, int graceMs, int maxEvents, ISet<string> endStates, CancellationToken ct) {
+    public static async Task<JsonObject> Run(IHarnessBackend b, string instance, string bossName, int graceMs, int maxEvents, ISet<string> endStates, CancellationToken ct, IReadOnlyCollection<string>? endFsm = null) {
         var lines = new List<string>();
         var sent = new JsonArray();
         async Task<JsonObject> Call(string cmd, JsonObject args) => await Hx.Call(b, instance, cmd, args, 20000);
@@ -52,7 +54,7 @@ public static class Unstick {
         string why;
         while (true) {
             ents = await Ents();
-            if (Done(ents, endStates, out why)) { lines.Add($"unstick not needed: {why}"); return Out(false); }
+            if (Done(ents, endStates, out why, endFsm)) { lines.Add($"unstick not needed: {why}"); return Out(false); }
             if ((DateTime.UtcNow - started).TotalMilliseconds >= graceMs || ct.IsCancellationRequested) break;
             await Task.Delay(500, ct);
         }
@@ -76,7 +78,7 @@ public static class Unstick {
             var before = (string?) sr["result"]?["fsms"]?[0]?["before"] ?? (string?) fsm["activeState"];
             sent.Add(new JsonObject { ["event"] = ev, ["before"] = before, ["after"] = now, ["ok"] = (bool?) sr["ok"] == true });
             lines.Add($"unstick: sent '{ev}' ({before} -> {now}{((bool?) sr["ok"] == true ? "" : ", send failed: " + sr["error"]?["message"])})");
-            if (Done(ents, endStates, out why)) { lines.Add($"unstick: {why} after '{ev}'"); break; }
+            if (Done(ents, endStates, out why, endFsm)) { lines.Add($"unstick: {why} after '{ev}'"); break; }
         }
 
         return Out(true);

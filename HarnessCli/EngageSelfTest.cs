@@ -150,6 +150,51 @@ internal static class EngageSelfTest {
         else if (n is JsonArray arr) foreach (var v in arr) foreach (var x in FindMeanwhile(v)) yield return x;
     }
 
+    /// <summary>Belleater like: Head Control cycles; at hp&lt;=0 a hit only counts while Control is in the window (Idle/Slash/Spit); then Death Control = 'Death Hit V2' and Control = 'Stay Away'.</summary>
+    private sealed class Centipede : IHarnessBackend {
+        public int Reads, Hits, HitsInWindow;
+        public bool Killed;
+        private static readonly string[] Cycle = ["Away", "Appear Antic", "Appear 1", "Idle", "Slash", "Recover", "Disappear 2", "Away", "Appear Antic", "Idle", "Spit"];
+        private static readonly HashSet<string> Window = ["Idle", "Slash", "Spit", "Recover", "Disappear 2"];
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        private string State => Killed ? "Stay Away" : Cycle[Math.Min(Reads / 2, Cycle.Length - 1) % Cycle.Length];
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var res = new JsonObject();
+            if (command == "entities") {
+                Reads++;
+                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Giant Centipede Head", ["isDead"] = false, ["dying"] = true, ["hp"] = -20, ["initHp"] = 700, ["invincible"] = false, ["controlState"] = State,
+                    ["fsmStates"] = new JsonObject { ["Control"] = State, ["Death Control"] = Killed ? "Death Hit V2" : "Can Die" } });
+            } else if (command == "entities/damage") { Hits++; if (Window.Contains(State)) { HitsInWindow++; Killed = true; } }
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
+        }
+    }
+
+    private static void FinisherChecks() {
+        var now = new DyingPhase.Look(false, true, false, "Appear 1", -20);
+        Check(DyingPhase.Decide(now, "Away", false, 100, null, 0, 40, 0, 500, null, 0, true) == "hit" && DyingPhase.Decide(now, "Away", false, 100, 200, 0, 40, 0, 500, null, 0, true) == "wait"
+              && DyingPhase.Decide(now with { Invincible = true }, "Away", false, 100, null, 0, 40, 0, 500, null, 0, true) == "skip-invincible" && DyingPhase.Decide(now with { Dying = false }, "Away", false, 100, null, 0, 40, 0, 500, null, 0, true) == "wait",
+            "finisher: a hit every gap from hp<=0 whatever the state (no wait window, no 'state changed' hold-back), never while invincible, gap respected");
+        Check(DyingPhase.Decide(now, "Away", false, 100, null, 0, 3, 20000, 10000, null, 0, false) == "wait", "finisher: without the flag the old no-hit window still applies");
+        Check(DyingPhase.FsmEnd(JsonNode.Parse("{\"fsmStates\":{\"Death Control\":\"Death Hit V2\"}}")!.AsObject(), ["Death Control=Death Hit V2"]) && !DyingPhase.FsmEnd(JsonNode.Parse("{\"fsmStates\":{\"Death Control\":\"Can Die\"}}")!.AsObject(), ["Death Control=Death Hit V2", "__none__=__none__"]),
+            "finisher: end signal 'Fsm=State' read from fsmStates");
+        var g = new Centipede();
+        var r = DyingPhase.Run(g, "pc-a", "pc-a", "Giant Centipede Head", JsonValue.Create(1), 0, 150, 40, new HashSet<string>(), _ => { }, CancellationToken.None, true, ["Death Control=Death Hit V2"]).GetAwaiter().GetResult();
+        Check((string?) r["outcome"] == "done" && g.Killed && g.HitsInWindow == 1 && g.Hits >= 2 && g.Hits <= 12, $"finisher run: hits at hp<=0 until one lands in the kill window, then the end signal ends the phase ({g.Hits} hits, {g.HitsInWindow} in the window): {r["summary"]}");
+        Check(HarnessCli.Scenario.JsonPath.TrySelect(JsonNode.Parse("{\"result\":{\"entities\":[{\"fsmStates\":{\"Death Control\":\"Death Hit V2\"}}]}}"), "result.entities[?fsmStates.Death Control=Death Hit V2]", out var hit) && hit != null
+              && !HarnessCli.Scenario.JsonPath.TrySelect(JsonNode.Parse("{\"result\":{\"entities\":[{\"fsmStates\":{\"Death Control\":\"Can Die\"}}]}}"), "result.entities[?fsmStates.Death Control=Death Hit V2]", out _),
+            "finisher: flow path filter on another FSM of the entity ('fsmStates.Death Control') works");
+        var bosses = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json")))!["bosses"]!.AsArray();
+        var bel = bosses.First(b => (string?) b!["id"] == "belleater")!;
+        var dc = bel["defeatCriteria"]!;
+        Check((bool?) dc["finisher"] == true && (string?) dc["defeatFsm"] == "Death Control=Death Hit V2" && (string?) dc["endFsmState"] == "Bell Best Appear" && (bool?) dc["hpZeroOnOther"] == true && bel["partners"] == null,
+            "belleater data: finisher, end signal Death Hit V2 / Centipede Control 'Bell Best Appear', client judged by hp<=0, no separate Butt partner");
+    }
+
     private static void CorpseChecks() {
         var landed = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : (10.4 + n * 0.4, 5.0)); // 0.4 .. 1.2 units apart (s26 control: 0..1.7)
         Check(landed.Any(c => c.Name == "corpses" && c.Pass) && landed.Any(c => c.Name == "corpse displaced" && c.Pass), "corpses: a corpse that lands near the host's (0.4..1.2 units, looks at 0.3/0.8/1.5 s) passes both checks");
@@ -169,6 +214,7 @@ internal static class EngageSelfTest {
     private static void DyingChecks() {
         CorpseChecks();
         ProbeChecks();
+        FinisherChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");

@@ -967,7 +967,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var results = new JsonArray();
         foreach (var t in Targets(step)) {
             var inst = ResolveInstance(t);
-            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct);
+            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct, (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
             foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > {inst}: {l}");
             results.Add(r);
         }
@@ -981,7 +981,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         foreach (var n in step["endStates"] as JsonArray ?? []) if (n?.ToString() is { Length: > 0 } es && es != "__none__") ends.Add(es);
         var observe = ResolveInstance((string?) step["on"] ?? throw new ScenarioException("dyingPhase needs on"));
         var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
-        var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct);
+        var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct,
+            step["finisher"]?.ToString() == "true", (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 

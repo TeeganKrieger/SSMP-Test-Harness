@@ -578,6 +578,16 @@ internal static class PlanGen {
                 for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
                 if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
+                // finisher (belleater): one hit every dyingGapMs from hp<=0 until the end signal. defeatFsm "Fsm Name=State" = end signal in another FSM of the boss entity (counts as defeated like a control state).
+                // endFsmMatch/endFsmState: the scene logic that must be in that state for the fight to END for the players (fsm/list on the scene host).
+                if ((bool?) b["defeatCriteria"]?["finisher"] == true) s3["vars"]!["finisher"] = "true";
+                if ((string?) b["defeatCriteria"]?["defeatFsm"] is { } dfsm && dfsm.IndexOf('=') is var di and > 0) {
+                    s3["vars"]!["defeatFsmKey"] = "fsmStates." + dfsm[..di];
+                    s3["vars"]!["defeatFsmKey2"] = dfsm[..di];
+                    s3["vars"]!["defeatFsmState"] = dfsm[(di + 1)..];
+                }
+
+                if ((string?) b["defeatCriteria"]?["endFsmMatch"] is { Length: > 0 } efm && (string?) b["defeatCriteria"]?["endFsmState"] is { Length: > 0 } efs) { s3["vars"]!["endFsmMatch"] = efm; s3["vars"]!["endFsmState"] = efs; }
                 // No death event and no isDead (Voltvyrm): the shared defeat flag on both players is the cross-player end signal, so it is required, not just an INFO line.
                 if ((bool?) b["defeatCriteria"]?["noDeathEvent"] == true && !string.IsNullOrEmpty(flag)) s3["vars"]!["flagRequired"] = "true";
                 // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.

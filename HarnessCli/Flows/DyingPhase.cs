@@ -10,6 +10,7 @@ namespace HarnessCli.Flows;
 ///  2. then sends single hits, at least gapMs apart, never while the boss is invincible, and not in a poll where its Control state changed since the previous look
 ///     (it is progressing), at most maxHits (a boss that really ignores ZERO HP in a state, e.g. savagebeastfly in 'Charge', still gets a late hit),
 ///  3. logs the Control state sequence (state, seconds, hp, invincible) and every hit, so the report shows progress or a loop, plus how long the boss was invincible;
+///  3b. finisher=true: no wait window, one hit every gapMs from hp&lt;=0 until the end signal (endStates / endFsm 'Fsm=State'): bosses whose kill hit must land in a state window (belleater);
 ///  4. MULTI-STAGE bosses (s25 Trobbio: hp&lt;=0 -> 'Death Fling ... Faked Death' (invincible) -> 'Phase Roar' -> fights on, vulnerable, hp still &lt;=0): once the boss has been through
 ///     invincible dying states and then sits VULNERABLE in a state it never showed during that sequence, it has left the death sequence and fights again: it gets hit
 ///     again ("hit-resumed", gap respected, at most 2 x maxHits), independent of the no-hit window. The hit is a normal damage hit, never an hp write.
@@ -19,8 +20,15 @@ public static class DyingPhase {
     public sealed record Look(bool Done, bool Dying, bool Invincible, string? State, double? Hp = null);
 
     /// <summary>wait | hit | skip-invincible | skip-changed | done | end.</summary>
-    public static string Decide(Look now, string? previousState, bool firstLook, double sinceStartMs, double? sinceLastHitMs, int hits, int maxHits, int waitMs, int gapMs, ISet<string>? deathStates = null, int resumedHits = 0) {
+    public static string Decide(Look now, string? previousState, bool firstLook, double sinceStartMs, double? sinceLastHitMs, int hits, int maxHits, int waitMs, int gapMs, ISet<string>? deathStates = null, int resumedHits = 0, bool finisher = false) {
         if (now.Done) return "done";
+        // FINISHER (s26 belleater): at hp<=0 the boss needs ONE more hit that arrives inside a state window (Head Control 'Appear 3' .. 'Disappear 2': Death Control Can Die -> Killable -> 'Death Hit V2'),
+        // extra hits outside it do nothing (Death Control falls back to 'Can Die'). So no wait window and no "state changed" hold-back: a single hit every gapMs until the end signal, never while invincible.
+        if (finisher) {
+            if (sinceStartMs >= waitMs + (maxHits + 1.0) * gapMs) return "end";
+            if (!now.Dying || hits >= maxHits || (sinceLastHitMs != null && sinceLastHitMs < gapMs)) return "wait";
+            return now.Invincible ? "skip-invincible" : "hit";
+        }
         if (IsResumed(now, deathStates) && resumedHits < maxHits * 2 && (sinceLastHitMs == null || sinceLastHitMs >= gapMs)) return "hit-resumed";
         if (sinceStartMs >= waitMs + (maxHits + 1.0) * gapMs) return "end";
         if (sinceStartMs < waitMs) return "wait";
@@ -36,16 +44,27 @@ public static class DyingPhase {
     public static bool IsResumed(Look now, ISet<string>? deathStates) =>
         deathStates is { Count: > 0 } && now.Dying && !now.Invincible && !string.IsNullOrEmpty(now.State) && !deathStates.Contains(now.State);
 
-    private static Look LookOf(JsonArray ents, ISet<string> endStates) {
+    /// <summary>"Fsm Name=State" end signals: some live entity's FSM (fsmStates by FSM name) is in that state (belleater: 'Death Control=Death Hit V2').</summary>
+    public static bool FsmEnd(JsonObject e, IEnumerable<string> endFsm) {
+        foreach (var spec in endFsm) {
+            var i = spec.IndexOf('=');
+            if (i <= 0) continue;
+            if ((string?) (e["fsmStates"] as JsonObject)?[spec[..i]] == spec[(i + 1)..]) return true;
+        }
+
+        return false;
+    }
+
+    private static Look LookOf(JsonArray ents, ISet<string> endStates, IReadOnlyCollection<string>? endFsm = null) {
         var live = ents.OfType<JsonObject>().Where(e => (bool?) e["isDead"] != true).ToList();
         if (live.Count == 0) return new Look(true, false, false, null);
         var main = live.OrderBy(e => EntityPick.Key(e)).ThenByDescending(e => Hx.Num(e["initHp"]) ?? 0).First();
         var st = (string?) main["controlState"];
-        var done = live.Any(e => endStates.Contains((string?) e["controlState"] ?? "\0"));
+        var done = live.Any(e => endStates.Contains((string?) e["controlState"] ?? "\0") || (endFsm != null && FsmEnd(e, endFsm)));
         return new Look(done, (bool?) main["dying"] == true, live.Any(e => (bool?) e["invincible"] == true && (bool?) e["active"] != false), st, Hx.Num(main["hp"]));
     }
 
-    public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, JsonNode? amount, int waitMs, int gapMs, int maxHits, ISet<string> endStates, Action<string> log, CancellationToken ct) {
+    public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, JsonNode? amount, int waitMs, int gapMs, int maxHits, ISet<string> endStates, Action<string> log, CancellationToken ct, bool finisher = false, IReadOnlyCollection<string>? endFsm = null) {
         var hits = new JsonArray();
         var states = new List<string>();
         async Task<JsonArray> Ents() => (await Hx.Call(b, observeOn, "entities", new JsonObject { ["name"] = bossName, ["includeInactive"] = false }, 20000))["result"]?["entities"] as JsonArray ?? [];
@@ -60,7 +79,7 @@ public static class DyingPhase {
         var resumedHits = 0;
         double invincibleMs = 0, observedMs = 0, lastT = 0;
         while (true) {
-            var look = LookOf(await Ents(), endStates);
+            var look = LookOf(await Ents(), endStates, endFsm);
             var t = (DateTime.UtcNow - started).TotalMilliseconds;
             if (!first) { observedMs += t - lastT; if (prevInvincible) invincibleMs += t - lastT; }
             lastT = t;
@@ -70,7 +89,7 @@ public static class DyingPhase {
                 log($"control state: {look.State ?? "(dead/gone)"} at {t / 1000:0.0} s (hp={look.Hp?.ToString("0.#") ?? "?"} dying={look.Dying} invincible={look.Invincible})");
             }
 
-            var d = Decide(look, prev, first, t, lastHit == null ? null : (DateTime.UtcNow - lastHit.Value).TotalMilliseconds, hits.Count - resumedHits, maxHits, waitMs, gapMs, deathStates, resumedHits);
+            var d = Decide(look, prev, first, t, lastHit == null ? null : (DateTime.UtcNow - lastHit.Value).TotalMilliseconds, hits.Count - resumedHits, maxHits, waitMs, gapMs, deathStates, resumedHits, finisher);
             if (look.Dying && look.Invincible && !string.IsNullOrEmpty(look.State)) deathStates.Add(look.State!);
             if (d is "done" or "end" || ct.IsCancellationRequested) { outcome = d; break; }
             if (d is "hit" or "hit-resumed") {
