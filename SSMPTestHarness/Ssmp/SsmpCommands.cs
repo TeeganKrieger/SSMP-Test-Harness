@@ -58,8 +58,10 @@ internal sealed class SsmpCommands {
             Connect);
         d.Register("ssmp/host",
             "Host an SSMP server in this game and connect to it. Args: slot, username, port=26960, transport=Udp, " +
-            "fullSync?, path=ui|direct, wait=true, skipIfConnected=true. path=ui (default, main menu only) runs SSMP's " +
-            "Host-button handler and then picks the save slot in SSMP's slot selection; path=direct raises SSMP's " +
+            "fullSync?, newGame=false, path=ui|direct, wait=true, skipIfConnected=true. path=ui (default, main menu only) runs SSMP's " +
+            "Host-button handler and then picks the save slot in SSMP's slot selection; an EMPTY slot is refused unless newGame=true (then a new game " +
+            "starts in it, like SSMP's own join with an empty slot: GameManager.profileID = slot, UIManager.StartNewGame) and a slot that holds a save " +
+            "is refused with newGame=true (a new game would overwrite it); path=direct raises SSMP's " +
             "host/connect events directly (the old path; also works in-game).",
             Host);
         d.RegisterSync("ssmp/disconnect",
@@ -132,7 +134,7 @@ internal sealed class SsmpCommands {
     }
 
     /// <summary>Waits for SSMP's save slot selection (after the save folder swap) and picks the slot like a click.</summary>
-    private IEnumerator PickSlotWhenShown(CommandRequest req, int slot, float maxSeconds) {
+    private IEnumerator PickSlotWhenShown(CommandRequest req, int slot, float maxSeconds, bool newGame = false) {
         var start = Time.realtimeSinceStartup;
         while (!req.Cancelled && Time.realtimeSinceStartup - start < maxSeconds) {
             if (!AtMainMenu()) yield break; // already entering the game (e.g. full sync)
@@ -148,12 +150,31 @@ internal sealed class SsmpCommands {
 
                 yield return new WaitForSecondsRealtime(0.5f);
                 var state = button != null ? button.saveFileState : SaveSlotButton.SaveFileStates.LoadedStats;
+                if (newGame) {
+                    // Only an empty slot starts a new game; a slot with a save is never overwritten.
+                    if (state != SaveSlotButton.SaveFileStates.Empty) {
+                        Ssmp.SaveMenuBack();
+                        throw new HarnessException("slot_not_empty",
+                            $"newGame=true needs an empty slot, slot {slot} is {state} in the active (multiplayer) save folder (save/empty-slot moves a slot's files away, nothing is deleted).",
+                            new JObject { ["saveFolder"] = Ssmp.SaveInfo()["saveDir"] });
+                    }
+
+                    SaveGuard.Require(Ssmp, req, _plugin.Log);
+                    if (AtMainMenu()) {
+                        // what SSMP's own join with an empty slot does (UiManager.JoinWithSlotOverride): the game's StartNewGame hook then reports the slot as selected
+                        GameManager.SilentInstance.profileID = slot;
+                        UIManager._instance.StartNewGame();
+                    }
+
+                    yield break;
+                }
+
                 if (state != SaveSlotButton.SaveFileStates.LoadedStats) {
                     // Back out of SSMP's slot selection like its Back button, so the menus stay consistent.
                     Ssmp.SaveMenuBack();
                     throw new HarnessException("slot_unusable",
                         $"Save slot {slot} is {state} in the active (multiplayer) save folder. Import saves " +
-                        "(importAnswer=yes in the flows, or '/mpsaves import') or pick another slot.",
+                        "(importAnswer=yes in the flows, or '/mpsaves import'), pick another slot" + (state == SaveSlotButton.SaveFileStates.Empty ? ", or newGame=true to start a new game in the empty slot." : "."),
                         new JObject { ["saveFolder"] = Ssmp.SaveInfo()["saveDir"] });
                 }
 
@@ -222,6 +243,8 @@ internal sealed class SsmpCommands {
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
         var path = (req.Str("path") ?? "ui").ToLowerInvariant();
+        var newGame = req.Bool("newGame") ?? false;
+        if (newGame && path != "ui") throw new HarnessException("bad_args", "newGame=true works with path=ui only");
 
         if ((req.Bool("skipIfConnected") ?? true) && SafeConnected()) {
             var already = Ssmp.Status();
@@ -243,7 +266,7 @@ internal sealed class SsmpCommands {
             case "ui":
                 if (!slot.HasValue) throw new HarnessException("bad_args", "path=ui needs 'slot'");
                 Ssmp.HostViaUi(port, username, transport);
-                yield return PickSlotWhenShown(req, slot.Value, 25f);
+                yield return PickSlotWhenShown(req, slot.Value, 25f, newGame);
                 break;
             case "direct":
                 if (AtMainMenu()) {

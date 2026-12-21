@@ -202,6 +202,35 @@ public static class SaveSnapshotPolicy {
         return 0;
     }
 
+    // Emptying slots / restore of slots that were empty ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// Null = valid. Like <see cref="CheckSlots"/>, plus: slot 1 holds a copy of the user's 100% save in the harness setup and is refused unless
+    /// <paramref name="allowSlot1"/> is given explicitly.
+    /// </summary>
+    public static string? CheckEmptySlots(IReadOnlyCollection<int>? slots, bool allowSlot1, out List<int> ordered) {
+        var err = CheckSlots(slots, out ordered);
+        if (err != null) return err;
+        if (ordered.Contains(1) && !allowSlot1) return "slot 1 holds a copy of the 100% save: it is only emptied with the explicit extra argument allowSlot1=true";
+        return null;
+    }
+
+    /// <summary>Name of the snapshot that save/empty-slot takes first: pre-empty-yyyyMMdd-HHmmss-slots3-4.</summary>
+    public static string PreEmptyName(DateTime utc, IReadOnlyCollection<int> slots) => $"pre-empty-{utc:yyyyMMdd-HHmmss}-slots{string.Join("-", slots)}";
+
+    /// <summary>Name of the folder under replaced/ that receives the emptied files: emptied-yyyyMMdd-HHmmss-slots3-4.</summary>
+    public static string EmptiedName(DateTime utc, IReadOnlyCollection<int> slots) => $"emptied-{utc:yyyyMMdd-HHmmss}-slots{string.Join("-", slots)}";
+
+    /// <summary>Name of the folder under replaced/ that receives the files a restore moved away (moveExtra): extra-yyyyMMdd-HHmmss-NAME.</summary>
+    public static string ExtraName(DateTime utc, string snapshotName) => $"extra-{utc:yyyyMMdd-HHmmss}-{(snapshotName.Length > 40 ? snapshotName.Substring(0, 40) : snapshotName)}";
+
+    /// <summary>
+    /// Slots of a restore that the snapshot cannot serve. A slot the snapshot holds is fine; a slot the snapshot recorded as EMPTY is fine only with
+    /// <paramref name="moveExtra"/> (restoring it = moving the slot's current files away); anything else is missing.
+    /// </summary>
+    public static List<int> RestoreMissingSlots(IEnumerable<int> wanted, ICollection<int> snapshotSlots, ICollection<int> snapshotEmptySlots, bool moveExtra) =>
+        wanted.Where(s => !snapshotSlots.Contains(s) && !(moveExtra && snapshotEmptySlots.Contains(s))).ToList();
+
     // Misc ------------------------------------------------------------------------------------------------------------------------
 
     public static string Sha256Hex(byte[] bytes) {

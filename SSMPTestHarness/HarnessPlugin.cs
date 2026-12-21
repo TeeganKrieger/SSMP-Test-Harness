@@ -95,6 +95,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new SsmpCommands(this).Register(dispatcher);
             new PersistenceCommands(this).Register(dispatcher);
             new SaveSnapshotCommands(this).Register(dispatcher);
+            DisplayMode.Start(Events, () => Link?.InstanceName);
+            new DisplayCommands(this).Register(dispatcher);
             var fsmCommands = new FsmCommands(this);
             fsmCommands.Register(dispatcher);
             new ReflectCommands(this, fsmCommands).Register(dispatcher);
@@ -200,6 +202,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             GodMode.Tick();
             Perf.Sample();
             FpsCap.Tick();
+            DisplayMode.Tick();
             if (Time.realtimeSinceStartup >= _nextStateCheck) {
                 _nextStateCheck = Time.realtimeSinceStartup + 0.25f;
                 ApplyBackgroundSettings();
@@ -273,6 +276,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     }
 
     private void OnApplicationQuitting() {
+        DisplayMode.OnQuit();
         Link?.SendGoodbyeBlocking(1.5f);
     }
 

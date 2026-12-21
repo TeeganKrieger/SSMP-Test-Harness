@@ -1,0 +1,12 @@
+// Built-in flow (HarnessCli/Flows/SaveSnapshots.cs, plugin command save/empty-slot): make multiplayer slots EMPTY for a new game, without deleting anything.
+// Order: a verified snapshot (pre-empty-*) first, then the slot files are MOVED to <snapshot folder>/replaced/emptied-*. Only the multiplayer save folder, only at the main menu,
+// not connected, every connected instance idle at the main menu. Slot 1 (a copy of the 100% save) is refused unless --var allowSlot1=true is given explicitly.
+// Way back: harness flow save-restore --var name=<pre-empty-...> --var slots=3,4 --var moveExtra=true   (byte for byte, new-game files moved away).
+//   harness flow save-empty-slot --var slots=3,4 [--var dryRun=true] [--var allowSlot1=true]
+{
+  "name": "save-empty-slot",
+  "builtin": "save-empty-slot",
+  "multiInstance": true,
+  "description": "Empty multiplayer save slots (verified snapshot first, files moved to replaced/, nothing deleted).",
+  "vars": { "slots": "", "allowSlot1": "false", "dryRun": "false", "instance": "" }
+}

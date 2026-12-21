@@ -45,10 +45,17 @@ internal sealed class SaveSnapshotCommands {
             Snapshot);
         d.Register("save/restore-snapshot",
             "Put a snapshot's slot files back (byte for byte). Args: name (required), slots (REQUIRED list, e.g. [3,4]; slot 0 and anything outside 1..4 refused; only the slots named are touched; each must exist in the snapshot). " +
+            "moveExtra=true (the restore after save/empty-slot or after a new game in the slot): files of the slot that the snapshot does not contain are MOVED to replaced/extra-STAMP-NAME (never deleted), and a slot the snapshot recorded as empty is accepted (its files are moved away). " +
             "Only at the main menu while not connected / hosting and with no save running. Before overwriting, the current files of those slots are copied to a pre-restore backup (a normal snapshot named pre-restore-STAMP-NAME, in the result); " +
             "files are written atomically (temp + replace) and sha256-verified before and after; files of the slot that the snapshot does not contain stay in place (leftInPlace). dryRun=true checks everything and writes nothing. " +
             "Only SSMP's multiplayer save folder is written, never the default folder; no override. Result: name, slots, backup, files [{path, sha256Snapshot, sha256Before, sha256After, ok}], leftInPlace, verified.",
             Restore);
+        d.Register("save/empty-slot",
+            "Make multiplayer slots EMPTY so a new game can start in them, without deleting anything. Args: slots (REQUIRED list, e.g. [3,4]; 1..4), allowSlot1=false (slot 1 holds a copy of the 100% save: refused unless allowSlot1=true is given explicitly). " +
+            "Only at the main menu while not connected / hosting and with no save running. Order: (1) a verified snapshot of those slots (pre-empty-STAMP-slotsN, in the result; sha256 checked before and after), " +
+            "(2) the slot files (user{N}.dat, .bak, version backups, Restore_Points{N}/) are MOVED, sha256 checked, to replaced/emptied-STAMP-slotsN/files (the primary user{N}.dat last). Only SSMP's multiplayer folder is touched, never the default folder, shared.dat or SSMP's settings. " +
+            "save/restore-snapshot name=<snapshot> slots=... moveExtra=true brings it all back byte for byte. dryRun=true lists what would be moved. Result: snapshot, movedTo, slots {N: [{path, sha256}]}, emptiedSlots, alreadyEmpty.",
+            EmptySlot);
         d.RegisterSync("save/snapshots",
             "List the snapshots in the snapshot folder (name, createdUtc, reason, slots, files, bytes) and the replaced/ ones. Read-only.",
             List);
@@ -124,26 +131,7 @@ internal sealed class SaveSnapshotCommands {
 
     // Files ---------------------------------------------------------------------------------------------------------------------------
 
-    internal static List<(string Rel, string Full)> SlotFiles(string mp, int slot) {
-        var result = new List<(string, string)>();
-        if (Directory.Exists(mp)) {
-            foreach (var f in Directory.GetFiles(mp)) {
-                var name = Path.GetFileName(f);
-                if (SaveSnapshotPolicy.IsSlotFile(slot, name)) result.Add((name, f));
-            }
-        }
-
-        var restoreDir = Path.Combine(mp, SaveSnapshotPolicy.RestorePointsFolder(slot));
-        if (Directory.Exists(restoreDir)) {
-            foreach (var f in Directory.GetFiles(restoreDir)) {
-                var rel = SaveSnapshotPolicy.RestorePointsFolder(slot) + "/" + Path.GetFileName(f);
-                if (SaveSnapshotPolicy.IsSlotFile(slot, rel)) result.Add((rel, f));
-            }
-        }
-
-        result.Sort((a, b) => string.CompareOrdinal(a.Item1, b.Item1));
-        return result;
-    }
+    internal static List<(string Rel, string Full)> SlotFiles(string mp, int slot) => SlotFileOps.ListSlotFiles(mp, slot);
 
     internal static byte[] ReadShared(string path) {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -348,6 +336,7 @@ internal sealed class SaveSnapshotCommands {
         var slotErr = SaveSnapshotPolicy.CheckSlots(req.Args["slots"] == null || req.Args["slots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["slots"]), out var slots);
         if (slotErr != null) throw new HarnessException("bad_args", slotErr);
         var dry = req.Bool("dryRun") ?? false;
+        var moveExtra = req.Bool("moveExtra") ?? false;
         var f = ResolveFolders(req.Command, true);
         RequireMainMenuOffline(req.Command);
         FileStream? lockFs = null;
@@ -355,7 +344,7 @@ internal sealed class SaveSnapshotCommands {
         JObject result;
         try {
             RequireMainMenuOffline(req.Command); // again under the lock
-            result = DoRestore(f, name!, slots, dry);
+            result = DoRestore(f, name!, slots, dry, moveExtra);
         } finally {
             lockFs?.Dispose();
         }
@@ -365,7 +354,7 @@ internal sealed class SaveSnapshotCommands {
         _plugin.Events.AddState("save.restore-snapshot", new JObject { ["name"] = name, ["slots"] = result["slots"], ["backup"] = result["backup"], ["verified"] = result["verified"] });
     }
 
-    private JObject DoRestore(Folders f, string name, List<int> slots, bool dry) {
+    private JObject DoRestore(Folders f, string name, List<int> slots, bool dry, bool moveExtra) {
         var snapDir = Dir(f.Root, "snapshots", name);
         var manifestPath = Path.Combine(snapDir, "manifest.json");
         if (!File.Exists(manifestPath)) throw new HarnessException("snapshot_not_found", $"no snapshot '{name}' in {Path.Combine(f.Root, "snapshots")} (save/snapshots lists them)");
@@ -377,15 +366,19 @@ internal sealed class SaveSnapshotCommands {
         }
 
         var slotObj = manifest["slots"] as JObject ?? throw new HarnessException("snapshot_corrupt", $"manifest of '{name}' has no slots");
-        var missing = slots.Where(s => slotObj[s.ToString()] is not JArray).ToList();
+        var inSnapshot = slots.Where(s => slotObj[s.ToString()] is JArray).ToList();
+        var recordedEmpty = (manifest["emptySlots"] as JArray)?.Select(t => (int) t).ToList() ?? new List<int>();
+        var missing = SaveSnapshotPolicy.RestoreMissingSlots(slots, inSnapshot, recordedEmpty, moveExtra);
         if (missing.Count > 0)
-            throw new HarnessException("slot_not_in_snapshot", $"snapshot '{name}' holds no slot {string.Join(",", missing)} (it holds {string.Join(",", slotObj.Properties().Select(p => p.Name))}); nothing was changed");
+            throw new HarnessException("slot_not_in_snapshot", $"snapshot '{name}' holds no slot {string.Join(",", missing)} (it holds {string.Join(",", slotObj.Properties().Select(p => p.Name))}" +
+                $"{(recordedEmpty.Count > 0 ? "; it recorded slot " + string.Join(",", recordedEmpty) + " as empty: restore that with moveExtra=true" : "")}); nothing was changed");
 
         // 1. verify the snapshot files (sha256 before): nothing is written when one is damaged or the manifest names something that is not a slot file
         var filesDir = Path.Combine(snapDir, "files");
         var plan = new List<(int Slot, string Rel, string Source, byte[] Bytes, string Sha, string Target)>();
         foreach (var slot in slots) {
-            foreach (var entry in ((JArray) slotObj[slot.ToString()]!).OfType<JObject>()) {
+            if (slotObj[slot.ToString()] is not JArray slotFiles) continue; // recorded as empty (moveExtra): nothing to write back
+            foreach (var entry in slotFiles.OfType<JObject>()) {
                 var rel = (string?) entry["path"] ?? "";
                 var sha = (string?) entry["sha256"] ?? "";
                 if (!SaveSnapshotPolicy.IsSlotFile(slot, rel)) throw new HarnessException("snapshot_corrupt", $"manifest of '{name}' lists '{rel}' for slot {slot}, which is not a file of that slot");
@@ -404,8 +397,15 @@ internal sealed class SaveSnapshotCommands {
         var leftInPlace = new JArray();
         foreach (var slot in slots) foreach (var (rel, _) in SlotFiles(f.Mp, slot)) if (!planned.Contains(rel)) leftInPlace.Add(rel);
 
-        var result = new JObject { ["name"] = name, ["slots"] = new JArray(slots), ["dryRun"] = dry, ["leftInPlace"] = leftInPlace, ["snapshotDir"] = snapDir };
+        var extraRels = new List<(int Slot, string Rel, string Full)>();
+        if (moveExtra) {
+            foreach (var slot in slots) foreach (var (rel, full) in SlotFiles(f.Mp, slot)) if (!planned.Contains(rel)) extraRels.Add((slot, rel, full));
+            leftInPlace = new JArray(); // moved away below (or listed by a dry run), not left
+        }
+
+        var result = new JObject { ["name"] = name, ["slots"] = new JArray(slots), ["dryRun"] = dry, ["leftInPlace"] = leftInPlace, ["snapshotDir"] = snapDir, ["moveExtra"] = moveExtra };
         if (dry) {
+            if (moveExtra) result["wouldMoveAway"] = new JArray(extraRels.Select(x => (object) x.Rel).ToArray());
             result["files"] = new JArray(plan.Select(p => new JObject { ["slot"] = p.Slot, ["path"] = p.Rel, ["sha256Snapshot"] = p.Sha, ["exists"] = File.Exists(p.Target) }));
             result["verified"] = true;
             return result;
@@ -438,7 +438,103 @@ internal sealed class SaveSnapshotCommands {
         result["files"] = files;
         result["verified"] = files.All(x => (bool?) x["ok"] == true);
         result["restored"] = done;
+        if (moveExtra) {
+            // files the snapshot does not have (a new game's files in the slot): moved, not deleted; they are also in the pre-restore backup
+            var extraDir = Dir(f.Root, "replaced", SaveSnapshotPolicy.ExtraName(DateTime.UtcNow, name));
+            var movedExtra = new JArray();
+            try {
+                foreach (var slot in slots) {
+                    var mine = extraRels.Where(x => x.Slot == slot).Select(x => (x.Rel, x.Full)).ToList();
+                    if (mine.Count == 0) continue;
+                    foreach (var m in SlotFileOps.MoveAway(SlotFileOps.MoveOrder(slot, mine), Path.Combine(extraDir, "files"))) movedExtra.Add(new JObject { ["slot"] = slot, ["path"] = m.Rel, ["sha256"] = m.Sha256 });
+                }
+            } catch (IOException e) {
+                throw new HarnessException("restore_failed", $"the snapshot files were restored, but moving the extra files away failed: {e.Message}; the pre-restore backup '{(backup == null ? "(none)" : backupName)}' holds them", new JObject { ["files"] = files, ["movedExtra"] = movedExtra });
+            }
+
+            result["movedExtra"] = movedExtra;
+            result["extraDir"] = movedExtra.Count > 0 ? extraDir : null;
+        }
+
         return result;
+    }
+
+    // Empty slots ---------------------------------------------------------------------------------------------------------------------
+
+    private IEnumerator EmptySlot(CommandRequest req) {
+        var slotErr = SaveSnapshotPolicy.CheckEmptySlots(req.Args["slots"] == null || req.Args["slots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["slots"]), req.Bool("allowSlot1") ?? false, out var slots);
+        if (slotErr != null) throw new HarnessException("bad_args", slotErr);
+        var dry = req.Bool("dryRun") ?? false;
+        var f = ResolveFolders(req.Command, true);
+        RequireMainMenuOffline(req.Command);
+        FileStream? lockFs = null;
+        yield return AcquireLock(f.Root, req, fs => lockFs = fs);
+        JObject result;
+        try {
+            RequireMainMenuOffline(req.Command); // again under the lock
+            result = DoEmpty(f, slots, dry);
+        } finally {
+            lockFs?.Dispose();
+        }
+
+        if (!dry) ClearSlotCaches();
+        req.Result = result;
+        if (!dry) _plugin.Events.AddState("save.empty-slot", new JObject { ["slots"] = result["emptiedSlots"], ["snapshot"] = result["snapshot"], ["movedTo"] = result["movedTo"] });
+    }
+
+    private JObject DoEmpty(Folders f, List<int> slots, bool dry) {
+        var perSlot = slots.ToDictionary(s => s, s => SlotFiles(f.Mp, s));
+        var withFiles = slots.Where(s => perSlot[s].Count > 0).ToList();
+        var result = new JObject { ["slots"] = new JArray(slots), ["dryRun"] = dry, ["alreadyEmpty"] = new JArray(slots.Where(s => perSlot[s].Count == 0).Cast<object>().ToArray()) };
+        var listing = new JObject();
+        foreach (var s in withFiles) listing[s.ToString()] = new JArray(perSlot[s].Select(x => (object) x.Rel).ToArray());
+        result["slotFiles"] = listing;
+        if (withFiles.Count == 0 || dry) {
+            result["emptiedSlots"] = new JArray();
+            return result;
+        }
+
+        var now = DateTime.UtcNow;
+        // 1. a verified snapshot first (every file read twice, copied, copy hash-checked); a failure here changes nothing
+        var snapName = SaveSnapshotPolicy.PreEmptyName(now, withFiles);
+        var snap = TakeSnapshot(f, snapName, withFiles, false, false, "pre-empty", null);
+        result["snapshot"] = snapName;
+        result["snapshotDir"] = snap["dir"];
+        // 2. move the files away (primary file last), sha256 checked after each move
+        var dest = Dir(f.Root, "replaced", SaveSnapshotPolicy.EmptiedName(now, withFiles));
+        var filesDir = Path.Combine(dest, "files");
+        var movedJson = new JObject();
+        var emptied = new JArray();
+        try {
+            foreach (var slot in withFiles) {
+                var list = new JArray();
+                foreach (var m in SlotFileOps.MoveAway(SlotFileOps.MoveOrder(slot, perSlot[slot]), filesDir)) list.Add(new JObject { ["path"] = m.Rel, ["sha256"] = m.Sha256 });
+                movedJson[slot.ToString()] = list;
+                emptied.Add(slot);
+            }
+        } catch (IOException e) {
+            throw new HarnessException("empty_failed", $"emptying stopped: {e.Message}. Slots finished: {emptied.ToString(Newtonsoft.Json.Formatting.None)}. Every file is either still in place or in {dest}; the verified snapshot '{snapName}' holds the whole state " +
+                $"(save/restore-snapshot name={snapName} slots=[{string.Join(",", withFiles)}] moveExtra=true puts it back).", new JObject { ["snapshot"] = snapName, ["movedTo"] = dest, ["moved"] = movedJson });
+        } finally {
+            if (movedJson.Count > 0 || Directory.Exists(filesDir)) WriteEmptiedManifest(dest, withFiles, movedJson, snapName);
+        }
+
+        result["movedTo"] = dest;
+        result["slots"] = movedJson;
+        result["emptiedSlots"] = emptied;
+        return result;
+    }
+
+    private void WriteEmptiedManifest(string dest, List<int> slots, JObject moved, string snapName) {
+        try {
+            var manifest = new JObject {
+                ["format"] = 1, ["name"] = Path.GetFileName(dest), ["createdUtc"] = DateTime.UtcNow.ToString("o"), ["reason"] = "emptied", ["of"] = snapName,
+                ["instance"] = _plugin.Link?.InstanceName, ["machine"] = Environment.MachineName, ["slots"] = moved, ["emptySlots"] = new JArray()
+            };
+            File.WriteAllBytes(Path.Combine(dest, "manifest.json"), new UTF8Encoding(false).GetBytes(manifest.ToString(Newtonsoft.Json.Formatting.Indented)));
+        } catch (Exception) {
+            // informational; the files and the snapshot are what matters
+        }
     }
 
     // List ----------------------------------------------------------------------------------------------------------------------------
