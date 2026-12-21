@@ -34,6 +34,7 @@ internal sealed class HarnessSettings {
     public ConfigEntry<TransportMode> Transport { get; }
     public ConfigEntry<bool> ReportCrashes { get; }
     public ConfigEntry<LogPushMode> PushLogs { get; }
+    public ConfigEntry<string> DebugLogMatch { get; }
     public ConfigEntry<int> EventBufferSize { get; }
     public ConfigEntry<bool> KeepRunningInBackground { get; }
     public ConfigEntry<bool> AllowCheats { get; }
@@ -73,6 +74,10 @@ internal sealed class HarnessSettings {
         PushLogs = config.Bind("Events", "PushLogs", LogPushMode.Warnings,
             "Which log lines are pushed to the daemon automatically. [SSMP-TEST] events and state changes are " +
             "always pushed. Everything is kept in the local buffer and can be fetched with the 'events' command.");
+
+        DebugLogMatch = config.Bind("Events", "DebugLogMatch", "",
+            "Regex: SSMP Debug log lines matching it are also pushed to the daemon (they are always in the local buffer). Empty = off (default). " +
+            "Switch it at runtime with the 'events/debug-log' command; env SSMP_HARNESS_DEBUG_LOG overrides this value at startup.");
 
         EventBufferSize = config.Bind("Events", "EventBufferSize", 20000,
             "Number of events kept in memory for the 'events' command and for resending after reconnects.");

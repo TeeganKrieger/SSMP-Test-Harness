@@ -49,6 +49,16 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         try {
             Events = new EventLog(Settings.EventBufferSize.Value);
             BepInEx.Logging.Logger.Listeners.Add(new EventLogListener(Events, Logger.SourceName));
+            try {
+                var dbg = Environment.GetEnvironmentVariable("SSMP_HARNESS_DEBUG_LOG");
+                if (string.IsNullOrWhiteSpace(dbg)) dbg = Settings.DebugLogMatch.Value;
+                if (!string.IsNullOrWhiteSpace(dbg)) {
+                    Events.DebugLog.Set(dbg!);
+                    Logger.LogInfo($"events: forwarding SSMP Debug log lines matching /{dbg}/ (config Events.DebugLogMatch / SSMP_HARNESS_DEBUG_LOG)");
+                }
+            } catch (Exception e) {
+                Logger.LogWarning($"Events.DebugLogMatch ignored: {e.Message}");
+            }
 
             try {
                 InputInjector.Patch(Id);

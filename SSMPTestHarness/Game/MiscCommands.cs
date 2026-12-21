@@ -26,6 +26,13 @@ internal sealed class MiscCommands {
             "Read the local event buffer. Args: limit=500, since? (absent: newest {limit} = tail; given: the {limit} after it), " +
             "kind? (log|ssmp-test|state, or an event name like entity_die_deferred), contains? (substring).",
             Events);
+        d.RegisterSync("events/debug-log",
+            "Forward SSMP Debug log lines that match a regex into the event stream (they are in the local buffer anyway, but only Warnings and above are pushed to the daemon). " +
+            "OFF by default; the setting lives in this process only. Args: match (regex, case-insensitive; a glob with * ? is accepted, e.g. \"Tool '.*' FSM path\") switches it on, " +
+            "off=true switches it off, source (regex on the BepInEx log source, default ^SSMP), anyLevel=true (also lines of other levels; default Debug only). Without args: the current state. " +
+            "Matching lines arrive as kind log, level Debug, debugMatch=true (read them with `harness events --kind log` or the events command, kind log, contains ...); " +
+            "at most " + SSMPTestHarness.Shared.DebugLogFilter.MaxPerSecond + " lines per second are forwarded, the rest is counted (result.capped). Startup default: config Events.DebugLogMatch or env SSMP_HARNESS_DEBUG_LOG.",
+            DebugLog);
         d.RegisterSync("log",
             "Write a marker line into the BepInEx log (and thus the event stream). Args: message.",
             req => {
@@ -47,6 +54,26 @@ internal sealed class MiscCommands {
             "Capture the screen. Args: format=jpg|png, quality=60, maxWidth=640, hideOverlay=true (hide the status overlay during capture so " +
             "evidence shots stay clean; false = include it). Returns base64 in 'data'.",
             Screenshot);
+    }
+
+    private JToken DebugLog(CommandRequest req) {
+        var f = _plugin.Events.DebugLog;
+        var off = req.Bool("off") ?? false;
+        var match = req.Str("match");
+        if (off && match != null) throw new HarnessException("bad_args", "give either match or off=true");
+        if (off) f.Off();
+        else if (match != null) {
+            try {
+                f.Set(match, req.Str("source"), req.Bool("anyLevel") ?? false);
+            } catch (ArgumentException e) {
+                throw new HarnessException("bad_args", "bad regex: " + e.Message);
+            }
+
+            _plugin.Log.LogInfo($"[events/debug-log] forwarding log lines matching /{match}/ (source {req.Str("source") ?? "^SSMP"}, anyLevel {req.Bool("anyLevel") ?? false})");
+        }
+
+        var st = f.Status();
+        return new JObject { ["enabled"] = st.enabled, ["match"] = st.match, ["source"] = st.source, ["anyLevel"] = st.anyLevel, ["forwarded"] = st.forwarded, ["capped"] = st.capped, ["maxPerSecond"] = SSMPTestHarness.Shared.DebugLogFilter.MaxPerSecond };
     }
 
     private JToken Events(CommandRequest req) {

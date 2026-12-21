@@ -106,6 +106,7 @@ and set the `OutputDirectory` to `<game>/BepInEx/plugins/SSMPTestHarness`.
    | `Connection.CertificateSha256` | optional: pin the server certificate (see below) |
    | `Connection.Transport` | `Auto` (default), `UnityWebRequest` or `HttpClient` |
    | `Events.PushLogs` | `Warnings` (default), `SsmpTestOnly` or `All` |
+   | `Events.DebugLogMatch` | regex (default empty = off): SSMP Debug log lines matching it are also pushed to the daemon; runtime command `events/debug-log` |
    | `General.FpsCap` | `60` (default): while the harness is active, vSync is turned off and `Application.targetFrameRate` is capped to this (test instances share a PC); `0` = off, game settings untouched. Runtime only (nothing written to the game's settings), re-applied on scene load and every 2 s if the game resets it, original values restored when set to 0. Env override `SSMP_HARNESS_FPS_CAP`; runtime command `perf/fps-cap` |
 | `General.KeepRunningInBackground` | `true` (default): keeps running unfocused (needed for two instances) |
    | `General.AllowCheats` | `true` (default): allows `hero/set`, `hero/damage`, `entities/damage`, `scene/load`, `time` |
@@ -803,6 +804,8 @@ events of that instance's **current** process, so history from earlier processes
 mix in; `--all-processes` / `allProcesses=true` includes it, `processId=` selects one. Results are in daemon
 receive order (`seq`); `harness events` prints `#seq source/processId kind name {...}` (`--json` for raw lines).
 `ssmp-test`, `state` and harness lines are always pushed; other log lines according to `Events.PushLogs`.
+
+**SSMP Debug lines on demand (`events/debug-log`).** SSMP writes a lot at Debug level (for example `Tool 'Straight Pin' FSM path (...) => N spawn(s)`); those lines are in the plugin's local buffer but, with the default `Events.PushLogs = Warnings`, never reach the daemon. `events/debug-log {"match": "Tool '.*' FSM path"}` forwards the Debug lines of the log source `SSMP` whose text matches the regex (case-insensitive; a glob with `*` / `?` is accepted) as `kind log`, `level Debug`, `debugMatch true`, exempt from the repeat collapsing. Read them with `harness events --kind log` / the plugin `events` command (`kind log`, `contains`). Optional args: `source` (regex on the BepInEx log source, default `^SSMP`), `anyLevel true` (also Info and above). `{"off": true}` switches it off, no args shows the state (`enabled`, `match`, `forwarded`, `capped`). It is OFF by default and per process (a restart resets it); `Events.DebugLogMatch` in the BepInEx config or the environment variable `SSMP_HARNESS_DEBUG_LOG` start the game with a regex. At most 200 lines per second are forwarded, the rest is counted in `capped`. Example: `harness call pc-a-4 events/debug-log '{"match":"FSM path"}'`, trigger the tool, `harness events --source pc-a-3 --kind log`.
 After a reconnect the plugin resends what the daemon has not seen yet (deduplicated by the daemon).
 `harness events` and `GET /api/events` without `since` return the **newest** `limit` events (ascending; `--follow`
 continues from there); `since=N` pages forward from `N` (`since=0`: the oldest kept).

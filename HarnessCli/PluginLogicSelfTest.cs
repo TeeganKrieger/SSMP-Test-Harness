@@ -14,6 +14,7 @@ public static class PluginLogicSelfTest {
     public static int Run() {
         _failures = 0;
         MenuReturn();
+        DebugFilter();
         return _failures;
     }
 
@@ -72,5 +73,29 @@ public static class PluginLogicSelfTest {
         t.Stage("gm_return_hook", At(1)); // e.g. a force-menu reload from the menu
         t.GameState("ENTERING_LEVEL", At(2));
         Check(!t.InFlight(At(3), 45, false, out _, out _) && t.ClearedBy == "new_session", "menu-return: leaving the main menu is a new session, the older mark is dropped");
+    }
+
+    private static void DebugFilter() {
+        var f = new DebugLogFilter();
+        Check(!f.Enabled && !f.Matches("SSMP", "Debug", "Tool 'Straight Pin' FSM path (x) => 1 spawn(s)", 0), "debug-log: off by default, nothing matches");
+        f.Set("Tool '.*' FSM path");
+        Check(f.Enabled && f.Matches("SSMP", "Debug", "[SSMP.Animation.Effects.Tools.FsmToolReplica] Tool 'Straight Pin' FSM path (Throw): a => 1 spawn(s)", 1), "debug-log: matches an SSMP Debug line (regex, case-insensitive)");
+        Check(!f.Matches("SSMP", "Info", "Tool 'x' FSM path", 1.1), "debug-log: Info lines are not touched (PushLogs handles those) unless anyLevel");
+        Check(!f.Matches("BepInEx", "Debug", "Tool 'x' FSM path", 1.2), "debug-log: other log sources are ignored by default (source ^SSMP)");
+        Check(!f.Matches("SSMP", "Debug", "unrelated line", 1.3), "debug-log: non-matching lines are ignored");
+        f.Set("fsm path", "^BepInEx$", true);
+        Check(f.Matches("BepInEx", "Info", "Tool 'x' FSM path", 2), "debug-log: source and anyLevel are adjustable");
+        f.Set("*FSM path*"); // a glob is accepted like for every `match`
+        Check(f.Matches("SSMP", "Debug", "Tool 'x' FSM path", 3), "debug-log: a glob with * is read as a glob when it is no valid regex");
+        var bad = false;
+        try { f.Set("([unclosed"); } catch (ArgumentException) { bad = true; }
+        Check(bad && f.Enabled, "debug-log: an invalid regex is refused and keeps the previous setting");
+        f.Set("x");
+        var passed = 0;
+        for (var i = 0; i < 500; i++) if (f.Matches("SSMP", "Debug", "x " + i, 10 + i * 0.001)) passed++;
+        Check(passed == DebugLogFilter.MaxPerSecond && f.Status().capped == 500 - DebugLogFilter.MaxPerSecond, "debug-log: forwarding is capped per second and the rest is counted");
+        Check(f.Matches("SSMP", "Debug", "x again", 12), "debug-log: the cap is per one-second window");
+        f.Off();
+        Check(!f.Enabled && !f.Matches("SSMP", "Debug", "x", 13), "debug-log: off again at runtime");
     }
 }

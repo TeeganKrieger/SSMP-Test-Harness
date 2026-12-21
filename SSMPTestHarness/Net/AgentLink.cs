@@ -281,6 +281,7 @@ internal sealed class AgentLink {
         var kind = evt.Value<string>("kind");
         if (kind != "log") return true; // ssmp-test, ssmp-test-invalid, state
         if (evt.Value<bool?>("harness") == true) return true;
+        if (evt.Value<bool?>("debugMatch") == true) return true; // events/debug-log: SSMP Debug lines matching the runtime regex
         switch (_settings.PushLogs.Value) {
             case LogPushMode.All:
                 return true;
@@ -307,7 +308,7 @@ internal sealed class AgentLink {
                 lastSeq = e.Value<long>("seq");
                 // Test events (ssmp-test, state) are never collapsed: scenarios wait for them individually.
                 var kind = e.Value<string>("kind") ?? "";
-                if (ShouldPush(e) && (kind is not ("log" or "chat") ||
+                if (ShouldPush(e) && (kind is not ("log" or "chat") || e.Value<bool?>("debugMatch") == true ||
                                       Limiter.Allow(kind, e.Value<string>("name"), e.Value<string>("message"), now))) {
                     batch.Add(e);
                 }

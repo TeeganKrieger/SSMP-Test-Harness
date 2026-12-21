@@ -22,6 +22,9 @@ internal sealed class EventLog {
     /// <summary>Tracks a return to the main menu in flight (SSMP's menu_return stages, returns started by the harness, game state). See <see cref="MenuReturnTracker"/>.</summary>
     internal MenuReturnTracker MenuReturn { get; } = new();
 
+    /// <summary>Runtime switch: SSMP Debug log lines matching a regex are tagged `debugMatch` and forwarded to the daemon (events/debug-log). Off by default.</summary>
+    internal DebugLogFilter DebugLog { get; } = new();
+
     public EventLog(int capacity) {
         _buffer = new JObject?[Math.Max(16, capacity)];
     }
@@ -149,8 +152,11 @@ internal sealed class EventLogListener : ILogListener {
             var source = eventArgs.Source?.SourceName ?? "?";
             var message = eventArgs.Data?.ToString() ?? "";
             // Our own diagnostics are kept too (useful), but tagged so they are easy to filter out.
-            var evt = EventLog.FromLogLine(source, eventArgs.Level.ToString(), message);
+            var level = eventArgs.Level.ToString();
+            var evt = EventLog.FromLogLine(source, level, message);
             if (source == _ownSourceName) evt["harness"] = true;
+            // events/debug-log: SSMP Debug lines that match the runtime regex are forwarded to the daemon like Warnings.
+            if (evt.Value<string>("kind") == "log" && _log.DebugLog.Matches(source, level, message, MonotonicSeconds())) evt["debugMatch"] = true;
             _log.Add(evt);
         } catch {
             // ignored: logging must never throw
@@ -158,6 +164,8 @@ internal sealed class EventLogListener : ILogListener {
             _inside = false;
         }
     }
+
+    private static double MonotonicSeconds() => System.Diagnostics.Stopwatch.GetTimestamp() / (double) System.Diagnostics.Stopwatch.Frequency;
 
     public void Dispose() {
     }
