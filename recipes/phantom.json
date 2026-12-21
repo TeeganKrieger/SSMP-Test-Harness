@@ -1,0 +1,9 @@
+{
+  "description": "s18: Organ_01 'Boss Scene/Control' waits in Init for ENTER (hero enters its BoxCollider2D trigger); ENTER -> organ intro -> Start Battle (Phantom active). Requires defeatedPhantom=false before the scene load (boss-start resets it).",
+  "boss": "phantom",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "fsm/send", "name": "enter", "args": { "path": "Boss Scene", "fsm": "Control", "event": "ENTER" }, "optional": true }
+  ]
+}

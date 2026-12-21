@@ -1,0 +1,11 @@
+{
+  "description": "s18: Cradle_03 Silk Boss waits in Control 'Dormant'; READY -> Ready, BEGIN -> Intro Up (fight starts, no longer invincible). Run after the hero is controllable (scene host).",
+  "boss": "grandmothersilk",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "fsm/send", "name": "ready", "args": { "path": "Boss Scene/Silk Boss", "fsm": "Control", "event": "READY" }, "optional": true },
+    { "sleepMs": 1500 },
+    { "command": "fsm/send", "name": "begin", "args": { "path": "Boss Scene/Silk Boss", "fsm": "Control", "event": "BEGIN" }, "optional": true }
+  ]
+}

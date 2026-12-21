@@ -1,0 +1,9 @@
+{
+  "description": "s18: Library_13 Trobbio (after reset of defeatedTrobbio) sits in Control 'Wait Refight'; ENTER -> Start Pause starts the fight.",
+  "boss": "trobbio",
+  "settleMs": 500,
+  "steps": [
+    { "command": "wait/until", "name": "hero controllable", "args": { "hero": "controllable", "timeoutMs": 30000 }, "optional": true },
+    { "command": "fsm/send", "name": "ENTER (Wait Refight -> Start Pause)", "args": { "path": "Grand Stage Scene/Boss Scene Trobbio/Trobbio", "fsm": "Control", "event": "ENTER" }, "optional": true }
+  ]
+}
