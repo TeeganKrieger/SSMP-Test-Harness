@@ -122,7 +122,8 @@ internal sealed class PersistenceCommands {
         if (string.IsNullOrEmpty(mp)) throw new HarnessException(SaveGuard.Code, "save/read refused: SSMP's multiplayer save folder is unknown (it only ever reads that folder)", info);
         var mpFull = System.IO.Path.GetFullPath(mp!).TrimEnd('\\', '/');
         string? defDir = null;
-        try { defDir = (Platform.Current as DesktopPlatform)?.saveDirPath; } catch { /* ignore */ }
+        // saveDirPath is swapped to the multiplayer folder while connected: use SSMP's unswapped default dir instead.
+        defDir = (string?) info["defaultSaveDir"];
         if (defDir != null && string.Equals(System.IO.Path.GetFullPath(defDir).TrimEnd('\\', '/'), mpFull, StringComparison.OrdinalIgnoreCase))
             throw new HarnessException(SaveGuard.Code, "save/read refused: the multiplayer save folder equals the default save folder", info);
         var file = System.IO.Path.GetFullPath(System.IO.Path.Combine(mpFull, slot == 0 ? "user.dat" : $"user{slot}.dat"));

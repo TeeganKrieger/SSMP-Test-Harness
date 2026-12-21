@@ -351,6 +351,11 @@ internal sealed class SsmpBridge {
                 info["wantMultiplayer"] = loc.GetField("_wantMultiplayer", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as bool?;
                 info["saveDir"] = loc.GetProperty("ActiveSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
                     ?.GetValue(null) as string;
+                // The real default folder (SSMP swaps DesktopPlatform.saveDirPath while connected): GetUnswappedSaveDirPath.
+                try {
+                    var unswapped = loc.GetMethod("GetUnswappedSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (unswapped != null && Platform.Current is DesktopPlatform dp) info["defaultSaveDir"] = unswapped.Invoke(null, new object[] { dp }) as string;
+                } catch (Exception) { /* optional */ }
                 info["multiplayerSaveDir"] = loc.GetProperty("MultiplayerSaveDirPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
                     ?.GetValue(null) as string;
             }
