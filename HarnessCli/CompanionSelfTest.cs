@@ -377,11 +377,35 @@ public static class CompanionSelfTest {
         for (var k = 0; k < 40; k++) m3.Add(k * 0.25f, 5f + (k % 2) * 0.5f, 0);
         Check(!m3.Travelling && m3.IdleSeconds >= 8f, "motion: small jitter is idle");
 
+        // locked after a respawn (tutorial bind prompt): presses Bind after a human-like pause, once per attempt, never anything else
+        var lk = new Sim();
+        lk.O.Health = 1; lk.O.Dead = true; lk.Step();
+        lk.O.Dead = false; lk.O.Controllable = false; lk.O.Locked = true; lk.O.SilkForBind = true;
+        var castAt = -1f; var other = false; var castSteps = 0;
+        lk.Run(8, t => { if (lk.I.Cast) { if (castAt < 0) castAt = t; castSteps++; } if (lk.I.Jump || lk.I.Attack || lk.I.Up || lk.I.Down || lk.I.Dash) other = true; });
+        Check(castAt >= 2.0f && castAt <= 4.6f && !other, $"await input: locked after a respawn -> Bind pressed after a human pause ({castAt:0.0}s), nothing else pressed");
+        Check(castSteps * 0.05f >= 1.3f && lk.Brain.State == CState.AwaitInput, $"await input: Bind is held about 1.5 s ({castSteps * 0.05f:0.0}s), state {lk.Brain.State}");
+        lk.O.Locked = false; lk.O.Controllable = true; lk.O.Health = 5; lk.Run(3);
+        Check(lk.Brain.State != CState.AwaitInput && !lk.I.Cast, "await input: control back -> normal states, Bind released");
+        var lk2 = new Sim(); lk2.O.Health = 1; lk2.O.Controllable = false; lk2.O.Locked = true; lk2.O.SilkForBind = true;
+        var cast2b = false; lk2.Run(10, _ => { if (lk2.I.Cast) cast2b = true; });
+        Check(!cast2b, "await input: a lock that is neither after a death nor on the start scene (cutscene, dialogue) is left alone");
+        var lk3 = new Sim(); lk3.O.Health = 1; lk3.O.Controllable = false; lk3.O.Locked = true; lk3.O.SilkForBind = true; lk3.O.StartScene = true; lk3.O.InteractNear = true;
+        var cast3 = false; lk3.Run(10, _ => { if (lk3.I.Cast) cast3 = true; });
+        Check(!cast3, "await input: never with something to interact with nearby (dialog, shop)");
+        var lk4 = new Sim(); lk4.O.Health = 1; lk4.O.Controllable = false; lk4.O.Locked = true; lk4.O.SilkForBind = true; lk4.O.StartScene = true;
+        lk4.Run(60);
+        Check(lk4.Brain.Await.Presses <= AwaitInputGate.MaxAttempts && lk4.Brain.Await.Presses >= 3, $"await input: retries a few times, then gives up ({lk4.Brain.Await.Presses} presses)");
+
         // bench: stands up with a direction press
         var b = new Sim(); b.O.AtBench = true;
         var dir = false;
         b.Run(1.5f, _ => { if (b.I.Left || b.I.Right) dir = true; });
         Check(dir, "bench: a sitting companion stands up with a direction press");
+        var b2 = new Sim(); b2.O.AtBench = true;
+        var firstDir = -1f;
+        b2.Run(4, t => { if ((b2.I.Left || b2.I.Right) && firstDir < 0) firstDir = t; });
+        Check(firstDir >= 0.65f, $"bench: stands up after a short human pause ({firstDir:0.0}s)");
     }
 
     private static void Gate() {

@@ -208,7 +208,8 @@ internal sealed class CompanionController : ISpotPicker {
             ["player"] = _haveRemote ? _remote.Name : _playerName, ["hostPresent"] = _hostPresent,
             ["target"] = _target != null ? _target.gameObject.name : null, ["hostTravelling"] = _brain?.Motion.Travelling,
             ["hostIdleSeconds"] = _brain != null ? Math.Round(_brain.Motion.IdleSeconds, 1) : null,
-            ["trailPoints"] = _trail.Count, ["line"] = _statusLine,
+            ["awaitPresses"] = _brain?.Await.Presses, ["lockedSeconds"] = _brain != null ? Math.Round(_brain.Await.LockedFor(Time.realtimeSinceStartup), 1) : null,
+            ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["trailPoints"] = _trail.Count, ["line"] = _statusLine,
             ["uptimeSeconds"] = _active ? Math.Round(Time.realtimeSinceStartup - _startedAt, 1) : null,
             ["options"] = new JObject {
                 ["aggressiveness"] = _params.Aggressiveness, ["teleport"] = _params.Teleport, ["wander"] = _params.Wander,
@@ -373,6 +374,11 @@ internal sealed class CompanionController : ISpotPicker {
         o.Transitioning = transitioning;
         o.Dead = hc.cState.dead;
         o.AtBench = pd.atBench;
+        var gs = gm.GameState;
+        o.Locked = _ssmpConnected && (gs == GameState.PLAYING || gs == GameState.CUTSCENE) && !paused && !transitioning && !hc.cState.dead &&
+                   (hc.controlReqlinquished || !hc.acceptingInput);
+        o.SilkForBind = pd.silk >= BindCost();
+        o.StartScene = _scene == "Tut_01";
         o.Controllable = hc.acceptingInput && !hc.controlReqlinquished && !hc.cState.dead && !transitioning;
         o.X = heroPos.x; o.Y = heroPos.y;
         o.Vy = hc.Body != null ? hc.Body.linearVelocity.y : 0f;

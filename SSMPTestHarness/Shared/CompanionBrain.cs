@@ -2,7 +2,7 @@ using System;
 
 namespace SSMPTestHarness.Shared;
 
-internal enum CState : byte { Idle, Follow, Wander, Engage, Attack, Evade, Heal, Recover, ChangeScene, Dead }
+internal enum CState : byte { Idle, Follow, Wander, Engage, Attack, Evade, Heal, Recover, ChangeScene, Dead, AwaitInput }
 
 internal enum TeleportKind : byte { None, SameScene, CrossScene }
 
@@ -43,6 +43,9 @@ internal struct CObs {
     public float HostX, HostY;
     public bool WallLeft, WallRight, GapLeft, GapRight;
     public bool InteractNear;
+    // the game waits for a player input: hero in a locked state (control relinquished / not accepting input) while the game runs (PLAYING or CUTSCENE),
+    // not paused, not transitioning, not dead. SilkForBind = enough silk for a bind; StartScene = the first level of a new game.
+    public bool Locked, SilkForBind, StartScene;
     // target (a living enemy) ---------------------------------------------------------------------------
     public bool HasTarget, TargetIsBoss;
     public float TX, TY, TGapX, TGapY;
@@ -82,6 +85,32 @@ internal sealed class TapButton {
 
     public void Release() { _until = 0f; }
     public bool Ready(float now) => now >= _lockUntil;
+}
+
+/// <summary>
+/// Waiting for a specific player input after a lock: after a death + respawn (or at the start of a new game) the tutorial scene holds the hero (control relinquished) until
+/// Bind is pressed. Returns true once per attempt when the lock has lasted a human-like 2..4 s; retries after a pause, at most <see cref="MaxAttempts"/> per lock.
+/// It only ever asks for Bind (Cast): never Submit/Jump, so no dialog, shop or menu is confirmed.
+/// </summary>
+internal sealed class AwaitInputGate {
+    public const int MaxAttempts = 6;
+    public const float HoldSeconds = 1.5f;
+    private float _lockedSince = -1f, _nextAt;
+    private int _attempts;
+    public int Presses;
+    public float LockedFor(float now) => _lockedSince < 0 ? 0f : now - _lockedSince;
+    public void Reset() { _lockedSince = -1f; _attempts = 0; }
+
+    /// <param name="wantsBind">the situation is one where Bind is the way out (low health, silk for a bind, after a respawn or on the start scene, nothing to interact with)</param>
+    public bool Update(float now, bool locked, bool wantsBind, Random rng) {
+        if (!locked) { Reset(); return false; }
+        if (_lockedSince < 0) { _lockedSince = now; _nextAt = now + 2f + (float) rng.NextDouble() * 2f; }
+        if (!wantsBind || _attempts >= MaxAttempts || now < _nextAt) return false;
+        _attempts++;
+        Presses++;
+        _nextAt = now + HoldSeconds + 3f + (float) rng.NextDouble() * 2f;
+        return true;
+    }
 }
 
 /// <summary>Picks a random safe spot near the host for wandering (the plugin checks floor, hazards, exits, interactables).</summary>
@@ -173,7 +202,10 @@ internal sealed class CompanionBrain {
 
     private CState _pending = CState.Idle;
     private float _pendingAt = -1f, _since, _settleUntil;
-    private readonly TapButton _jump = new(), _dash = new(), _attack = new(), _getUp = new();
+    private readonly TapButton _jump = new(), _dash = new(), _attack = new(), _getUp = new(), _bind = new();
+    public readonly AwaitInputGate Await = new();
+    private bool _afterDeath;
+    private float _controllableSince = -1f, _benchSince = -1f, _benchDelay;
     private int _moveDir;
     private float _followStart, _followStop;
     // hit tracking
@@ -260,12 +292,36 @@ internal sealed class CompanionBrain {
         TrackHealth(o, now);
         if (o.Dead) {
             if (State != CState.Dead) { Deaths++; Enter(CState.Dead, "hero died", now); }
+            _afterDeath = true;
+            Await.Reset();
             ReleaseAll();
             return;
         }
 
+        if (!o.AtBench) _benchSince = -1f;
+        if (o.Controllable) {
+            if (_controllableSince < 0) _controllableSince = now;
+            if (now - _controllableSince > 1.5f) _afterDeath = false;
+        } else _controllableSince = -1f;
+
+        if (o.Locked && !o.AtBench && !o.Transitioning && !o.Paused) {
+            // the game waits for Bind (death respawn in the tutorial, start of a new game): press it after a human-like pause
+            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && o.SilkForBind && !o.InteractNear;
+            ReleaseAll(keepBind: true);
+            if (Await.Update(now, true, wants, _rng)) _bind.Tap(now, AwaitInputGate.HoldSeconds, 0f);
+            i.Cast = _bind.Held(now);
+            if (wants) {
+                Enter(CState.AwaitInput, "waiting for Bind (hero locked)", now);
+                return;
+            }
+        } else {
+            Await.Reset();
+            _bind.Release();
+            if (State == CState.AwaitInput) { _settleUntil = now + Rand(0.5f, 1.0f); Enter(CState.Idle, "input accepted", now); }
+        }
+
         if (State == CState.Dead) {
-            if (o.Transitioning || !o.Controllable) { ReleaseAll(); return; }
+            if (o.Transitioning || !o.Controllable) { ReleaseAll(keepBind: i.Cast); return; }
             _settleUntil = now + Rand(0.8f, 1.6f);
             Enter(CState.Idle, "respawned", now);
         }
@@ -285,6 +341,8 @@ internal sealed class CompanionBrain {
 
         if (o.AtBench) {
             ReleaseAll();
+            if (_benchSince < 0) { _benchSince = now; _benchDelay = Rand(0.7f, 1.8f); }
+            if (now - _benchSince < _benchDelay) { i.Reason = "sitting on a bench"; return; }
             if (_getUp.Tap(now, 0.25f, 1f)) _moveDir = _rng.Next(2) == 0 ? -1 : 1;
             if (_getUp.Held(now)) { if (_moveDir < 0) i.Left = true; else i.Right = true; }
             i.Reason = "standing up from a bench";
@@ -732,8 +790,9 @@ internal sealed class CompanionBrain {
         else if (dx < -0.4f) i.Left = true;
     }
 
-    private void ReleaseAll() {
+    private void ReleaseAll(bool keepBind = false) {
         _jump.Release(); _dash.Release(); _attack.Release();
+        if (!keepBind) _bind.Release();
         _moveDir = 0;
     }
 
