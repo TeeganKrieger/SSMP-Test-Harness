@@ -1705,7 +1705,10 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000. | s18: entity root is \"Giant Centipede Head\" (BellEater); \"Giant Centipede Coil\" is a body part that stays invincible -> engage never succeeds."
+   "notes": "session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000. | s18: entity root is \"Giant Centipede Head\" (BellEater); \"Giant Centipede Coil\" is a body part that stays invincible -> engage never succeeds. | s26 (harness): the Head and the Butt are two living parts (hp 400 each); the kill loop now hits both ('Giant Centipede Butt' as partners[0]). A missing name is harmless (no live entity = nothing to wait for). The Coil (hp 10000, invincible part) is NOT listed: waiting for it would fail the step if it never becomes vulnerable; add it only after the s26 driver data shows it dies with the others.",
+   "partners": [
+    "Giant Centipede Butt"
+   ]
   },
   {
    "id": "greatconchflies",

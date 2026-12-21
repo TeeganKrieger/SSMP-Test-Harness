@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using HarnessCli.Client;
 using HarnessCli.Flows;
+using HarnessCli.Scenario;
 
 namespace HarnessCli;
 
@@ -41,8 +42,54 @@ internal static class EngageSelfTest {
         }
     }
 
+    /// <summary>Boss that goes through an invincible death sequence, then fights on vulnerable (Trobbio like); a damage hit while vulnerable kills it.</summary>
+    private sealed class MultiStage : IHarnessBackend {
+        public int Reads;
+        public bool Dead;
+        public readonly List<string> Hits = [];
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var res = new JsonObject();
+            if (command == "entities") {
+                var i = Reads++;
+                var seq = new (string State, bool Inv)[] { ("Death Air", true), ("Death Spin", true), ("Faked Death", true), ("Throw", false), ("Throw", false), ("Leap", false) };
+                var (st, inv) = seq[Math.Min(i, seq.Length - 1)];
+                res["entities"] = Dead ? new JsonArray() : new JsonArray(new JsonObject { ["name"] = "Trobbio", ["active"] = true, ["isDead"] = false, ["dying"] = true, ["hp"] = -176, ["initHp"] = 1225, ["invincible"] = inv, ["controlState"] = st });
+            } else if (command == "entities/damage") { Hits.Add(command); Dead = true; }
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
+        }
+    }
+
+    private static void DyingChecks() {
+        var death = new HashSet<string> { "Death Air", "Faked Death" };
+        var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
+        Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");
+        Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, 3000, 0, 3, 20000, 10000, death, 0) != "hit-resumed", "dying phase: the gap between hits is respected");
+        Check(DyingPhase.Decide(vuln with { Invincible = true }, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) != "hit-resumed", "dying phase: never a resumed hit while invincible");
+        Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, new HashSet<string>(), 0) != "hit-resumed", "dying phase: no invincible death sequence seen yet -> not 'resumed'");
+        Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 6) != "hit-resumed", "dying phase: resumed hits are bounded (2 x maxHits)");
+        Check(DyingPhase.Decide(vuln with { State = "Death Air" }, "Death Air", false, 25000, null, 0, 3, 20000, 10000, death, 0) == "hit", "dying phase: the old rules still decide for a state of the death sequence (hit after the wait window)");
+        Check(DyingPhase.Decide(new DyingPhase.Look(true, false, false, null), null, false, 1000, null, 0, 3, 20000, 10000, death, 0) == "done", "dying phase: dead/gone is done");
+        var g = new MultiStage();
+        var r = DyingPhase.Run(g, "pc-a", "pc-a", "Trobbio", JsonValue.Create(200), 1000, 100, 3, new HashSet<string>(), _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(g.Hits.Count == 1 && (string?) r["outcome"] == "done" && ((JsonArray) r["hits"]!)[0]!["resumed"]!.GetValue<bool>() && ((string) r["summary"]!).Contains("invincible"),
+            $"dying phase run: invincible death sequence ignored, hit once when the boss fights on in 'Throw', then dead; summary has hp/invincible time ({r["summary"]})");
+        // poll trace
+        var tr = PollTrace.FromStep(new JsonArray("result.entities[?isDead=false].hp", new JsonObject { ["name"] = "inv", ["path"] = "result.entities[?isDead=false].invincible" }));
+        JsonNode Poll(int hp, bool inv) => JsonNode.Parse($"{{\"result\":{{\"entities\":[{{\"isDead\":false,\"hp\":{hp},\"invincible\":{(inv ? "true" : "false")}}}]}}}}")!;
+        var c1 = tr.Add(0.0, Poll(786, true)); var c2 = tr.Add(0.7, Poll(786, true)); var c3 = tr.Add(1.4, Poll(586, true)); var c4 = tr.Add(2.1, Poll(586, false));
+        Check(c1 && !c2 && c3 && c4 && tr.Polls == 4 && tr.Changes == 3 && tr.ToJson()[2]!.ToString() == "2.1s hp=586 inv=false" && tr.Summary().Contains("4 polls, 3 change(s)"), "poll trace: only changes are recorded (hp / invincible over time), with seconds and a summary");
+        Check(!PollTrace.FromStep(null).Active && !PollTrace.FromStep(null).Add(0, Poll(1, true)), "poll trace: without a trace spec nothing is recorded");
+    }
+
     public static int Run() {
         _failures = 0;
+        DyingChecks();
         var tmp = Path.Combine(Path.GetTempPath(), "harness-engage-selftest-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(tmp);
         var oldOverride = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");

@@ -567,7 +567,9 @@ internal static class PlanGen {
                     // defeatCriteria.noDeathEvent (Voltvyrm: ends in 'Open Arena', isDead stays false): only the boss_death_follow event checks are skipped; the end-state checks stay.
                     ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true ? "true" : "false"
                 }, null, 180000, "pairs");
-                if ((b["partners"] as JsonArray)?.FirstOrDefault()?.ToString() is { Length: > 0 } partner) s3["vars"]!["partnerName"] = partner;
+                // Every further living body of the fight (up to 3: partnerName, partnerName2, partnerName3) is hit and awaited like the boss itself.
+                var partnerNames = (b["partners"] as JsonArray)?.Select(n => n?.ToString() ?? "").Where(n => n.Length > 0).Take(3).ToList() ?? [];
+                for (var pi = 0; pi < partnerNames.Count; pi++) s3["vars"]![pi == 0 ? "partnerName" : $"partnerName{pi + 1}"] = partnerNames[pi];
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
                 // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
                 var endStates = new List<string>();
