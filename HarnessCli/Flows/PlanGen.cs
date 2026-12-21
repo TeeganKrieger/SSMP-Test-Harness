@@ -449,7 +449,7 @@ internal static class PlanGen {
     /// <summary>
     /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-4.
     /// Options: --pairs, --slots, --killers nonhost,scenehost, --bosses-only id,id, --area A,B (substring of the area), --dlc-only, --no-dlc, --no-minibosses,
-    /// --include-slow, --include-guesses, --reset-encountered, --start-at ID, --order area|file, --bosses FILE.
+    /// --start-only (boss-start steps only), --no-restore (omit the boss-restore cleanup step), --include-slow, --include-guesses, --reset-encountered, --start-at ID, --order area|file, --bosses FILE.
     /// </summary>
     private static JsonObject BossMatrix(Args a) {
         var file = BossFile(a) ?? throw new CliError("bosses.json not found (--bosses FILE; shipped as data/bosses.json)");
@@ -583,7 +583,13 @@ internal static class PlanGen {
 
                 s4["always"] = true;
                 s1["notes"] = string.Join(" | ", new[] { (string?) b["notes"] }.Concat((b["prerequisites"] as JsonArray ?? []).Select(p => p?.ToString())).Where(x => !string.IsNullOrEmpty(x)));
-                foreach (var s in new[] { s1, s2, s3, s4 }) { s["ledgerUnit"] = unitId; steps.Add(s); }
+                // --start-only: only the start step of each group (no hp sync / defeat / restore); --no-restore: no restore ("always" cleanup) step.
+                var startOnly = a.Flag("start-only");
+                var noRestore = startOnly || a.Flag("no-restore");
+                foreach (var s in new[] { s1, s2, s3, s4 }) {
+                    if ((startOnly && s != s1) || (noRestore && s == s4)) continue;
+                    s["ledgerUnit"] = unitId; steps.Add(s);
+                }
                 s4["ledgerRole"] = "cleanup";
                 }));
             }
