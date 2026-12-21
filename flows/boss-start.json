@@ -26,7 +26,7 @@
 // restore=true (default): repeatable starts, see the comment before the load step (PlayerData/SceneData/FSM fresh snapshot, per game
 // session; restoreFsmMatch = FSM paths that are put back, others are only listed; restore=false disables).
 // {bossId} (bosses.json id; recipe name) and engage=true|false/engageMs: the engage step after entering (see below).
-// requiredFlags (reqTrue1-4 / reqFalse1-2 = personal bool PlayerData names set on {on} = the scene host before the load; sceneHostApproach = label for the log; boss-restore reverts them from the snapshot).
+// requiredFlags (reqTrue1-4 / reqFalse1-3 = personal bool PlayerData names set on {on} = the scene host before the load; sceneHostApproach = label for the log; boss-restore reverts them from the snapshot).
 // Afterwards: `harness flow boss-restore` (and `harness call NAME hero/godmode '{"on":false}'`).
 // Poke FSMs: `harness call NAME fsm/send '{"match":"Battle Scene","fsm":"<fsm>","event":"<EVENT>"}'`.
 {
@@ -36,11 +36,11 @@
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
               "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}", "arenaX": "${arenaX}", "arenaY": "${arenaY}", "arenaMinX": "${arenaMinX}", "arenaMaxX": "${arenaMaxX}",
-              "bossId": "${bossId}", "reqTrue1": "${reqTrue1}", "reqTrue2": "${reqTrue2}", "reqTrue3": "${reqTrue3}", "reqTrue4": "${reqTrue4}", "reqFalse1": "${reqFalse1}", "reqFalse2": "${reqFalse2}", "sceneHostApproach": "${sceneHostApproach}", "engage": "${engage}", "engageMs": "${engageMs}", "resetEntities": "${resetEntities}", "quests": "${quests}" },
+              "bossId": "${bossId}", "reqTrue1": "${reqTrue1}", "reqTrue2": "${reqTrue2}", "reqTrue3": "${reqTrue3}", "reqTrue4": "${reqTrue4}", "reqFalse1": "${reqFalse1}", "reqFalse2": "${reqFalse2}", "reqFalse3": "${reqFalse3}", "sceneHostApproach": "${sceneHostApproach}", "engage": "${engage}", "engageMs": "${engageMs}", "resetEntities": "${resetEntities}", "quests": "${quests}" },
   "vars": { "admin": "", "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "true",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
             "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1", "arenaX": "", "arenaY": "", "arenaMinX": "", "arenaMaxX": "",
-            "bossId": "", "reqTrue1": "", "reqTrue2": "", "reqTrue3": "", "reqTrue4": "", "reqFalse1": "", "reqFalse2": "", "sceneHostApproach": "default", "engage": "true", "engageMs": "60000", "resetEntities": "true", "quests": "" },
+            "bossId": "", "reqTrue1": "", "reqTrue2": "", "reqTrue3": "", "reqTrue4": "", "reqFalse1": "", "reqFalse2": "", "reqFalse3": "", "sceneHostApproach": "default", "engage": "true", "engageMs": "60000", "resetEntities": "true", "quests": "" },
   "steps": [
     // Server-admin instance: /worlddata and other server commands need the server's admin (the instance that HOSTS the server). With one shared server and pooled pairs
     // {on} is the pair's host, which is a plain client for pair B: pass {admin}=<server host instance>. Default: {on}.
@@ -67,8 +67,8 @@
       "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "left": "${param.quests}", "op": "truthy" } ], "args": { "snapshot": "boss-start", "names": "${param.quests}" } },
     // DURABLE original values (Flows/Originals.cs, boss-originals/<instance>.json in the report dir): every flag/item this start may change, recorded BEFORE the first change.
     // First writer wins: after an aborted run the journal still holds the true original (the 'boss-start' snapshot above would already hold the changed value). boss-restore puts them back and verifies.
-    { "do": "originals", "on": "${param.on}", "action": "record", "tag": "boss-start ${param.bossId}", "flags": [ "${param.defeatedFlag}", "${param.encounteredFlag}", "blackThreadWorld", "${param.reqTrue1}", "${param.reqTrue2}", "${param.reqTrue3}", "${param.reqTrue4}", "${param.reqFalse1}", "${param.reqFalse2}" ], "items": [ "${${param._}ds}|${param.resetId}" ] },
-    { "do": "originals", "on": "${param.otherInstance}", "action": "record", "if": "${param.otherInstance}", "tag": "boss-start ${param.bossId}", "flags": [ "${param.defeatedFlag}", "${param.encounteredFlag}", "blackThreadWorld", "${param.reqTrue1}", "${param.reqTrue2}", "${param.reqTrue3}", "${param.reqTrue4}", "${param.reqFalse1}", "${param.reqFalse2}" ], "items": [ "${${param._}ds}|${param.resetId}" ] },
+    { "do": "originals", "on": "${param.on}", "action": "record", "tag": "boss-start ${param.bossId}", "flags": [ "${param.defeatedFlag}", "${param.encounteredFlag}", "blackThreadWorld", "${param.reqTrue1}", "${param.reqTrue2}", "${param.reqTrue3}", "${param.reqTrue4}", "${param.reqFalse1}", "${param.reqFalse2}", "${param.reqFalse3}" ], "items": [ "${${param._}ds}|${param.resetId}" ] },
+    { "do": "originals", "on": "${param.otherInstance}", "action": "record", "if": "${param.otherInstance}", "tag": "boss-start ${param.bossId}", "flags": [ "${param.defeatedFlag}", "${param.encounteredFlag}", "blackThreadWorld", "${param.reqTrue1}", "${param.reqTrue2}", "${param.reqTrue3}", "${param.reqTrue4}", "${param.reqFalse1}", "${param.reqFalse2}", "${param.reqFalse3}" ], "items": [ "${${param._}ds}|${param.resetId}" ] },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: blackThreadWorld before",
       "args": { "names": ["blackThreadWorld"] }, "print": "result.values", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: world = normal",
@@ -81,7 +81,7 @@
       "if": [ { "left": "${param.god}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "on": true }, "optional": true },
     // Arena prerequisites on the scene host's save (bosses.json requiredFlags, PERSONAL bool flags only): the arena stays inactive when the scene host's local story flags do not satisfy it
     // (pc-a = 100% save: plasmifiedzango, savagebeastfly, firstsinner ...). Before-values are printed; the snapshot above is what boss-restore puts back (playerdata/restore), the undo log records the old values too.
-    { "do": "log", "message": "scene host approach (${param.bossId}): ${param.sceneHostApproach}; scene host = ${param.on}; requiredFlags true: ${param.reqTrue1} ${param.reqTrue2} ${param.reqTrue3} ${param.reqTrue4}, false: ${param.reqFalse1} ${param.reqFalse2}" },
+    { "do": "log", "message": "scene host approach (${param.bossId}): ${param.sceneHostApproach}; scene host = ${param.on}; requiredFlags true: ${param.reqTrue1} ${param.reqTrue2} ${param.reqTrue3} ${param.reqTrue4}, false: ${param.reqFalse1} ${param.reqFalse2} ${param.reqFalse3}" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: required flag ${param.reqTrue1} before (restored by boss-restore)", "if": "${param.reqTrue1}", "args": { "names": [ "${param.reqTrue1}" ] }, "print": "result.values", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: required flag ${param.reqTrue1} = true (scene host save satisfies the arena)", "if": "${param.reqTrue1}", "args": { "values": { "${param.reqTrue1}": true } }, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: required flag ${param.reqTrue2} before (restored by boss-restore)", "if": "${param.reqTrue2}", "args": { "names": [ "${param.reqTrue2}" ] }, "print": "result.values", "optional": true },
@@ -94,6 +94,8 @@
     { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: required flag ${param.reqFalse1} = false (scene host save satisfies the arena)", "if": "${param.reqFalse1}", "args": { "values": { "${param.reqFalse1}": false } }, "print": "result" },
     { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: required flag ${param.reqFalse2} before (restored by boss-restore)", "if": "${param.reqFalse2}", "args": { "names": [ "${param.reqFalse2}" ] }, "print": "result.values", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: required flag ${param.reqFalse2} = false (scene host save satisfies the arena)", "if": "${param.reqFalse2}", "args": { "values": { "${param.reqFalse2}": false } }, "print": "result" },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/get", "name": "${param.on}: required flag ${param.reqFalse3} before (restored by boss-restore)", "if": "${param.reqFalse3}", "args": { "names": [ "${param.reqFalse3}" ] }, "print": "result.values", "optional": true },
+    { "do": "call", "on": "${param.on}", "command": "playerdata/set", "name": "${param.on}: required flag ${param.reqFalse3} = false (scene host save satisfies the arena)", "if": "${param.reqFalse3}", "args": { "values": { "${param.reqFalse3}": false } }, "print": "result" },
     // Server-side reset (SSMP /worlddata), then the same locally on both.
     { "id": "${param._}reset", "do": "call", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: player name",
       "if": { "left": "${param.serverReset}", "value": "true" }, "saveAs": "${param._}me" },

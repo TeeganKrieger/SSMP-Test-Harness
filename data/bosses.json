@@ -336,7 +336,12 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "encounteredLace1Grotto / encounteredLaceBlastedBridge are earlier encounters (no fight). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); likely the same scene-host-flag gating, not isolated (not yet re-run with a slot 3/4 host). | s20 analysis (slot 3 host): Bone_East_12 loads with the whole \"Boss Scene\" subtree (Lace Boss1, Battle Scene, Battle Gates, Silkflies) INACTIVE, so no trigger can start it. defeatedLace1 was reset (server+local); encounteredLace1/Grotto/BlastedBridge stay true and world flag blackThreadWorld was set false. Gating test of the Boss Scene root is not readable offline: inspect with `go/find` + `reflect/get` on the inactive Boss Scene root and its parent components (PlayerDataBoolTest/PlayerDataTest), or try --reset-encountered (resets encounteredLace1) and battleSceneIds=[Battle Scene] (Bone_East_12|Battle Scene exists in SceneData)."
+   "notes": "encounteredLace1Grotto / encounteredLaceBlastedBridge are earlier encounters (no fight). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); likely the same scene-host-flag gating, not isolated (not yet re-run with a slot 3/4 host). | s20 analysis (slot 3 host): Bone_East_12 loads with the whole \"Boss Scene\" subtree (Lace Boss1, Battle Scene, Battle Gates, Silkflies) INACTIVE, so no trigger can start it. defeatedLace1 was reset (server+local); encounteredLace1/Grotto/BlastedBridge stay true and world flag blackThreadWorld was set false. Gating test of the Boss Scene root is not readable offline: inspect with `go/find` + `reflect/get` on the inactive Boss Scene root and its parent components (PlayerDataBoolTest/PlayerDataTest), or try --reset-encountered (resets encounteredLace1) and battleSceneIds=[Battle Scene] (Bone_East_12|Battle Scene exists in SceneData). | s24b SOLVED: Boss Scene has 4 DeactivateIfPlayerdataTrue (defeatedLace1, laceLeftDocks, encounteredLace1Grotto, visitedCitadel); with all false on the scene host the fight engages, death and flag reach the client.",
+   "requiredFlags": {
+    "laceLeftDocks": false,
+    "encounteredLace1Grotto": false,
+    "visitedCitadel": false
+   }
   },
   {
    "id": "gurr",
@@ -2198,7 +2203,13 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Garmond Fighter",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "noDeathEvent": true,
+    "controlStates": [
+     "Death NPC"
+    ],
+    "hpZeroOnOther": true
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [],
@@ -2207,9 +2218,11 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "no defeated flag (garmondLibraryDefeatedHornet means Garmond won). The fight runs without a flag check. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host. | s20 analysis: Library_09 loads with the whole chain \"Black Thread States/Normal World/Scene Control/Garmond Scene/Garmond Fighter\" (+ Victory/Defeated/Citadel Library NPC) INACTIVE; no Battle/Boss Scene objects. The garmondLibrary* quest flags are personal and all false on slots 1-4 (garmondInLibrary only true on slot 1). requiredFlags sets garmondInLibrary/Seen/Met/Offered=true on the scene host (reverted by boss-restore); INFERRED from the flag names, unverified. The fight may also need the Offered dialogue accepted at the NPC (hero/act interact) instead of a walk-in. | s23 X3: PARTIAL trigger (garmondInLibrary + position); the fight itself is not reached.",
+   "notes": "no defeated flag (garmondLibraryDefeatedHornet means Garmond won). The fight runs without a flag check. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host. | s20 analysis: Library_09 loads with the whole chain \"Black Thread States/Normal World/Scene Control/Garmond Scene/Garmond Fighter\" (+ Victory/Defeated/Citadel Library NPC) INACTIVE; no Battle/Boss Scene objects. The garmondLibrary* quest flags are personal and all false on slots 1-4 (garmondInLibrary only true on slot 1). requiredFlags sets garmondInLibrary/Seen/Met/Offered=true on the scene host (reverted by boss-restore); INFERRED from the flag names, unverified. The fight may also need the Offered dialogue accepted at the NPC (hero/act interact) instead of a walk-in. | s23 X3: PARTIAL trigger (garmondInLibrary + position); the fight itself is not reached. | s24b SOLVED: the scene also needs garmondInEnclave=false and garmondWillAidInForumBattle=false; the fight ends in Control state Death NPC with hp<=0, never isDead (he survives as an NPC).",
    "requiredFlags": {
-    "garmondInLibrary": true
+    "garmondInLibrary": true,
+    "garmondInEnclave": false,
+    "garmondWillAidInForumBattle": false
    },
    "trigger": {
     "flags": {
@@ -2224,7 +2237,7 @@
     "why": "s23 X3 (observed, NOT solved): Library_09 'Garmond Scene' is inactive until garmondInLibrary=true; with it set and the hero at (75,14) (Start Range centre x 75.05) the Control goes to 'Start Garmond' and 'Garmond Fighter' is active (fightActive) but its Control FSM sits in 'Cit NPC' (Citadel NPC dialogue state), never the fight. garmondLibrarySeen=true selects the Citadel REMEET path (so Seen/Met/Offered are no longer required). blackThreadWorld=true + garmondFinalQuestReady=false spawned no Garmond at all.",
     "open": "what makes the Fighter leave 'Cit NPC' (maybe the dialogue: hero/act interact on 'Citadel Library NPC', not tried). Dumps: dumps/garmond-*.json of s23."
    },
-   "triggerStatus": "partial"
+   "triggerStatus": "solved"
   },
   {
    "id": "tormentedtrobbio",
@@ -2337,7 +2350,10 @@
    "blockers": [],
    "ssmpGaps": [],
    "notes": "s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. Trobbio depends on variant flags of the scene host save (exact flags not isolated). | s20 analysis (slot 3 host, bB2): Library_13 loaded with \"Grand Stage Scene/Boss Scene Trobbio\" and all its FSM objects INACTIVE and only \"Boss Scene TormentedTrobbio\" active (Tormented Trobbio already in Trobbio Rise/Fly, i.e. the other variant is fighting by itself); the entity named Trobbio is inactive (Control \"Trobbio Ready 2\"). At 17:06 (pair A, pc-a) both subtrees were active and the walk engaged it. The activation test of Boss Scene Trobbio is not readable offline; locally defeatedTrobbio was already false before the reset on pair B, so the test is not that flag alone (candidates: defeatedTormentedTrobbio/encounteredTormentedTrobbio on the host, or the server world value OR-merged back). Cheap check: `reflect/get` the components of the inactive Boss Scene Trobbio root and its parent. Workaround to try: also reset defeatedTormentedTrobbio (run with --reset-encountered after adding it to encounteredFlags) or run trobbio on the pair-A host (slot 1/2) where it engaged. | s23 X3: SOLVED, no recipe change: both defeated flags must be false at the scene load (requiredFlags).",
-   "preferSceneHost": ["slot:3", "slot:4"],
+   "preferSceneHost": [
+    "slot:3",
+    "slot:4"
+   ],
    "requiredFlags": {
     "defeatedTrobbio": false,
     "defeatedTormentedTrobbio": false

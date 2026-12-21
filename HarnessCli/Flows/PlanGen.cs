@@ -614,7 +614,7 @@ internal static class PlanGen {
                 var reqF = (b["requiredFlags"] as JsonObject ?? []).Where(kv => (bool?) kv.Value == false).Select(kv => kv.Key).ToList();
                 if (reqT.Count > 0 || reqF.Count > 0) {
                     for (var k = 0; k < Math.Min(4, reqT.Count); k++) s1["vars"]![$"reqTrue{k + 1}"] = reqT[k];
-                    for (var k = 0; k < Math.Min(2, reqF.Count); k++) s1["vars"]![$"reqFalse{k + 1}"] = reqF[k];
+                    for (var k = 0; k < Math.Min(3, reqF.Count); k++) s1["vars"]![$"reqFalse{k + 1}"] = reqF[k];
                     approach = (approach == "default" ? "" : approach + " + ") + "requiredFlags:" + string.Join(",", reqT.Select(x => x + "=true").Concat(reqF.Select(x => x + "=false")));
                 }
 
