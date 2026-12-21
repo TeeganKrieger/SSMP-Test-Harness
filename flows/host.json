@@ -1,5 +1,5 @@
 // Reusable flow: host SSMP in this game through the multiplayer menu's Host-button path and pick a save slot.
-//   harness flow host [--instance NAME] [--var slot=1] [--var username=NAME (default: the instance's own SSMP settings name)] [--var port=26960] [--var fullSync=true]
+//   harness flow host [--instance NAME] [--var slot=1] [--var newGame=true (the slot is EMPTY: start a new game in it; refused for a slot with a save)] [--var skipCutscene=false (do not skip the opening, a person plays it)] [--var username=NAME (default: the instance's own SSMP settings name)] [--var port=26960] [--var fullSync=true]
 // to-main-menu -> open-multiplayer -> ssmp/host path=ui (SSMP's Host handler: save folder gating, its slot selection)
 // -> wait until connected and hosting -> get-controllable (cutscenes, bind prompt, bench) -> verify.
 {
@@ -7,9 +7,9 @@
   "description": "From anywhere: main menu, multiplayer menu, host SSMP on save slot {slot}; ends in gameplay, hero controllable.",
   "params": {
     "on": "game", "slot": "${slot}", "username": "${username}", "port": "${port}", "fullSync": "${fullSync}",
-    "importAnswer": "${importAnswer}"
+    "importAnswer": "${importAnswer}", "newGame": "${newGame}", "skipCutscene": "${skipCutscene}", "cutsceneTimeoutMs": "${cutsceneTimeoutMs}"
   },
-  "vars": { "slot": 1, "username": "", "port": 26960, "fullSync": null, "importAnswer": "skip" },
+  "vars": { "slot": 1, "username": "", "port": 26960, "fullSync": null, "importAnswer": "skip", "newGame": false, "skipCutscene": true, "cutsceneTimeoutMs": 900000 },
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
@@ -17,13 +17,24 @@
     { "do": "call", "on": "${param.on}", "command": "ssmp/host", "name": "${param.on}: host SSMP on slot ${param.slot}",
       "args": {
         "path": "ui", "slot": "${param.slot}", "username": "${param.username}", "port": "${param.port}",
-        "fullSync": "${param.fullSync}", "wait": true
+        "fullSync": "${param.fullSync}", "newGame": "${param.newGame}", "wait": true
       }, "timeoutMs": 120000 },
     { "do": "waitFor", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: connected and hosting",
       "until": [ { "path": "result.connected", "value": true }, { "path": "result.hostingServer", "value": true } ],
       "timeoutMs": 120000, "intervalMs": 1000 },
     // An empty slot starts a new game (opening cutscene, Tut_01 bind prompt): get through it.
-    { "include": "get-controllable.json", "with": { "on": "${param.on}" } },
+    { "include": "get-controllable.json", "if": { "left": "${param.skipCutscene}", "op": "ne", "value": "false" }, "with": { "on": "${param.on}" } },
+    // skipCutscene=false (a person plays the host: manual-session): the harness presses nothing; wait, without a time limit that matters, until the
+    // opening cutscene and the bind prompt are done by hand and the hero accepts input.
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: opening cutscene and bind prompt done by hand (hero controllable)",
+      "if": { "left": "${param.skipCutscene}", "value": "false" },
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" },
+        { "path": "result.hero", "op": "exists" },
+        { "path": "result.game.isInSceneTransition", "value": false },
+        { "path": "result.hero.acceptingInput", "value": true }
+      ], "timeoutMs": "${param.cutsceneTimeoutMs}", "intervalMs": 1000 },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hosting, in gameplay",
       "until": [
         { "path": "result.game.gameState", "value": "PLAYING" },

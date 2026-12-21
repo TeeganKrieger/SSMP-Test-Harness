@@ -815,6 +815,9 @@ public static class Program {
             "ensure-usernames" => await Flows.Usernames.RunFlow(backend, vars, output),
             "save-snapshot" => await Flows.SaveSnapshots.RunSnapshot(backend, vars, instance ?? "", output),
             "save-restore" => await Flows.SaveSnapshots.RunRestore(backend, vars, instance ?? "", output),
+            "save-empty-slot" => await Flows.SaveEmptySlot.Run(backend, vars, instance ?? "", output),
+            "manual-session" => await new Flows.ManualSession(backend, vars, output).Start(),
+            "manual-session-end" => await new Flows.ManualSession(backend, vars, output).End(),
             "save-diff" => await new Flows.SaveDiff(backend, vars, instance ?? "", output).Run(),
             _ => null
         };

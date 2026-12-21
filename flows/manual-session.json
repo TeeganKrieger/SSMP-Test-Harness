@@ -1,0 +1,19 @@
+// Built-in flow (HarnessCli/Flows/ManualSession.cs): a play session where a PERSON plays the host and an AI companion plays the client, both on fresh saves, both windowed.
+// Order: verified snapshot of every slot -> save-empty-slot for the two slots (nothing deleted) -> display/window windowed on both -> host (new game) + join (new game)
+// -> wait until both heroes are controllable in the same room -> god mode / time scale / injected inputs / fps cap / difficulty / overlay label off -> print what is ready,
+// write <report dir>/manual-session.json. The live watch and the companion are NOT started here (start them afterwards; they can read the state file).
+// Both instances must be at the main menu (or --var toMainMenu=true). Slot 1 (copy of the 100% save) is refused unless --var allowSlot1=true.
+//   harness flow manual-session [--var host=pc-a --var client=pc-a-2 --var hostSlot=3 --var clientSlot=4 --var snapshot=before-manual1]
+//                               [--var hostOpening=play (the person plays the opening cutscene; default: skipped)] [--var width=1280 --var height=720 --var windowed=false]
+//                               [--var hostUsername=NAME --var clientUsername=NAME --var port=26960 --var resetDifficulty=false --var toMainMenu=true --var force=true]
+{
+  "name": "manual-session",
+  "builtin": "manual-session",
+  "multiInstance": true,
+  "description": "Manual play session: person = host, companion = client, fresh saves in two empty slots, both windowed, both controllable in the first room.",
+  "vars": {
+    "host": "pc-a", "client": "pc-a-2", "hostSlot": "3", "clientSlot": "4", "snapshot": "", "allowSlot1": "false", "hostOpening": "skip",
+    "windowed": "true", "width": "1280", "height": "720", "hostUsername": "", "clientUsername": "", "port": "26960",
+    "resetDifficulty": "true", "toMainMenu": "false", "force": "false", "readyTimeoutMs": "120000", "hostOpeningTimeoutMs": "1800000"
+  }
+}

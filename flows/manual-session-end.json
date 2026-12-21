@@ -1,0 +1,11 @@
+// Built-in flow (HarnessCli/Flows/ManualSession.cs): end of a manual session. The client leaves (to-main-menu) and its window is released; the host's game is LEFT ALONE
+// unless --var leaveHost=true (then it goes to the main menu too and its window is released). Slots: restore=true puts them back from the session's snapshot (needs every instance
+// at the main menu, so leaveHost=true unless the host is already there); without it the exact restore command is printed. Defaults come from <report dir>/manual-session.json.
+//   harness flow manual-session-end [--var leaveHost=true] [--var restore=true] [--var snapshot=NAME --var hostSlot=3 --var clientSlot=4]
+{
+  "name": "manual-session-end",
+  "builtin": "manual-session-end",
+  "multiInstance": true,
+  "description": "End the manual session: client leaves, host left alone unless leaveHost, slots restored with restore=true.",
+  "vars": { "host": "", "client": "", "hostSlot": "", "clientSlot": "", "snapshot": "", "leaveHost": "false", "restore": "false" }
+}

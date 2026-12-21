@@ -39,6 +39,20 @@ public static class SaveSnapshots {
         return r;
     }
 
+    /// <summary>State of every connected instance as the restore / empty-slot pre-flight sees it.</summary>
+    public static async Task<List<string>> IdleBlockers(IHarnessBackend backend) {
+        var states = new List<InstanceState>();
+        foreach (var other in await Hx.Connected(backend)) {
+            var st = await Hx.Call(backend, other, "status", null, 15000);
+            if (!Hx.Ok(st)) { states.Add(new InstanceState(other, null, null, null, null)); continue; }
+            var g = Hx.R(st)?["game"];
+            var s = Hx.R(st)?["ssmp"];
+            states.Add(new InstanceState(other, (string?) g?["gameState"], (bool?) g?["isInSceneTransition"], (bool?) s?["connected"], (bool?) s?["hostingServer"]));
+        }
+
+        return RestoreBlockers(states);
+    }
+
     private static async Task<string?> PickInstance(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string flowInstance) {
         var connected = await Hx.Connected(backend);
         var want = Hx.Var(vars, "instance", flowInstance);
@@ -87,24 +101,49 @@ public static class SaveSnapshots {
         if (inst == null) return Fail(output, "no connected instance to run save/restore-snapshot on (give --var instance=NAME)");
 
         // every connected instance must be idle at the main menu: a game that is playing can write its slot at any time
-        var states = new List<InstanceState>();
-        foreach (var other in await Hx.Connected(backend)) {
-            var st = await Hx.Call(backend, other, "status", null, 15000);
-            if (!Hx.Ok(st)) { states.Add(new InstanceState(other, null, null, null, null)); continue; }
-            var g = Hx.R(st)?["game"];
-            var s = Hx.R(st)?["ssmp"];
-            states.Add(new InstanceState(other, (string?) g?["gameState"], (bool?) g?["isInSceneTransition"], (bool?) s?["connected"], (bool?) s?["hostingServer"]));
-        }
-
-        var blockers = RestoreBlockers(states);
+        var blockers = await IdleBlockers(backend);
         if (blockers.Count > 0) return Fail(output, "restore refused, not every instance is idle at the main menu (use the to-main-menu flow first): " + string.Join("; ", blockers));
         var args = new JsonObject { ["name"] = name, ["slots"] = new JsonArray(slots.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["dryRun"] = Hx.BoolVar(vars, "dryRun", false) };
+        if (Hx.BoolVar(vars, "moveExtra", false)) args["moveExtra"] = true;
         var r = await Hx.Call(backend, inst, "save/restore-snapshot", args, 120000);
         if (!Hx.Ok(r)) return Fail(output, $"save/restore-snapshot on {inst}: {Hx.Err(r)}");
         var res = Hx.R(r);
-        output.WriteLine($"restore '{name}' slots {string.Join(",", slots)} by {inst}: backup {res?["backup"] ?? "(none)"}, verified {res?["verified"]}, left in place {res?["leftInPlace"]?.ToJsonString()}");
+        output.WriteLine($"restore '{name}' slots {string.Join(",", slots)} by {inst}: backup {res?["backup"] ?? "(none)"}, verified {res?["verified"]}, left in place {res?["leftInPlace"]?.ToJsonString()}{(res?["movedExtra"] is JsonArray me ? $", moved away {me.Count} extra file(s) to {res["extraDir"]}" : "")}");
         if ((bool?) res?["verified"] != true) return Fail(output, "restore did not verify: " + res?.ToJsonString());
         FlowContext.Result.Evidence = $"restored {name} slots {string.Join(",", slots)}; backup {res?["backup"]}";
+        return 0;
+    }
+}
+
+public static class SaveEmptySlot {
+    /// <summary>The refusal for a slot list, null = fine. Slot 1 (a copy of the 100% save) only with the explicit allowSlot1.</summary>
+    public static string? Check(string? slotsText, bool allowSlot1, out List<int> slots) {
+        slots = new List<int>();
+        var parsed = SaveSnapshots.ParseSlots(slotsText);
+        if (parsed == null) return $"slots '{slotsText}' is not a list of numbers";
+        var err = SaveSnapshotPolicy.CheckEmptySlots(parsed, allowSlot1, out var ordered);
+        slots = ordered;
+        return err;
+    }
+
+    /// <summary>save-empty-slot: --var slots=3,4 [--var allowSlot1=true] [--var dryRun=true] [--var instance=pc-a].</summary>
+    public static async Task<int> Run(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string flowInstance, TextWriter output) {
+        var err = Check(Hx.Var(vars, "slots"), Hx.BoolVar(vars, "allowSlot1", false), out var slots);
+        if (err != null) { output.WriteLine("FAILED: " + err); FlowContext.Result.Issues.Add(err); FlowContext.Result.Evidence = err; return 1; }
+        var inst = Hx.Var(vars, "instance", flowInstance.Length > 0 ? flowInstance : "pc-a");
+        var blockers = await SaveSnapshots.IdleBlockers(backend);
+        if (blockers.Count > 0) {
+            var msg = "empty-slot refused, not every instance is idle at the main menu (use the to-main-menu flow first): " + string.Join("; ", blockers);
+            output.WriteLine("FAILED: " + msg); FlowContext.Result.Issues.Add(msg); FlowContext.Result.Evidence = msg;
+            return 1;
+        }
+
+        var args = new JsonObject { ["slots"] = new JsonArray(slots.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["allowSlot1"] = Hx.BoolVar(vars, "allowSlot1", false), ["dryRun"] = Hx.BoolVar(vars, "dryRun", false) };
+        var r = await Hx.Call(backend, inst, "save/empty-slot", args, 120000);
+        if (!Hx.Ok(r)) { var msg = $"save/empty-slot on {inst}: {Hx.Err(r)}"; output.WriteLine("FAILED: " + msg); FlowContext.Result.Issues.Add(msg); FlowContext.Result.Evidence = msg; return 1; }
+        var res = Hx.R(r);
+        output.WriteLine($"empty-slot {string.Join(",", slots)} on {inst}: snapshot {res?["snapshot"] ?? "(none: nothing to move)"}, moved to {res?["movedTo"] ?? "(nowhere)"}, emptied {res?["emptiedSlots"]?.ToJsonString()}, already empty {res?["alreadyEmpty"]?.ToJsonString()}");
+        FlowContext.Result.Evidence = $"emptied slots {res?["emptiedSlots"]?.ToJsonString()}; snapshot {res?["snapshot"]}";
         return 0;
     }
 }

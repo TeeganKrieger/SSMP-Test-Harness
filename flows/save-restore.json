@@ -1,11 +1,13 @@
 // Built-in flow (HarnessCli/Flows/SaveSnapshots.cs): put a snapshot's slot files back (plugin command save/restore-snapshot).
 // Refused unless EVERY connected instance is at the main menu and not connected to / hosting an SSMP server (run to-main-menu on each first).
 // slots is required (no default); only the slots named are touched; the current files are copied to a pre-restore-* snapshot first.
-//   harness flow save-restore --var name=boss-ready --var slots=2,3,4 [--var dryRun=true]
+//   harness flow save-restore --var name=boss-ready --var slots=2,3,4 [--var dryRun=true] [--var moveExtra=true]
+// moveExtra=true: files of the slot that the snapshot does not hold (a new game's files after save-empty-slot) are MOVED to replaced/extra-* (never deleted),
+// and a slot the snapshot recorded as empty is accepted: the way back after a manual session.
 {
   "name": "save-restore",
   "builtin": "save-restore",
   "multiInstance": true,
   "description": "Restore multiplayer save slots from a snapshot (main menu only, sha256 verified, pre-restore backup).",
-  "vars": { "name": "", "slots": "", "dryRun": "false", "instance": "" }
+  "vars": { "name": "", "slots": "", "dryRun": "false", "moveExtra": "false", "instance": "" }
 }
