@@ -144,7 +144,10 @@ internal sealed class Session {
                 // no daemon info: provenance without the plugin commit
             }
 
-            _prov = new Provenance(GitChangeSource.Locate(a.Option("ssmp-repo"))?.Head ?? (string?) _plan["tier"]?["ssmpHead"], SSMPTestHarness.Shared.BuildInfo.Commit, plugin, name + " " + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm"));
+            var (ssmpBuild, ssmpWarn) = await ResolveSsmpBuild(backend);
+            if (ssmpWarn != null) output.WriteLine("WARNING: " + ssmpWarn);
+            output.WriteLine($"SSMP build under test (from the running instances, not the repo checkout): {ssmpBuild}");
+            _prov = new Provenance(ssmpBuild, SSMPTestHarness.Shared.BuildInfo.Commit, plugin, name + " " + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm"));
         }
 
         foreach (var st1 in steps) if ((string?) st1["ledgerUnit"] is { } lu) { if (!_unitSteps.TryGetValue(lu, out var l)) _unitSteps[lu] = l = []; l.Add((string) st1["id"]!); }
@@ -199,6 +202,39 @@ internal sealed class Session {
         await OverlayLabel.Flush();
         if (_exitCode == 3) return 3;
         return ((JsonObject) _state["steps"]!).Any(kv => (string?) kv.Value?["status"] is "fail" or "timeout" or "error") ? 1 : 0;
+    }
+
+    /// <summary>
+    /// The SSMP commit the plan's instances run: the plugin's hello (AssemblyInformationalVersion), else the kit the daemon's launcher says is deployed for the
+    /// instance's profile, else unknown. Never the repo HEAD (the checkout can be ahead of or unrelated to what was deployed).
+    /// </summary>
+    private async Task<(string Value, string? Warning)> ResolveSsmpBuild(IHarnessBackend backend) {
+        var names = (_plan["instances"] as JsonArray)?.Select(n => n?.ToString()).OfType<string>().Distinct().ToList() ?? [];
+        var per = new Dictionary<string, string?>();
+        JsonArray hellos = [];
+        try { hellos = await backend.Instances(); } catch (Exception e) when (e is HttpRequestException or HubException) { /* unknown below */ }
+        if (names.Count == 0) names = hellos.OfType<JsonObject>().Select(i => (string?) i["instance"]).OfType<string>().ToList();
+        foreach (var n in names) per[n] = SsmpBuild.CommitOf((string?) hellos.OfType<JsonObject>().FirstOrDefault(i => (string?) i["instance"] == n)?["hello"]?["ssmpInformationalVersion"]);
+        if (per.Values.Any(v => v == null) && backend is HarnessCli.Client.HttpBackend) { // (in-process/fake backends: no launcher to ask)
+            try {
+                using var client = new PcClient(_daemonUrl);
+                foreach (var l in ((JsonArray) (await client.Get("api/launcher"))["launchers"]!).OfType<JsonObject>()) {
+                    var plugins = (l["status"]?["plugins"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+                    var insts = (l["status"]?["instances"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+                    foreach (var n in names.Where(n => per[n] == null)) {
+                        var inst = insts.FirstOrDefault(i => string.Equals((string?) i["name"], n, StringComparison.OrdinalIgnoreCase));
+                        if (inst == null) continue;
+                        var prof = (string?) inst["profile"];
+                        var plug = plugins.FirstOrDefault(p => string.Equals((string?) p["profile"], prof, StringComparison.OrdinalIgnoreCase)) ?? (plugins.Count == 1 ? plugins[0] : null);
+                        per[n] = SsmpBuild.CommitOfKit((string?) plug?["kit"]);
+                    }
+                }
+            } catch (Exception e) when (e is HttpRequestException or HubException or CliError or InvalidCastException or NullReferenceException) {
+                // no launcher info: the instances stay unknown
+            }
+        }
+
+        return SsmpBuild.Combine(per);
     }
 
     private JsonObject JsonSerializeVars() {

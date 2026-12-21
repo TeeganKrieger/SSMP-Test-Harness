@@ -50,6 +50,7 @@ public static class Program {
               auto-recovery (/unstick, to-main-menu, mark instance dead), save-integrity checkpoints, one-line-per-step
               console output and a final .md/.json report. Exit 0 all passed, 1 failures, 3 default saves changed.
           harness ledger show [unit|kind|glob] | stale [kind] | reset <unit|glob>|--all   [--ssmp-repo DIR]
+          harness ledger fix-provenance --session-since UTC --session-until UTC --from COMMIT --to COMMIT [--dry-run]   (rewrites the stored SSMP commit of results in the window; backup + atomic write)
               Results ledger (~/.local/state/ssmp-harness/ledger.json): what passed/failed, at which commits, and what is stale.
           harness gen-plan <entity-matrix|boss-matrix|world-matrix|bringup> [--tier quick|normal|full] [options]
               Generate session plans (see README "Comprehensive validation"); common: --pairs A:B,C:D --out FILE.

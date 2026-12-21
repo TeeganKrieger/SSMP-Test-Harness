@@ -27,6 +27,9 @@ internal static class TierSelfTest {
             Selection(tmp);
             Mechanisms();
             GitIntegration(tmp);
+            PairBSafety(tmp);
+            Killers(tmp);
+            SsmpBuildProvenance(tmp);
         } catch (Exception e) {
             Check(false, "tier selftest threw " + e);
         } finally {
@@ -221,5 +224,125 @@ internal static class TierSelfTest {
         ledger.Record(new UnitOutcome { Id = "entity:Fly", Name = "Fly", Pass = false, DurationMs = 3000 }, prov with { Ssmp = head });
         Check(Plan("normal").SequenceEqual(["Fly"]), "gen-plan normal: re-passed at the new HEAD skips Bug, last-failed Fly runs again");
         Check(Plan("quick", "--types", "Bug,Fly").Length >= 1, "gen-plan quick: a smoke set is planned");
+    }
+
+    private static IEnumerable<(string path, string key, string value)> Leaves(JsonNode? n, string path = "") {
+        switch (n) {
+            case JsonObject o:
+                foreach (var (k, v) in o) foreach (var l in Leaves(v, path + "/" + k)) yield return l;
+                break;
+            case JsonArray arr:
+                for (var i = 0; i < arr.Count; i++) foreach (var l in Leaves(arr[i], path + "/" + i)) yield return l;
+                break;
+            case JsonValue v:
+                yield return (path, path[(path.LastIndexOf('/') + 1)..], v.ToString());
+                break;
+        }
+    }
+
+    private static string DataFile(string name) => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "data", name));
+
+    /// <summary>
+    /// Save safety: a plan for pair B alone (pc-a-3:pc-a-4) must use slots 3/4 and port 26961 in EVERY step (slot 1 is the personal 100% save copy),
+    /// never mention pair A's instances, for every plan kind, topology and bring-up mode (whole generated plans are scanned, not only the bring-up steps).
+    /// </summary>
+    private static void PairBSafety(string tmp) {
+        var cf = Path.Combine(tmp, "pb-census.json");
+        JsonObject Ent(string n, string type) => new() { ["name"] = n, ["baseName"] = n, ["type"] = type, ["active"] = true, ["isDead"] = false, ["registered"] = true, ["path"] = n };
+        JsonObject Scene(string name, long ms, params JsonObject[] e) => new() { ["scene"] = name, ["status"] = "ok", ["gate"] = "left1", ["ms"] = ms, ["entities"] = new JsonArray(e.Select(x => (JsonNode) x).ToArray()), ["items"] = new JsonArray() };
+        File.WriteAllText(cf, new JsonObject { ["scenes"] = new JsonObject { ["A_01"] = Scene("A_01", 1000, Ent("Bug", "Bug"), Ent("Fly", "Fly")) } }.ToJsonString());
+        var sd = Path.Combine(tmp, "pb-save-data.json");
+        var items = string.Join(",", Enumerable.Range(0, 7).Select(i => $"{{\"Key\":{{\"id\":\"It {i}\",\"sceneName\":\"S{i % 3}\"}},\"Value\":{{\"Sync\":true,\"Class\":\"{(i % 2 == 0 ? "world" : "personal")}\"}}}}"));
+        File.WriteAllText(sd, "{\"playerData\":{\"A\":{\"Sync\":true,\"VarType\":\"System.Boolean\",\"Class\":\"world\"},\"B\":{\"Sync\":true,\"VarType\":\"System.Int32\",\"Class\":\"personal\"}},\"persistentBoolItems\":[" + items + "],\"persistentIntItems\":[],\"geoRocks\":[]}");
+        var ledger = Path.Combine(tmp, "pb-ledger.json");
+        var bosses = DataFile("bosses.json");
+        var slotKeys = new HashSet<string> { "slot", "hostSlot", "clientSlot", "rejoinSlot", "slots" };
+        var stdout = Console.Out;
+        foreach (var kind in new[] { "bringup", "entity-matrix", "boss-matrix", "world-matrix" })
+        foreach (var topo in new[] { "shared", "per-pair" })
+        foreach (var noBring in new[] { false, true })
+        foreach (var pairs in new[] { "pc-a-3:pc-a-4", "pc-a:pc-a-2" }) {
+            var pb = pairs == "pc-a-3:pc-a-4";
+            if (kind == "bringup" && noBring) continue;
+            var outp = Path.Combine(tmp, $"pb-{kind}-{topo}-{noBring}-{(pb ? "B" : "A")}.json");
+            var args = new List<string> { kind, "--pairs", pairs, "--topology", topo, "--out", outp, "--tier", "full", "--ledger", ledger };
+            if (noBring) args.Add("--no-bringup");
+            if (kind == "entity-matrix") args.AddRange(["--census", cf]);
+            if (kind == "boss-matrix") args.AddRange(["--bosses", bosses, "--bosses-only", "mossmother,lastjudge"]);
+            if (kind == "world-matrix") args.AddRange(["--save-data", sd]);
+            if (kind == "boss-matrix" && !File.Exists(bosses)) continue;
+            Console.SetOut(TextWriter.Null);
+            try { PlanGen.Command(new Args(args.ToArray())); } finally { Console.SetOut(stdout); }
+            var plan = JsonNode.Parse(File.ReadAllText(outp))!;
+            var want = pb ? (slots: new[] { "3", "4" }, port: "26961", foreign: new[] { "pc-a", "pc-a-2" }) : (slots: new[] { "1", "2" }, port: "26960", foreign: new[] { "pc-a-3", "pc-a-4" });
+            var bad = new List<string>();
+            var seenSlots = new HashSet<string>();
+            var ports = new HashSet<string>();
+            foreach (var (path, key, value) in Leaves(plan)) {
+                if (value.StartsWith("${", StringComparison.Ordinal) && (slotKeys.Contains(key) || key == "port")) continue; // pool variable: checked where the pool defines it
+                if (slotKeys.Contains(key) && key != "slots") { seenSlots.Add(value); if (!want.slots.Contains(value)) bad.Add($"{path}={value}"); }
+                else if (key == "slots") { foreach (var v in value.Split(',')) if (!want.slots.Contains(v)) bad.Add($"{path}={value}"); }
+                else if (key == "port") { ports.Add(value); if (value != want.port) bad.Add($"{path}={value}"); }
+                else if (key == "admin" && noBring && topo == "shared") continue; // --no-bringup + shared: the admin of an EXISTING session is pc-a by design (AdminOf), not a slot/port
+                else if (path.StartsWith("/steps", StringComparison.Ordinal) || path.StartsWith("/rebring", StringComparison.Ordinal) || path.StartsWith("/pools", StringComparison.Ordinal)) {
+                    foreach (var tok in value.Split(',', StringSplitOptions.TrimEntries)) if (want.foreign.Contains(tok)) bad.Add($"{path}={value}");
+                    if (path.EndsWith("/instance", StringComparison.Ordinal) && want.foreign.Contains(value)) bad.Add($"{path}={value}");
+                }
+            }
+
+            var hasBring = !noBring || kind is "boss-matrix";
+            var vacuous = kind != "entity-matrix" && !noBring && !(seenSlots.Contains(want.slots[0]) && seenSlots.Contains(want.slots[1]) && ports.Contains(want.port));
+            Check(bad.Count == 0 && !vacuous, $"gen-plan {kind} --pairs {pairs} --topology {topo}{(noBring ? " --no-bringup" : "")}: every slot is {string.Join("/", want.slots)} and every port {want.port} in the whole plan" + (bad.Count > 0 ? " BAD: " + string.Join("; ", bad.Take(5)) : vacuous ? " (nothing to check: no slots/port in the plan)" : ""));
+            _ = hasBring;
+        }
+
+        Check(PlanGen.DefaultSlot("pc-a-3", 0) == "3" && PlanGen.DefaultSlot("pc-a-4", 1) == "4" && PlanGen.DefaultSlot("pc-a", 0) == "1" && PlanGen.DefaultSlot("other", 2) == "3", "default slots follow the instance name (pc-a-3 = 3), else the position");
+    }
+
+    private static void Killers(string tmp) {
+        var bosses = DataFile("bosses.json");
+        if (!File.Exists(bosses)) return;
+        var outp = Path.Combine(tmp, "killers.json");
+        var stdout = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try { PlanGen.Command(new Args(["boss-matrix", "--out", outp, "--bosses", bosses, "--bosses-only", "mossmother", "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--killers", "host,client,nonhost,scenehost"])); } finally { Console.SetOut(stdout); }
+        var defeats = (JsonNode.Parse(File.ReadAllText(outp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-defeat-shared").ToList();
+        Check(defeats.Select(x => (string?) x["vars"]!["killer"]).OrderBy(x => x).SequenceEqual(["client", "host", "nonhost", "scenehost"]) && defeats.All(x => ((string) x["id"]!).Contains("-" + (string) x["vars"]!["killer"]! + "-")),
+            "gen-plan boss-matrix --killers host,client,nonhost,scenehost: each killer is passed as it is (host and client are not turned into nonhost)");
+        var refused = false;
+        try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", outp, "--bosses", bosses, "--no-bringup", "--killers", "hots"])); } catch (UsageException) { refused = true; } finally { Console.SetOut(stdout); }
+        Check(refused, "gen-plan boss-matrix: an unknown killer name is refused");
+    }
+
+    /// <summary>The ledger records the SSMP build the instances run (never the repo HEAD); fix-provenance corrects stored entries.</summary>
+    private static void SsmpBuildProvenance(string tmp) {
+        Check(SsmpBuild.CommitOf("0.3.2.0+b0a4f80") == "b0a4f80" && SsmpBuild.CommitOf("0.3.2.0+b0a4f80-dirty") == "b0a4f80-dirty" && SsmpBuild.CommitOf("0.3.2.0") == null && SsmpBuild.CommitOf(null) == null && SsmpBuild.CommitOf("0.3.2.0+") == null, "ssmp build: commit parsed from AssemblyInformationalVersion (dirty kept, none -> null)");
+        Check(SsmpBuild.CommitOfKit("ssmp-test-kit-4809358-abc1234") == "4809358" && SsmpBuild.CommitOfKit("ssmp-test-kit-4809358-abc1234.zip") == "4809358" && SsmpBuild.CommitOfKit("ssmp-test-kit-latest.zip") == null && SsmpBuild.CommitOfKit(null) == null, "ssmp build: fallback commit from the deployed kit name");
+        var (v1, w1) = SsmpBuild.Combine(new Dictionary<string, string?> { ["a"] = "4809358", ["b"] = "4809358" });
+        var (v2, w2) = SsmpBuild.Combine(new Dictionary<string, string?> { ["a"] = null, ["b"] = null });
+        var (v3, w3) = SsmpBuild.Combine(new Dictionary<string, string?> { ["a"] = "4809358", ["b"] = "f26ccd4" });
+        var (v4, w4) = SsmpBuild.Combine(new Dictionary<string, string?> { ["a"] = "4809358", ["b"] = null });
+        Check(v1 == "4809358" && w1 == null && v2 == "unknown" && w2 != null && v3 == "mixed:4809358,f26ccd4" && w3 != null && v4.StartsWith("mixed:") && w4 != null, "ssmp build: same commit on all instances / unknown / different builds (mixed + warning)");
+        var areas = CodeAreas.Parse(new JsonObject { ["kinds"] = new JsonObject { ["entity"] = new JsonObject { ["globs"] = new JsonArray("SSMP/Game/**") } } });
+        var src = new FakeSource("h", new Dictionary<string, List<string>?> { ["unknown"] = [], ["mixed:a,b"] = [], ["abc1234-dirty"] = [], ["abc1234"] = [] });
+        Check(areas.Check("entity:X", "unknown", src).Stale && areas.Check("entity:X", "mixed:a,b", src).Stale && areas.Check("entity:X", "abc1234-dirty", src).Stale && !areas.Check("entity:X", "abc1234", src).Stale, "ssmp build: unknown / mixed / dirty passes are stale, a clean commit without relevant changes is not");
+
+        var lp = Path.Combine(tmp, "fix.json");
+        var store = LedgerStore.Open(lp);
+        var t0 = new DateTime(2026, 12, 21, 1, 0, 0, DateTimeKind.Utc);
+        UnitOutcome O(string id) => new() { Id = id, Name = id, Pass = true, DurationMs = 1, Evidence = "ok", Checks = new JsonArray() };
+        store.Record(O("entity:Old"), new Provenance("f26ccd4d23", "h", "p", "s21"), t0.AddHours(-10));
+        store.Record(O("entity:In"), new Provenance("f26ccd4d23", "h", "p", "s22"), t0.AddHours(1));
+        store.Record(O("entity:In2"), new Provenance("aaaaaaa", "h", "p", "s22"), t0.AddHours(1));
+        store.Record(O("entity:Late"), new Provenance("f26ccd4d23", "h", "p", "s23"), t0.AddHours(30));
+        var before = File.ReadAllText(lp);
+        var dry = store.FixProvenance(t0, t0.AddHours(5), "f26ccd4", "4809358", true);
+        Check(dry.Entries == 1 && File.ReadAllText(lp) == before && !Directory.GetFiles(tmp, "fix.json.bak-*").Any(), "ledger fix-provenance --dry-run: counts, changes nothing");
+        var real = store.FixProvenance(t0, t0.AddHours(5), "f26ccd4", "4809358", false);
+        var after = LedgerStore.Open(lp);
+        Check(real.Entries == 1 && real.Backup != null && File.ReadAllText(real.Backup) == before
+            && (string?) after.Get("entity:In")!["ssmp"] == "4809358" && (string?) after.Get("entity:In")!["lastPass"]!["ssmp"] == "4809358" && (string?) after.Get("entity:In")!["history"]![0]!["ssmp"] == "4809358"
+            && (string?) after.Get("entity:Old")!["ssmp"] == "f26ccd4d23" && (string?) after.Get("entity:Late")!["ssmp"] == "f26ccd4d23" && (string?) after.Get("entity:In2")!["ssmp"] == "aaaaaaa"
+            && !Directory.GetFiles(tmp, "fix.json.*.tmp").Any(), "ledger fix-provenance: only entries in the window with the old commit change (unit, lastPass, history); backup holds the original; no temp file left");
     }
 }

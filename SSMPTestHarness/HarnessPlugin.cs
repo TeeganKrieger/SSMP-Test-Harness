@@ -138,6 +138,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         ["unityVersion"] = Application.unityVersion,
         ["ssmpPresent"] = Ssmp.Present,
         ["ssmpVersion"] = Ssmp.Version,
+        ["ssmpInformationalVersion"] = Ssmp.InformationalVersion,
         ["machine"] = Environment.MachineName,
         ["pid"] = SafePid()
     };

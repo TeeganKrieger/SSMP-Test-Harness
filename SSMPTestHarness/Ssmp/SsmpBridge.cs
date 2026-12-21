@@ -32,6 +32,19 @@ internal sealed class SsmpBridge {
     public string? Version =>
         Chainloader.PluginInfos.TryGetValue(SsmpGuid, out var info) ? info.Metadata.Version.ToString() : null;
 
+    /// <summary>AssemblyInformationalVersion of the SSMP assembly ("0.3.2.0+b0a4f80", "-dirty" appended for uncommitted builds; builds before SSMP b0a4f80 have no "+commit").</summary>
+    public string? InformationalVersion {
+        get {
+            try {
+                if (!Chainloader.PluginInfos.TryGetValue(SsmpGuid, out var info)) return null;
+                var asm = info.Instance?.GetType().Assembly;
+                return asm?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            } catch {
+                return null;
+            }
+        }
+    }
+
     // Reflection helpers -------------------------------------------------------------------------------------------
 
     private static object? Get(object? target, string member) {
@@ -105,7 +118,7 @@ internal sealed class SsmpBridge {
 
     public JObject Status() {
         var status = new JObject {
-            ["present"] = Present, ["version"] = Version, ["connected"] = false, ["hostingServer"] = false,
+            ["present"] = Present, ["version"] = Version, ["informationalVersion"] = InformationalVersion, ["connected"] = false, ["hostingServer"] = false,
             ["saveFolder"] = null, ["multiplayerMenuOpen"] = false
         };
         if (!Present) return status;

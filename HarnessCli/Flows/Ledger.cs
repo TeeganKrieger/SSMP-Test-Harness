@@ -29,6 +29,43 @@ public sealed class UnitOutcome {
 /// <summary>Where a result came from: SSMP repo commit under test, harness (CLI) build, plugin build, session name.</summary>
 internal sealed record Provenance(string? Ssmp, string? Harness, string? Plugin, string? Session);
 
+/// <summary>
+/// Which SSMP build the game instances really run. Sources, best first: the plugin's own report (AssemblyInformationalVersion "0.3.2.0+b0a4f80[-dirty]"),
+/// else the deployed kit name (ssmp-test-kit-&lt;ssmp&gt;-&lt;harness&gt;), else "unknown". Never the HEAD of the SSMP checkout: that is not what ran.
+/// </summary>
+internal static class SsmpBuild {
+    public const string Unknown = "unknown";
+    public const string MixedPrefix = "mixed:";
+    private static readonly Regex KitRe = new(@"ssmp-test-kit-(?<ssmp>[0-9a-f]+)-[0-9a-f]+", RegexOptions.CultureInvariant);
+
+    /// <summary>"0.3.2.0+b0a4f80-dirty" -> "b0a4f80-dirty"; no "+commit" part -> null.</summary>
+    public static string? CommitOf(string? informationalVersion) {
+        if (string.IsNullOrWhiteSpace(informationalVersion)) return null;
+        var i = informationalVersion.IndexOf('+');
+        if (i < 0) return null;
+        var m = Regex.Match(informationalVersion[(i + 1)..].Trim(), @"^[0-9a-fA-F]{4,40}(-dirty)?");
+        return m.Success ? m.Value.ToLowerInvariant() : null;
+    }
+
+    /// <summary>"ssmp-test-kit-4809358-abc1234(.zip)" -> "4809358"; anything else (also the "latest" alias) -> null.</summary>
+    public static string? CommitOfKit(string? kit) => kit != null && KitRe.Match(kit) is { Success: true } m ? m.Groups["ssmp"].Value : null;
+
+    /// <summary>One value for the ledger from the per-instance commits (null = unresolved): all equal -> it; none -> "unknown"; otherwise "mixed:a,b" plus a warning.</summary>
+    public static (string Value, string? Warning) Combine(IReadOnlyDictionary<string, string?> perInstance) {
+        var vals = perInstance.Values.Select(v => string.IsNullOrEmpty(v) ? Unknown : v).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        if (vals.Count == 0) return (Unknown, "no instance to ask for its SSMP build: recorded as unknown (stale for the tiers)");
+        if (vals.Count == 1) return (vals[0], vals[0] == Unknown ? "SSMP build of the instances unknown (no commit in the plugin report, kit not known): recorded as unknown (stale for the tiers)" : null);
+        return (MixedPrefix + string.Join(",", vals), "instances run DIFFERENT SSMP builds (" + string.Join(", ", perInstance.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={(string.IsNullOrEmpty(kv.Value) ? Unknown : kv.Value)}")) + "): recorded as " + MixedPrefix + string.Join(",", vals));
+    }
+
+    /// <summary>A recorded value that does not name one clean commit: never counts as "already tested".</summary>
+    public static string? NotACommit(string? v) =>
+        string.IsNullOrEmpty(v) ? "no SSMP commit recorded with the pass" :
+        v == Unknown ? "the SSMP build of the pass was unknown" :
+        v.StartsWith(MixedPrefix, StringComparison.Ordinal) ? "the pass ran on instances with different SSMP builds" :
+        v.EndsWith("-dirty", StringComparison.Ordinal) ? $"the pass ran on a dirty build ({v}): uncommitted changes cannot be diffed" : null;
+}
+
 /// <summary>Shipped data files (data/*.json) with the usual override directory.</summary>
 internal static class DataFiles {
     public static string? Find(string name, string? explicitPath = null) {
@@ -185,6 +222,37 @@ internal sealed class LedgerStore {
         Hx.WriteAtomic(Path, _doc.ToJsonString(Json.Pretty));
     }
 
+    /// <summary>
+    /// Rewrites the SSMP commit of results recorded in [since, until] (UTC) from <paramref name="from"/> to <paramref name="to"/> (prefix match either way, since the ledger holds
+    /// 10-char and builds 7-char commits): unit "ssmp", "lastPass.ssmp" when that pass is in the window, history entries in the window. Entries outside the window are untouched.
+    /// Backup (ledger.json.bak-&lt;utc&gt;) first, then atomic write, all under the cross-process lock.
+    /// </summary>
+    public (int Entries, int Fields, string? Backup, List<string> Lines) FixProvenance(DateTime since, DateTime until, string from, string to, bool dryRun) {
+        lock (_lock) using (FileLock()) {
+            if (File.Exists(Path)) _doc = Read();
+            bool Match(string? v) => !string.IsNullOrEmpty(v) && (v.StartsWith(from, StringComparison.OrdinalIgnoreCase) || from.StartsWith(v, StringComparison.OrdinalIgnoreCase));
+            bool InWindow(string? at) => DateTime.TryParse(at, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t) && t >= since && t <= until;
+            var lines = new List<string>();
+            int entries = 0, fields = 0;
+            foreach (var (id, u) in Units.Select(kv => (kv.Key, (JsonObject) kv.Value!)).ToList()) {
+                var n = 0;
+                if (InWindow((string?) u["at"]) && Match((string?) u["ssmp"])) { u["ssmp"] = to; n++; }
+                if (u["lastPass"] is JsonObject lp && InWindow((string?) lp["at"]) && Match((string?) lp["ssmp"])) { lp["ssmp"] = to; n++; }
+                foreach (var h in (u["history"] as JsonArray ?? []).OfType<JsonObject>())
+                    if (InWindow((string?) h["at"]) && Match((string?) h["ssmp"])) { h["ssmp"] = to; n++; }
+                if (n > 0) { entries++; fields += n; lines.Add($"  {id}: {n} field(s)"); }
+            }
+
+            string? backup = null;
+            if (!dryRun && fields > 0) {
+                if (File.Exists(Path)) { backup = Path + ".bak-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmssfff"); File.Copy(Path, backup, false); }
+                Write();
+            }
+
+            return (entries, fields, backup, lines);
+        }
+    }
+
     /// <summary>Removes units: exact id, "kind:*" / prefix wildcard, or "*" for all. Returns how many.</summary>
     public int Reset(string spec) {
         lock (_lock) using (FileLock()) {
@@ -291,7 +359,7 @@ internal sealed class CodeAreas {
         var kind = LedgerStore.KindOf(unitId);
         var id = unitId.Contains(':') ? unitId[(unitId.IndexOf(':') + 1)..] : unitId;
         if (!_kinds.TryGetValue(kind, out var area)) return (true, $"no code-area mapping for kind '{kind}'");
-        if (string.IsNullOrEmpty(passedCommit)) return (true, "no SSMP commit recorded with the pass");
+        if (SsmpBuild.NotACommit(passedCommit) is { } bad) return (true, bad);
         if (src == null) return (true, "SSMP repo not found: cannot tell what changed");
         var changed = src.ChangedFiles(passedCommit);
         if (changed == null) return (true, $"cannot diff {passedCommit}..HEAD (unknown commit?)");
@@ -419,8 +487,20 @@ internal static class LedgerCommand {
                 Console.WriteLine($"ledger reset {spec}: {ledger.Reset(spec)} unit(s) removed ({ledger.Path})");
                 return 0;
             }
-            default: throw new UsageException("ledger needs show [unit|kind] | stale [kind] | reset <unit|glob>|--all");
+            case "fix-provenance": return FixProvenance(a, ledger);
+            default: throw new UsageException("ledger needs show [unit|kind] | stale [kind] | reset <unit|glob>|--all | fix-provenance --session-since UTC --session-until UTC --from COMMIT --to COMMIT [--dry-run]");
         }
+    }
+
+    private static int FixProvenance(Args a, LedgerStore ledger) {
+        string Need(string k) => a.Option(k) ?? throw new UsageException($"ledger fix-provenance needs --{k}");
+        if (!DateTime.TryParse(Need("session-since"), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var since)
+            || !DateTime.TryParse(Need("session-until"), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var until))
+            throw new UsageException("--session-since / --session-until must be UTC timestamps (2026-12-21T01:00:00Z)");
+        var res = ledger.FixProvenance(since, until, Need("from"), Need("to"), a.Flag("dry-run"));
+        foreach (var l in res.Lines) Console.WriteLine(l);
+        Console.WriteLine($"{(a.Flag("dry-run") ? "would change" : "changed")} {res.Entries} unit(s) ({res.Fields} field(s)) with a result in {since:u}..{until:u} from ssmp {a.Option("from")} to {a.Option("to")}{(res.Backup != null ? "; backup " + res.Backup : "")}");
+        return 0;
     }
 
     private static string Short(string? iso) => iso == null ? "-" : iso[..Math.Min(16, iso.Length)].Replace('T', ' ');
