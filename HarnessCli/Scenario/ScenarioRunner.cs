@@ -732,7 +732,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             if (failures.Count == 0) {
                 if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
                 return StepOutcome.Pass(last, message: $"after {attempts} attempt(s)" +
-                                                       (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : ""));
+                                                       (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + (ProbeSummary(actions) is { Length: > 0 } ps ? $" [{ps}]" : ""));
             }
 
             if (sw.ElapsedMilliseconds + interval > timeout) break;
@@ -749,7 +749,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
         if (trace.Active) last["trace"] = trace.ToJson();
         return StepOutcome.Fail($"condition not met within {timeout} ms ({attempts} attempts" +
-                                (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + ")" + (trace.Active ? "; " + trace.Summary() : ""), failures, last);
+                                (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + ")" + (ProbeSummary(actions) is { Length: > 0 } ps2 ? $" [{ps2}]" : "") + (trace.Active ? "; " + trace.Summary() : ""), failures, last);
     }
 
     /// <summary>
@@ -802,6 +802,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                 _ => throw new ScenarioException("meanwhile.when must be an assertion or an array of assertions")
             };
             if (Check(subject, when).Count > 0) continue;
+            // "every": ms: this entry runs at most once per that interval (measured from its previous run in this step).
+            if (IntOf(entry["every"], 0) is > 0 and var every && actions.OfType<JsonObject>().LastOrDefault(x => (int?) x["entry"] == index)?["atUtc"] is { } lastAt
+                && DateTime.TryParse((string?) lastAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out var lastRun) && (DateTime.UtcNow - lastRun.ToUniversalTime()).TotalMilliseconds < every) continue;
             var target = (string?) entry["on"] ?? defaultTarget;
             var call = new JsonObject {
                 ["command"] = entry["command"]?.DeepClone() ?? throw new ScenarioException("meanwhile entry needs 'command'"),
@@ -810,15 +813,37 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             };
             var resp = await Call(target, call);
             var label = (string?) entry["name"] ?? $"{target} {entry["command"]}";
-            actions.Add(new JsonObject {
+            var action = new JsonObject {
                 ["entry"] = index, ["action"] = label, ["ok"] = (bool?) resp["ok"] == true, ["error"] = resp["error"]?.DeepClone(),
-                ["result"] = Truncate(resp["result"]?.DeepClone())
-            });
+                ["result"] = Truncate(resp["result"]?.DeepClone()), ["atUtc"] = DateTime.UtcNow.ToString("o")
+            };
+            // "probe": true: an evidence hit sent while the target only looks immune; what it really took off is recorded (appliedDamage, else hpBefore - hpAfter).
+            if ((bool?) entry["probe"] == true) {
+                action["probe"] = true;
+                action["applied"] = ProbeApplied(resp["result"]);
+            }
+
+            actions.Add(action);
             if (options.Verbose) output.WriteLine($"         meanwhile: {label}{((bool?) resp["ok"] == true ? "" : " (failed)")}");
             return true;
         }
 
         return false;
+    }
+
+    /// <summary>Damage a probe hit really applied: result.appliedDamage, else hpBefore - hpAfter; null when the result has neither.</summary>
+    public static double? ProbeApplied(JsonNode? result) {
+        if (HarnessCli.Flows.Hx.Num(result?["appliedDamage"]) is { } a) return a;
+        var b = HarnessCli.Flows.Hx.Num(result?["hpBefore"]); var af = HarnessCli.Flows.Hx.Num(result?["hpAfter"]);
+        return b != null && af != null ? b - af : null;
+    }
+
+    /// <summary>"3 probe hit(s) while the target looked invincible, 2 applied damage" for the step message; empty when no probe ran.</summary>
+    public static string ProbeSummary(JsonArray actions) {
+        var probes = actions.OfType<JsonObject>().Where(x => (bool?) x["probe"] == true).ToList();
+        if (probes.Count == 0) return "";
+        var applied = probes.Count(x => (x["applied"]?.GetValue<double>() ?? 0) > 0);
+        return $"{probes.Count} probe hit(s) while it looked invincible, {applied} applied damage" + (applied == 0 ? " (immune in the game's own gate)" : applied == probes.Count ? " (the invincible flag did not block)" : "");
     }
 
     private long ResolveSince(JsonObject step) {
@@ -942,7 +967,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var results = new JsonArray();
         foreach (var t in Targets(step)) {
             var inst = ResolveInstance(t);
-            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct);
+            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct, (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
             foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > {inst}: {l}");
             results.Add(r);
         }
@@ -956,7 +981,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         foreach (var n in step["endStates"] as JsonArray ?? []) if (n?.ToString() is { Length: > 0 } es && es != "__none__") ends.Add(es);
         var observe = ResolveInstance((string?) step["on"] ?? throw new ScenarioException("dyingPhase needs on"));
         var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
-        var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct);
+        var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct,
+            step["finisher"]?.ToString() == "true", (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 

@@ -459,12 +459,10 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
                 var killCheck = KillJudge.KillCheck(outc, Client);
                 checks.Add(killCheck);
                 // Corpses per kill on both players: a result only where the host itself leaves one.
-                await Task.Delay(1500, FlowContext.Ct);
-                var cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpsePos.Item1, corpsePos.Item2);
-                if (cH.Count == 0) { await Task.Delay(2500, FlowContext.Ct); cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpsePos.Item1, corpsePos.Item2); }
-                var cC = Corpses.NewNear(corpsesBeforeC, await Corpses.Snapshot(backend, Client), corpsePos.Item1, corpsePos.Item2);
-                var (cPass, cDetail, cInfo) = Corpses.Judge(cH.Count, cC.Count, Host, Client);
-                checks.Add(new Check("corpses", cPass, cDetail + (cH.Count + cC.Count > 0 ? $" [host: {string.Join(", ", cH.Select(o => o.Path))}; client: {string.Join(", ", cC.Select(o => o.Path))}]" : ""), cInfo));
+                var obs = await Corpses.Observe(backend, Host, Client, corpsesBeforeH, corpsesBeforeC, corpsePos.Item1, corpsePos.Item2, ct: FlowContext.Ct);
+                foreach (var (cName, cPass, cDetail, cInfo) in Corpses.Judge(obs, Host, Client)) checks.Add(new Check(cName, cPass, cDetail, cInfo));
+                var cH = obs.Host;
+                var cC = obs.Client;
                 info["corpses"] = new JsonObject { ["host"] = cH.Count, ["client"] = cC.Count };
                 // No repeated death / revival.
                 await Task.Delay(3000, FlowContext.Ct);

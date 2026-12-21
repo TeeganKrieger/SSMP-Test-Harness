@@ -394,13 +394,10 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
 
             // Spawns right after the kill (death effects, summons) belong to this type's window.
             if (t.Killed) {
-                await Task.Delay(postKillMs, FlowContext.Ct);
-                // Corpses per kill on both players (a result only where the host itself leaves one); a corpse can appear a little after the death, so look again once when the host has none yet.
-                var cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpseX, corpseY);
-                if (cH.Count == 0) { await Task.Delay(2500, FlowContext.Ct); cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpseX, corpseY); }
-                var cC = Corpses.NewNear(corpsesBeforeC, await Corpses.Snapshot(backend, Client), corpseX, corpseY);
-                var (cPass, cDetail, cInfo) = Corpses.Judge(cH.Count, cC.Count, Host, Client);
-                t.Checks.Add(new Check("corpses", cPass, cDetail + (cH.Count + cC.Count > 0 ? $" [host: {string.Join(", ", cH.Select(o => o.Path))}; client: {string.Join(", ", cC.Select(o => o.Path))}]" : ""), cInfo));
+                await Task.Delay(Math.Max(0, postKillMs - 1500), FlowContext.Ct);
+                // Corpses per kill on both players (a result only where the host itself leaves one): looks at 0.3 / 0.8 / 1.5 s (+ a late one when the host has none), positions on both sides.
+                var obs = await Corpses.Observe(backend, Host, Client, corpsesBeforeH, corpsesBeforeC, corpseX, corpseY, ct: FlowContext.Ct);
+                foreach (var (cName, cPass, cDetail, cInfo) in Corpses.Judge(obs, Host, Client)) t.Checks.Add(new Check(cName, cPass, cDetail, cInfo));
             }
             if (parity != null) t.Parity = await parity.Stop(Host, Client);
             // Did anything leave the scene (a kill can trigger a transition)? Then the remaining types are re-checked on their own.
