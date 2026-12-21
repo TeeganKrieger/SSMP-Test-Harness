@@ -17,7 +17,10 @@
       "name": "hero into the arena (x 60, floor nearest to the current height) BEFORE the battle starts",
       "args": {
         "x": 60,
-        "snapToFloor": true
+        "y": 10,
+        "snapToFloor": true,
+        "fallbackToY": true,
+        "floorWaitMs": 10000
       }
     },
     {

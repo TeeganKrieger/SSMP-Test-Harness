@@ -2029,6 +2029,7 @@
    "enterY": null,
    "enterWalk": null,
    "arenaX": 60,
+   "arenaY": 10,
    "arenaMinX": 48,
    "arenaMaxX": 75.5,
    "defeatedFlags": [
