@@ -217,6 +217,69 @@ internal static class EngageSelfTest {
             "trobbio: a boss in its end state 'Fanning' needs no unstick events (ZERO HP / STUN / ENTER replayed its whole death)");
     }
 
+    /// <summary>Phantom like: Control cycles; 'Parry Ready' lasts 1.5 s and only a QuickCast press inside it ends the fight; Death Control 'Ready' needs blocked hits to advance the phases.</summary>
+    private sealed class Phantom : IHarnessBackend {
+        public int Reads, Presses, Nudges;
+        public bool Ended;
+        private readonly DateTime _t0 = DateTime.UtcNow;
+        private double Sec => (DateTime.UtcNow - _t0).TotalSeconds;
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        // after 3 blocked hits the Control FSM reaches 'Parry Ready' for 0.5 s (scaled-down window) and ends only when a press landed inside it
+        private double? _readyAt;
+        private string Ctl() {
+            if (Ended) return "Cross Slash";
+            if (Nudges >= 3 && _readyAt == null) _readyAt = Sec;
+            if (_readyAt != null && Sec - _readyAt < 0.5) return "Parry Ready";
+            return _readyAt != null ? "Parry Swipe" : "Clash Cutscene";
+        }
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var res = new JsonObject();
+            if (command == "entities") {
+                Reads++;
+                if (Ended) { res["entities"] = new JsonArray(); return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res }); } // the fight is over: the boss is gone
+                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Phantom", ["path"] = "Boss Scene/Phantom", ["isDead"] = false, ["active"] = true, ["dying"] = true, ["hp"] = -16, ["invincible"] = true, ["controlState"] = Ctl() });
+            } else if (command == "fsm/list") {
+                res["fsms"] = new JsonArray(new JsonObject { ["path"] = "Boss Scene/Phantom", ["fsmName"] = "Control", ["activeState"] = Ctl() },
+                    new JsonObject { ["path"] = "Boss Scene/Phantom", ["fsmName"] = "Death Control", ["activeState"] = "Ready" });
+            } else if (command == "input") { Presses++; if (Ctl() == "Parry Ready") Ended = true; }
+            else if (command == "entities/damage") { Nudges++; if ((bool?) args?["ignoreInvulnerable"] != false) throw new Exception("nudge must be a normal (blocked) hit"); }
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
+        }
+    }
+
+    private static void ParryChecks() {
+        var spec = new Parry.Spec("Parry Ready", NudgeGapMs: 50);
+        var look = new Parry.Look(false, true, true, "Clash Cutscene", "Ready");
+        Check(Parry.Decide(look, spec, 0, 0, null, null) == "nudge" && Parry.Decide(look, spec, 0, 6, null, null) == "wait" && Parry.Decide(look, spec, 0, 0, null, 10) == "wait"
+              && Parry.Decide(look with { Control = "Parry Ready" }, spec, 0, 0, null, null) == "press" && Parry.Decide(look with { Control = "Parry Ready" }, spec, 1, 0, 200, null) == "wait"
+              && Parry.Decide(look with { Control = "Parry Ready" }, spec, 1, 0, 1200, null) == "press" && Parry.Decide(look with { Done = true }, spec, 0, 0, null, null) == "done"
+              && Parry.Decide(look with { Invincible = false }, spec, 0, 0, null, null) == "wait",
+            "parry: press at once in 'Parry Ready' (retry only after a second), blocked hits only while dying + invincible + Death Control 'Ready' (bounded, gap), done when the boss is gone/in an end state");
+        var g = new Phantom();
+        var r = Parry.Run(g, "pc-a", "pc-a", "Phantom", spec, new HashSet<string>(), 6000, _ => { }, CancellationToken.None, 20).GetAwaiter().GetResult();
+        Check((string?) r["outcome"] == "done" && g.Ended && g.Nudges == 3 && g.Presses >= 1, $"parry run: 3 blocked hits, then QuickCast injected inside the 'Parry Ready' window ends the sequence ({g.Presses} press(es), {g.Nudges} hits): {r["summary"]}");
+        var ph = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json")))!["bosses"]!.AsArray().First(b => (string?) b!["id"] == "phantom")!["defeatCriteria"]!["parry"];
+        var flowTxt = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-defeat-shared.json"));
+        Check((string?) ph?["state"] == "Parry Ready" && (string?) ph?["action"] == "QuickCast" && flowTxt.IndexOf("\"do\": \"parry\"", StringComparison.Ordinal) is var pi and > 0 && pi < flowTxt.IndexOf("\"do\": \"dyingPhase\"", StringComparison.Ordinal),
+            "phantom data + flow: defeatCriteria.parry 'Parry Ready'/QuickCast; the parry step runs before the no-hit dying phase");
+        var pd = Path.Combine(Path.GetTempPath(), "parry-plan-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            Console.SetOut(TextWriter.Null);
+            PlanGen.Command(new Args(["boss-matrix", "--out", pd, "--bosses", Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"), "--pairs", "pc-a:pc-a-2", "--no-bringup", "--bosses-only", "phantom,grandmothersilk", "--killers", "host"]));
+        } finally { Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true }); }
+        var plan = JsonNode.Parse(File.ReadAllText(pd))!;
+        var defeat = (plan["steps"] as JsonArray)!.OfType<JsonObject>().First(x => (string?) x["flow"] == "boss-defeat-shared" && (string?) x["vars"]?["bossName"] == "Phantom");
+        var silkStart = (plan["steps"] as JsonArray)!.OfType<JsonObject>().First(x => (string?) x["flow"] == "boss-start" && (string?) x["vars"]?["bossName"] == "Silk Boss");
+        File.Delete(pd);
+        Check((string?) defeat["vars"]!["parryState"] == "Parry Ready" && (string?) defeat["vars"]!["parryAction"] == "QuickCast" && (string?) silkStart["vars"]!["arenaX"] == "20" && (string?) silkStart["vars"]!["arenaMaxX"] == "43.5",
+            "plan: phantom defeat carries parryState/parryAction; grandmothersilk start places both heroes at x 20 (within 16 x-units of the boss, arena check 12..43.5)");
+    }
+
     private static void RequiredFlagOrderChecks() {
         var t = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-start.json"));
         int At(string s) => t.IndexOf(s, StringComparison.Ordinal);
@@ -250,6 +313,7 @@ internal static class EngageSelfTest {
         FinisherChecks();
         TrobbioChecks();
         RequiredFlagOrderChecks();
+        ParryChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");

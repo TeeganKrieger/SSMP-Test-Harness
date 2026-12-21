@@ -153,7 +153,7 @@
    "registered": "registered",
    "entityNameInRegistry": true,
    "inBossRegistry": true,
-   "bossEntityName": "song_golem",
+   "bossEntityName": "SG_head",
    "defeatCriteria": null,
    "exactName": true,
    "summons": [],
@@ -165,7 +165,7 @@
     "scene is a guess (use --include-guesses to plan it)"
    ],
    "ssmpGaps": [],
-   "notes": "\"song_golem\" prefab not in census; Bone_East_08_boss_golem(_rest) matches \"golem\" but that is only a name guess. destroyedSongGolemRock is the rock the golem breaks."
+   "notes": "\"song_golem\" prefab not in census; Bone_East_08_boss_golem(_rest) matches \"golem\" but that is only a name guess. destroyedSongGolemRock is the rock the golem breaks. | s27 OBSERVED (pair B): 0 entities named 'song_golem' in Bone_East_08 (that registry entry has internal_name 'Cogwork Golem', not this boss); the arena scene Bone_East_08_boss_golem was not loaded (loader condition not found; with defeatedSongGolem/encounteredSongGolem false the additive scene was _boss_golem_rest, object 'Boss Scene/Golem_rest/Golem', no HealthManager). INFERRED from SSMP's entity-registry.json: the second FourthChorus entry is base_object_name 'SG_head' (internal_name 'Song Golem', FSMs 'Phase Control', 'Receive Explosion Dmg'): bossEntityName is now 'SG_head', NOT seen live. Live check: load the arena (find the loader condition) and run `entities name=SG_head`."
   },
   {
    "id": "savagebeastfly-marrow",
@@ -1010,7 +1010,7 @@
    "notes": "\"Ant Queen\" = Hunter Queen (registry entity \"Hunter Queen Boss\"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host. | s20 analysis: on slots 1-4 (CompletedRedMemory=true, defeatedAntQueenAfterRedMemory=true) resetting only defeatedAntQueen leaves the arena empty; use karmelita-redmemory there (see its notes).",
    "noArena": true,
    "aliasOf": "karmelita-memory",
-   "noArenaNote": "s23 X3 (INFERRED, not proven): Ant_Queen has no arena objects on the test saves; the Hunter Queen fight exists only in Memory_Ant_Queen (reached through the BG NPC / memory thread; hero/act interact on 'Ant Queen BG NPC' was NOT tried), so karmelita-memory is the real fight."
+   "noArenaNote": "s27 OBSERVED (pair B, plan with --include-guesses --include-no-arena, 4 runs): Ant_Queen has NO 'Hunter Queen Boss' entity (entities count 0, battleSceneActive false, scene host true); the start step failed in 6-9 s at 'engage'. The real fight is karmelita-memory (Memory_Ant_Queen, boss 'Hunter Queen Boss', recipe CHALLENGE). This entry stays unplanned (never counted as passed); the entity name below belongs to the memory fight."
   },
   {
    "id": "karmelita-redmemory",
@@ -1061,7 +1061,7 @@
    "notes": "rematch flag; scene assumed to be the same arena. | s20 analysis: slots 1-4 all have CompletedRedMemory=true, defeatedAntQueen=true AND defeatedAntQueenAfterRedMemory=true. The plain karmelita entry resets only defeatedAntQueen, Ant_Queen then loads with NO Boss Scene/Battle Scene objects and no \"Hunter Queen Boss\" entity (s20 bB2). Working hypothesis: with CompletedRedMemory the arena is keyed on defeatedAntQueenAfterRedMemory, so this entry is the one that can be started on these saves. Promoted from guess to inferred so gen-plan plans it; unverified.",
    "noArena": true,
    "aliasOf": "karmelita-memory",
-   "noArenaNote": "s23 X3 (INFERRED, not proven): same scene Ant_Queen, no arena objects either; see karmelita."
+   "noArenaNote": "s27 OBSERVED (pair B, plan with --include-guesses --include-no-arena, 4 runs): Ant_Queen has NO 'Hunter Queen Boss' entity (entities count 0, battleSceneActive false, scene host true); the start step failed in 6-9 s at 'engage'. The real fight is karmelita-memory (Memory_Ant_Queen, boss 'Hunter Queen Boss', recipe CHALLENGE). This entry stays unplanned (never counted as passed); the entity name below belongs to the memory fight."
   },
   {
    "id": "karmelita-memory",
@@ -2625,7 +2625,13 @@
     "damagePct": 5,
     "hits": 80,
     "timeoutMs": 120000,
-    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit."
+    "note": "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit. s27 live (p2 10a): after hp<=0 the end needs blocked hits (Death Control 'Ready') and a REAL parry: Control 'Parry Ready' is a 1.5 s window listening for QuickCast; the input injected within ~0.4 s -> 'Hornet Parry' -> Cross Slash -> Death Explode, defeatedPhantom true on both (fsm/send PARRY from outside arrives too late: s26). Step 'parry' (Flows/Parry.cs).",
+    "parry": {
+     "state": "Parry Ready",
+     "action": "QuickCast",
+     "nudgeHits": 6,
+     "timeoutMs": 120000
+    }
    },
    "exactName": true,
    "summons": [],
@@ -2841,7 +2847,11 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "final boss; no defeated flag (ending cutscene). encounteredSilk is a story-bundle key. Cradle_03_Destroyed is the Act 3 variant."
+   "notes": "final boss; no defeated flag (ending cutscene). encounteredSilk is a story-bundle key. Cradle_03_Destroyed is the Act 3 variant. | s27 OBSERVED (p2 10b): after boss-start Control waits in 'Drift F' for FINISHED, which fires only when |boss.x - hero.x| < 16 (FloatCompare X Distance < 16; boss at x 27.8, hero at the gate x 2.3 = 25.5 away; the vertical distance does not matter). With the host hero at x 20 / y 133 the FSMs cycled within 2.4 s. arenaX/arenaY (both heroes placed before the fight) = (20, 133), arenaMinX/MaxX = 27.8 -/+ 16 (12..43.5) make boss-start check that. The boss x is the one seen at start; live check: both heroes inside 12..43.5 after the placement.",
+   "arenaX": 20,
+   "arenaY": 133,
+   "arenaMinX": 12,
+   "arenaMaxX": 43.5
   },
   {
    "id": "baytownassault",

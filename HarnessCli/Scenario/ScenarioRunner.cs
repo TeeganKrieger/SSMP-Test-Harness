@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick", "dyingPhase", "originals"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick", "dyingPhase", "parry", "originals"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -550,6 +550,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             "unstick" => await UnstickStep(step),
             // dyingPhase: on (observed: the scene host's real boss), hitOn (killer), bossName, amount, [waitMs=20000], [gapMs=10000], [maxHits=3], [endStates]. Waits WITHOUT hitting, then single hits; see Flows/DyingPhase.cs. Never fails.
             "dyingPhase" => await DyingPhaseStep(step),
+            // parry: on (scene host, observed + QuickCast injected), hitOn (killer), bossName, readyState ('Parry Ready'), [fsm=Control] [action=QuickCast] [pressMs=250] [nudgeFsm='Death Control'] [nudgeState=Ready] [nudgeHits=6] [timeoutMs=120000] [endStates]. See Flows/Parry.cs. Never fails.
+            "parry" => await ParryStep(step),
             // originals: on, action=record|restore, [flags=[PlayerData names]], [items=["Scene|id"]], [tag]. Durable original values of what a boss test changes (Flows/Originals.cs); restore FAILS when a value is not back.
             "originals" => await OriginalsStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
@@ -993,6 +995,19 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
         var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct,
             step["finisher"]?.ToString() == "true", (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
+        return StepOutcome.Pass(r, null, (string?) r["summary"]);
+    }
+
+    private async Task<StepOutcome> ParryStep(JsonObject step) {
+        var name = (string?) step["bossName"] ?? throw new ScenarioException("parry needs bossName");
+        var observe = ResolveInstance((string?) step["on"] ?? throw new ScenarioException("parry needs on"));
+        var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
+        var ends = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var n in step["endStates"] as JsonArray ?? []) if (n?.ToString() is { Length: > 0 } es && es != "__none__") ends.Add(es);
+        string Str(string k, string d) => step[k]?.ToString() is { Length: > 0 } v && v != "__none__" ? v : d;
+        var spec = new Flows.Parry.Spec(Str("readyState", "Parry Ready"), Str("fsm", "Control"), Str("action", "QuickCast"), IntOf(step["pressMs"], 250), 1000, IntOf(step["maxPresses"], 6),
+            Str("nudgeFsm", "Death Control"), Str("nudgeState", "Ready"), IntOf(step["nudgeHits"], 6), IntOf(step["nudgeGapMs"], 600), IntOf(step["nudgeAmount"], 1));
+        var r = await Flows.Parry.Run(backend, observe, hitOn, name, spec, ends, IntOf(step["timeoutMs"], 120000), l => output.WriteLine($"         > parry {name}: {l}"), _ct);
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 

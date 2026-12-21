@@ -12,6 +12,7 @@ Keys per boss id:
   quests   -> questEntries: quest log entries the arena/recipe changes; boss-start snapshots them (quest/snapshot), boss-restore puts them back (quest/restore)
   trigger  -> trigger: how the fight is started (documentation + the flags/quest/position involved); triggerStatus = solved | partial | unsolved
   enter    -> enterX / enterY: hero position after the scene load
+  arena    -> (arenaX, arenaY, arenaMinX, arenaMaxX): BOTH heroes are placed there before the fight and checked to be inside minX..maxX (boss-start)
 """
 import json, os, sys
 
@@ -39,9 +40,9 @@ PATCH = {
                             trigger={'flags': {'blackThreadWorld': True}, 'sceneReload': True,
                                      'why': "Crawl_10 'Area_States' (TestGameObjectActivator): PlayerData.blackThreadWorld == true activates child 'Infected' (holds 'Blue Assistant' hp 1000) and deactivates 'Uninfected'; with the normal world the entity stays inactive (the old 'present=FAIL').",
                                      'afterEngage': "Control sits in 'Rest' (WAKE / TOOK DAMAGE -> Wake); it woke by itself when the hero walked to x=10 (entity at x=16.8)."}),
-    'karmelita': dict(no_arena=dict(aliasOf='karmelita-memory', note="s23 X3 (INFERRED, not proven): Ant_Queen has no arena objects on the test saves; the Hunter Queen fight exists only in Memory_Ant_Queen (reached through the BG NPC / memory thread; hero/act interact on 'Ant Queen BG NPC' was NOT tried), so karmelita-memory is the real fight."),
+    'karmelita': dict(no_arena=dict(aliasOf='karmelita-memory', note="s27 OBSERVED (pair B, plan with --include-guesses --include-no-arena, 4 runs): Ant_Queen has NO 'Hunter Queen Boss' entity (entities count 0, battleSceneActive false, scene host true); the start step failed in 6-9 s at 'engage'. The real fight is karmelita-memory (Memory_Ant_Queen, boss 'Hunter Queen Boss', recipe CHALLENGE). This entry stays unplanned (never counted as passed); the entity name below belongs to the memory fight."),
                       notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host.'),
-    'karmelita-redmemory': dict(no_arena=dict(aliasOf='karmelita-memory', note="s23 X3 (INFERRED, not proven): same scene Ant_Queen, no arena objects either; see karmelita.")),
+    'karmelita-redmemory': dict(no_arena=dict(aliasOf='karmelita-memory', note="s27 OBSERVED (pair B, plan with --include-guesses --include-no-arena, 4 runs): Ant_Queen has NO 'Hunter Queen Boss' entity (entities count 0, battleSceneActive false, scene host true); the start step failed in 6-9 s at 'engage'. The real fight is karmelita-memory (Memory_Ant_Queen, boss 'Hunter Queen Boss', recipe CHALLENGE). This entry stays unplanned (never counted as passed); the entity name below belongs to the memory fight.")),
     'savagebeastfly-marrow': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE + " s23 X3: the 'Boss Scene' of Bone_East_08 is the SONG GOLEM arena (not a HealthManager); the beastfly arena is the additive Bone_East_08_boss_beastfly, see trigger.",
                                   quests=['Beastfly Hunt'], trigger_status='solved',
                                   trigger={'entity': 'Bone Flyer Giant', 'entityHp': 650, 'quest': {'name': 'Beastfly Hunt', 'IsAccepted': True, 'IsCompletable': False, 'IsCompleted': False}, 'flags': {'defeatedBoneFlyerGiantGolemScene': False},
@@ -64,11 +65,14 @@ PATCH = {
     'grandmothersilk': dict(defeat={'damagePct': 5, 'hits': 80, 'timeoutMs': 120000,
                                     'note': 'multi-phase: hit for 5% of max hp about once a second instead of an overkill hit.'}),
     'phantom': dict(defeat={'damagePct': 5, 'hits': 80, 'timeoutMs': 120000,
-                            'note': 'multi-phase: hit for 5% of max hp about once a second instead of an overkill hit.'}),
+                            'parry': {'state': 'Parry Ready', 'action': 'QuickCast', 'nudgeHits': 6, 'timeoutMs': 120000},
+                            'note': "multi-phase: hit for 5% of max hp about once a second instead of an overkill hit. s27 live (p2 10a): after hp<=0 the end needs blocked hits (Death Control 'Ready') and a REAL parry: Control 'Parry Ready' is a 1.5 s window listening for QuickCast; the input injected within ~0.4 s -> 'Hornet Parry' -> Cross Slash -> Death Explode, defeatedPhantom true on both (fsm/send PARRY from outside arrives too late: s26). Step 'parry' (Flows/Parry.cs)."}),
     'voltvyrm': dict(defeat={'controlStates': ['Open Arena'], 'noDeathEvent': True,
                              'note': 's19: death completes through the FSM: the solo kill reached "Open Arena" and set defeatedZapCoreEnemy with isDead false. s22: isDead stays false, so no boss_death_follow can exist: only that event check is skipped (noDeathEvent); the end state "Open Arena" is still required on both players.'}),
     'captainblueblood': dict(defeat={'hpZeroOnOther': True,
                                      'note': 'session 16: hp<=0 and the Control FSM ends in "Activate Final NPC" (he becomes an NPC); he is never isDead. s19: as the non-scene-host the clone FSM is disabled and never reaches that state, so hp<=0 on the clone counts (hpZeroOnOther).'}),
+    'fourthchorus': dict(notes="s27 OBSERVED (pair B): 0 entities named 'song_golem' in Bone_East_08 (that registry entry has internal_name 'Cogwork Golem', not this boss); the arena scene Bone_East_08_boss_golem was not loaded (loader condition not found; with defeatedSongGolem/encounteredSongGolem false the additive scene was _boss_golem_rest, object 'Boss Scene/Golem_rest/Golem', no HealthManager). INFERRED from SSMP's entity-registry.json: the second FourthChorus entry is base_object_name 'SG_head' (internal_name 'Song Golem', FSMs 'Phase Control', 'Receive Explosion Dmg'): bossEntityName is now 'SG_head', NOT seen live. Live check: load the arena (find the loader condition) and run `entities name=SG_head`."),
+    'grandmothersilk': dict(arena=(20, 133, 12, 43.5), notes="s27 OBSERVED (p2 10b): after boss-start Control waits in 'Drift F' for FINISHED, which fires only when |boss.x - hero.x| < 16 (FloatCompare X Distance < 16; boss at x 27.8, hero at the gate x 2.3 = 25.5 away; the vertical distance does not matter). With the host hero at x 20 / y 133 the FSMs cycled within 2.4 s. arenaX/arenaY (both heroes placed before the fight) = (20, 133), arenaMinX/MaxX = 27.8 -/+ 16 (12..43.5) make boss-start check that. The boss x is the one seen at start; live check: both heroes inside 12..43.5 after the placement."),
 }
 
 
@@ -88,6 +92,7 @@ def apply_to_entry(b, p):
     if 'trigger' in p: b['trigger'] = p['trigger']
     if 'trigger_status' in p: b['triggerStatus'] = p['trigger_status']
     if 'enter' in p: b['enterX'], b['enterY'] = p['enter']
+    if 'arena' in p: b['arenaX'], b['arenaY'], b['arenaMinX'], b['arenaMaxX'] = p['arena']
     if 'no_arena' in p:
         b['noArena'] = True
         b['aliasOf'] = p['no_arena']['aliasOf']
