@@ -35,6 +35,7 @@ internal sealed class HarnessSettings {
     public ConfigEntry<bool> ReportCrashes { get; }
     public ConfigEntry<LogPushMode> PushLogs { get; }
     public ConfigEntry<string> DebugLogMatch { get; }
+    public ConfigEntry<string> SnapshotDirectory { get; }
     public ConfigEntry<int> EventBufferSize { get; }
     public ConfigEntry<bool> KeepRunningInBackground { get; }
     public ConfigEntry<bool> AllowCheats { get; }
@@ -78,6 +79,10 @@ internal sealed class HarnessSettings {
         DebugLogMatch = config.Bind("Events", "DebugLogMatch", "",
             "Regex: SSMP Debug log lines matching it are also pushed to the daemon (they are always in the local buffer). Empty = off (default). " +
             "Switch it at runtime with the 'events/debug-log' command; env SSMP_HARNESS_DEBUG_LOG overrides this value at startup.");
+
+        SnapshotDirectory = config.Bind("Saves", "SnapshotDirectory", "",
+            "Folder for save/snapshot and save/restore-snapshot (must be outside the game's save folders). Empty = <LocalApplicationData>/ssmp-harness/save-snapshots. " +
+            "Env SSMP_HARNESS_SNAPSHOT_DIR overrides it. Shared by all game instances of this machine so one can snapshot and another restore.");
 
         EventBufferSize = config.Bind("Events", "EventBufferSize", 20000,
             "Number of events kept in memory for the 'events' command and for resending after reconnects.");

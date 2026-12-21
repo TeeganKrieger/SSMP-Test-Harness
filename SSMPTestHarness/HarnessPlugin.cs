@@ -91,6 +91,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new NavigationCommands(this).Register(dispatcher);
             new SsmpCommands(this).Register(dispatcher);
             new PersistenceCommands(this).Register(dispatcher);
+            new SaveSnapshotCommands(this).Register(dispatcher);
             var fsmCommands = new FsmCommands(this);
             fsmCommands.Register(dispatcher);
             new ReflectCommands(this, fsmCommands).Register(dispatcher);

@@ -787,6 +787,8 @@ public static class Program {
             "world-flag-batch" => await new Flows.WorldFlagBatch(backend, vars, output).Run(),
             "world-snapshot" => await new Flows.WorldSnapshot(backend, vars, output).Run(),
             "ensure-usernames" => await Flows.Usernames.RunFlow(backend, vars, output),
+            "save-snapshot" => await Flows.SaveSnapshots.RunSnapshot(backend, vars, instance ?? "", output),
+            "save-restore" => await Flows.SaveSnapshots.RunRestore(backend, vars, instance ?? "", output),
             _ => null
         };
 

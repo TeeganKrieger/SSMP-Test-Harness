@@ -332,6 +332,8 @@ step marked `always` runs even if an earlier one in the group failed, e.g. resto
 (and the step it was on) to the other units; with no live unit left they become `skipped-dead`. Per-pair fps (from
 `entity-type-check`) is in the report: compare pair A/B and a 2-instance run to see whether 4 instances overload the PC.
 
+**Restores after a lost instance.** When a unit loses an instance mid-group, the group's remaining normal steps are not run, but its `always` (restore) steps still run on the instances of that step that are still alive (`boss-restore` with the dead `otherInstance` blanked; a dead host's restore goes to the live client; a dead `admin` falls back to the step's instance). A restore step whose own instances are all dead becomes `skipped-dead`. The session report has a section "Restores that did not happen" (and `restoreGaps` in the JSON, plus a `RESTORES NOT DONE` console line at the end) listing every `always` step of a started group that did not fully run and the instances that were NOT restored (they may still be in god mode, have a flag set or a boss killed). A restore that already ran on the live instances is run again by the unit that retries the group.
+
 ### Test tiers & speed
 
 Routine sessions skip what already passed; a full end-to-end run stays available as the release gate.
@@ -711,6 +713,26 @@ no kit redeploy, no CLI rebuild.
 * Prefer the narrowest fix (fsm/send of the game's own event) over raw field writes; test with `undo/mark` set; do not leave unrecorded fixes in the session:
   anything that worked goes into a recipe, anything that did not gets reverted with `reflect/undo`.
 
+## Save snapshots (`save/snapshot`, `save/restore-snapshot`)
+
+Putting a test save back key by key (`playerdata/restore`) misses everything the game changed meanwhile. A snapshot copies the multiplayer slot files byte for byte and puts them back the same way:
+
+```
+harness flow save-snapshot --var name=boss-ready --var slots=2,3,4     # slots empty = every slot that has a user<N>.dat
+harness flow save-restore  --var name=boss-ready --var slots=3,4        # slots is REQUIRED; --var dryRun=true checks only
+harness call pc-a save/snapshots                                        # list (also the pre-restore-* backups)
+```
+
+Files per slot N: `user<N>.dat`, `user<N>.dat.bak*`, `user<N>_<version>.dat` and `Restore_Points<N>/*restoreData*.dat`. `shared.dat`, `user.dat` (slot 0) and SSMP's own settings in the same folder are never read or written. Snapshots live in `%LOCALAPPDATA%/ssmp-harness/save-snapshots/snapshots/<name>/{manifest.json,files/}` (config `Saves.SnapshotDirectory` or env `SSMP_HARNESS_SNAPSHOT_DIR`; shared by every instance on the PC so one can snapshot and another restore). Every file is hashed (sha256) at the source, after the copy, in the manifest, before a restore and again after it.
+
+Safety (all in the plugin, `Shared/SaveSnapshotPolicy.cs` + `Game/SaveSnapshotCommands.cs`; no override flag):
+
+- Only SSMP's multiplayer save folder (`<default save dir>/ssmp`) is touched. Refused (`default_saves_protected`) when SSMP cannot report it, when it is not the `ssmp` subfolder of the default folder, or equals/contains the default folder. The snapshot folder must lie outside both save folders. Names are one plain folder name (`[A-Za-z0-9._-]`, no `..`); slots are 1..4 (slot 0 and unknown slots refused); manifest paths are resolved with a traversal check and must be files of the slot named.
+- Restore only at the main menu, not connected to or hosting an SSMP server, no scene load or save running, only for the slots named, only slots the snapshot holds. The `save-restore` flow additionally refuses unless EVERY connected instance reports the main menu, no transition and no SSMP connection (four games share the folder). Run `to-main-menu` on each first.
+- Before overwriting, the current files of those slots are copied to a snapshot `pre-restore-<utc>-<name>` (named in the result as `backup`). Writes go to `<file>.harness-tmp`, are hash-checked, then swapped in with `File.Replace`/`File.Move` and hash-checked again. Extra live files of the slot that the snapshot lacks are left alone (`leftInPlace`). A mid-restore failure reports how many files were done and the backup name.
+- Snapshots are never deleted: an existing name is refused (`replace=true` moves the old one to `replaced/`); only the temp folder of a failed snapshot is removed. An exclusive `.lock` file in the snapshot folder serialises concurrent calls from several instances (20 s wait, then `lock_busy`).
+- After a restore the slot buttons' preview caches are cleared; re-enter the save menu to see the new slots. A game that is at the main menu has no slot loaded, so nothing in memory is stale.
+
 ## Game commands
 
 Commands are sent with `harness call <instance> <command> '<json args>'` or from scenarios. Names accept `/` or
@@ -722,7 +744,8 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | --- | --- | --- |
 | `ui/label` | title, description, phase, role, progress, eta, toast, visible, clear | In-game status overlay, see "Status overlay". |
 | `help` | | List commands with descriptions. |
-| `reflect/get` `reflect/set` `reflect/call` `reflect/undo` `reflect/denylist` `go/find` `go/set-active` `component/enable` `wait/until` `fsm/set-state` `fsm/set-var` `fsm/state` | see [Driver guide](#driver-guide-fixing-blocked-scenarios-live-reflect-overrides-recipes) | Generic live patching; mutations refused in the default save folder, save/IO/process APIs denied. |
+| `tools/unlock` | `{name}` or `{name:"all"}` / `{all:true}`, `refill` (default true), `type` (`red|blue|yellow|skill` filter for all) | Unlocks tools in memory by writing the saved tool data (no popup, no replacement of equipped tools; use `tools/equip` afterwards) and refills their ammo to the storage amount. Save-touching: same guard as `tools/equip`. Recorded in the undo log (`playerdata/undo` reverts it). Result: `unlocked`, `refilled`, `alreadyOwned`, `skipped`, `count`. |
+| `reflect/get` `reflect/set` `reflect/call` `reflect/undo` `reflect/denylist` `go/find` `go/set-active` `component/enable` `wait/until` `fsm/set-state` `fsm/set-var` `fsm/state` | see [Driver guide](#driver-guide-fixing-blocked-scenarios-live-reflect-overrides-recipes) | Generic live patching; mutations refused in the default save folder, save/IO/process APIs denied. | Several components of the same type on one object: `componentIndex` (default 0) picks one for `reflect/get|set|call` and `component/enable`; results carry `components` (the count) and `componentIndex`, with a `note` when there are several and none was chosen; `go/find` lists `componentCounts`. (`index` still selects among several GameObjects of the same name.) |
 | `ping` | | Liveness. |
 | `status` | | `harness` (version, instance, transport, injected inputs), `game` (version, gameState, scene, isInSceneTransition, hasFinishedEnteringScene, paused, timeScale, focused), `hero` (position, velocity, health, maxHealth, silk, silkMax, dead, transitioning, invulnerable, invincible, onGround, acceptingInput, atBench (`PlayerData.atBench`, sitting: no input until a direction press), nearBench, ...; `null` outside gameplay), `ssmp` (see `ssmp/status`). |
 | `scene/load` | `scene`, `gate?`, `x?`, `y?`, `wait=true`, `method=transition\|changeToScene` | `GameManager.BeginSceneTransition(SceneLoadInfo{SceneName, EntryGateName, ...})`; waits until the scene is active and entered, then optionally places the hero at x/y. |

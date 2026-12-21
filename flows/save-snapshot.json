@@ -1,0 +1,9 @@
+// Built-in flow (HarnessCli/Flows/SaveSnapshots.cs): copy the multiplayer slot files byte for byte to a snapshot folder outside the save folders (plugin command save/snapshot).
+// Take it BEFORE a destructive test (boss kills, world flags); put it back with save-restore. Snapshots are never deleted or overwritten.
+//   harness flow save-snapshot --var name=boss-ready --var slots=2,3,4        (slots empty = every slot that has a user<N>.dat)
+{
+  "name": "save-snapshot",
+  "builtin": "save-snapshot",
+  "description": "Snapshot the multiplayer save slot files (sha256 verified) under a name.",
+  "vars": { "name": "", "slots": "", "replace": "false", "instance": "" }
+}
