@@ -40,6 +40,7 @@ public static class SelfTest {
         KillJudgeTests();
         LateJoinTests();
         LiveCopyTests();
+        FailOnEventTests();
         NotSyncedTests();
         TypeBucketTests();
         OverrideDirs();
@@ -154,6 +155,48 @@ public static class SelfTest {
           {"instanceId":1424784,"name":"Last Judge","path":"Boss Scene/Last Judge","active":false,"hp":1260,"initHp":1260,"isDead":true,"ssmpId":53108,"ssmpRole":"host","ssmpRoot":true},
           {"instanceId":-648898,"name":"Last Judge(Clone)","path":"Last Judge(Clone)","active":true,"hp":1259,"initHp":1260,"isDead":false,"ssmpId":53108,"ssmpRole":"client","ssmpRoot":true}],"isSceneHost":false}}
         """;
+
+    private sealed class EventsBackend(params string[] events) : HarnessCli.Client.IHarnessBackend {
+        public string Description => "events";
+        public Task<System.Text.Json.Nodes.JsonArray> Instances() => Task.FromResult(new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["instance"] = "pc-a-4" }));
+        public Task<System.Text.Json.Nodes.JsonObject> Call(string instance, string command, System.Text.Json.Nodes.JsonObject? args, int timeoutMs) => Task.FromResult(new System.Text.Json.Nodes.JsonObject { ["ok"] = true });
+        public Task<System.Text.Json.Nodes.JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) {
+            var arr = new System.Text.Json.Nodes.JsonArray();
+            long seq = 0;
+            foreach (var e in events) { var o = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(e)!; o["seq"] = ++seq; if (seq > since) arr.Add(o); }
+            return Task.FromResult(new System.Text.Json.Nodes.JsonObject { ["events"] = arr, ["lastSeq"] = seq });
+        }
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<System.Text.Json.Nodes.JsonObject> SsmpServer(string action, System.Text.Json.Nodes.JsonObject? args) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>The corpse-mode verdict: the client logs boss_death_client_result (isDead, didFire, corpse null) instead of boss_death_follow_applied; the wait ends at once with its own verdict.</summary>
+    private static void FailOnEventTests() {
+        const string noCorpse = """{"kind":"ssmp-test","name":"boss_death_client_result","data":{"object":"Last Judge(Clone)","follow":"corpse","isDead":true,"didFire":true,"corpse":null}}""";
+        const string applied = """{"kind":"ssmp-test","name":"boss_death_follow_applied","data":{"mode":"corpse","corpse":"Corpse Last Judge(Clone)"}}""";
+        const string other = """{"kind":"ssmp-test","name":"boss_death_client_result","data":{"object":"Zap Core Enemy(Clone)","follow":"corpse","isDead":true,"didFire":true,"corpse":null}}""";
+        (string status, string message, string? verdict, long ms) Run(params string[] events) {
+            var scenario = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""
+                {"name":"t","instances":{"c":"pc-a-4"},"steps":[{"do":"waitEvent","on":"c","name":"applied","match":{"kind":"ssmp-test","name":"boss_death_follow_applied"},"timeoutMs":6000,
+                  "failOn":{"match":{"kind":"ssmp-test","name":"boss_death_client_result"},"where":[{"path":"data.follow","op":"eq","value":"corpse"},{"path":"data.isDead","op":"eq","value":true},{"path":"data.didFire","op":"eq","value":true},{"path":"data.corpse","op":"notExists"},{"path":"data.object","op":"contains","value":"Last Judge"}],
+                  "reason":"died, no corpse on the client","verdict":"died-no-corpse-on-client"}}]}
+                """)!;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var rep = new HarnessCli.Scenario.ScenarioRunner(new EventsBackend(events), scenario, "t.json", new HarnessCli.Scenario.RunOptions { Quiet = true, NoScreenshots = true }, TextWriter.Null).Run().GetAwaiter().GetResult();
+            var st = (System.Text.Json.Nodes.JsonObject) rep["steps"]!.AsArray()[0]!;
+            return ((string?) st["status"] ?? "", (string?) st["message"] ?? "", (string?) st["detail"]?["verdict"], sw.ElapsedMilliseconds);
+        }
+
+        var r1 = Run(noCorpse);
+        Check(r1.status == "failed" && r1.message.StartsWith("died, no corpse on the client") && r1.verdict == "died-no-corpse-on-client" && r1.ms < 3000, $"corpse mode: client result with isDead, didFire and no corpse ends the wait early as 'died, no corpse on the client' ({r1.ms} ms, {r1.status})");
+        var r2 = Run(applied);
+        Check(r2.status == "passed", "corpse mode: boss_death_follow_applied still passes");
+        var r3 = Run(noCorpse, applied);
+        Check(r3.status == "failed" && r3.verdict == "died-no-corpse-on-client", "corpse mode: a no-corpse result before the applied event is still the failure (never a silent pass)");
+        var r4 = Run(other);
+        Check(r4.status == "failed" && r4.verdict == null && r4.ms >= 5000, "corpse mode: another object's client result does not end the wait");
+    }
 
     private static void LiveCopyTests() {
         var client = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!;
