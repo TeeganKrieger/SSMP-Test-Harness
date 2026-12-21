@@ -41,6 +41,7 @@ public static class SelfTest {
         LateJoinTests();
         LiveCopyTests();
         NotTestableTests();
+        TimeStallTests();
         FailOnEventTests();
         NotSyncedTests();
         TypeBucketTests();
@@ -200,6 +201,13 @@ public static class SelfTest {
     }
 
     /// <summary>An entity that is inactive on the scene host at arrival (encounter beaten) is "not testable in this world state": its own verdict, never a pass, never a failure or regression, with the gating flag where bosses.json knows it.</summary>
+    /// <summary>Session 23 (Dock_09 -> Shellwood_18 stuck in EXITING_LEVEL, waitForFade true, timeScale 3.125e-7): a stalled clock is recognised, pause / cheat menu / normal speed are not.</summary>
+    private static void TimeStallTests() {
+        Check(SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(3.125e-7f, false, false), "time stall: the s23 timeScale 3.125e-7 is a stalled clock");
+        Check(!SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(3.125e-7f, true, false) && !SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0f, false, true), "time stall: a paused game or an open cheat menu is not a stall");
+        Check(!SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(1f, false, false) && !SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0.05f, false, false) && SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0f, false, false), "time stall: normal speed and a 0.05 slow-mo are fine, an exact 0 outside a pause is stalled");
+    }
+
     private static void NotTestableTests() {
         var ev = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""{"name":"Cloverstag White Boss","activeSelf":false,"activeInHierarchy":false,"inactiveAncestor":"Boss Scene","parents":[{"name":"Boss Scene","activeSelf":false}]}""")!;
         var doc = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""{"bosses":[{"id":"palestag","entityType":"Palestag","bossEntityName":"Cloverstag White Boss","defeatedFlags":["defeatedCloverstag"]},{"id":"x","entityType":"Other","bossEntityName":"Other","defeatedFlags":["nope"]}]}""")!;

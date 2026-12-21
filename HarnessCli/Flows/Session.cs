@@ -778,6 +778,12 @@ internal sealed class Session {
 
             var n = _recoveries[i] = _recoveries.GetValueOrDefault(i) + 1;
             if (n > MaxRecoveriesPerInstance) { NoteHang(i, scene, gameState, h, stepId, $"dead (recovery #{n})"); MarkDead(i, $"needed {n} recoveries in this session: unstable, not recovering again"); continue; }
+            // A stalled clock (leaked TimeManager time control, timeScale ~3e-7) keeps the transition's fade timer from ever elapsing; /unstick does not touch it. No-op when the clock is fine.
+            if (gameState is "EXITING_LEVEL" or "LOADING" or "ENTERING_LEVEL" && await ReleaseStalledTime(i)) {
+                await Task.Delay(4000);
+                if (await Health(i) == null) { _out.WriteLine($"       recover {i}: released the stalled game clock, transition finished"); NoteHang(i, scene, gameState, h, stepId, "fixed by time/release (stalled game clock)"); anyFixed = true; continue; }
+            }
+
             await Hx.Call(_backend, i, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 10000);
             await Task.Delay(6000);
             if (await Health(i) == null) { _out.WriteLine($"       recover {i}: /unstick fixed it"); NoteHang(i, scene, gameState, h, stepId, "fixed by /unstick"); anyFixed = true; continue; }
@@ -787,6 +793,15 @@ internal sealed class Session {
         }
 
         return anyFixed;
+    }
+
+    /// <summary>time/release on the instance: true when it released a stalled game clock (Time.timeScale below 0.01 while a transition hangs).</summary>
+    private async Task<bool> ReleaseStalledTime(string i) {
+        var r = await Hx.Call(_backend, i, "time/release", null, 10000);
+        if (!Hx.Ok(r)) return false;
+        var released = (bool?) Hx.R(r)?["released"] == true;
+        if (released) _out.WriteLine($"       recover {i}: game clock was stalled (timeScale {Hx.R(r)?["timeScaleBefore"]}), released the leaked time controls: {string.Join("; ", (Hx.R(r)?["steps"] as JsonArray ?? []).Select(x => x?.ToString()))}");
+        return released;
     }
 
     /// <summary>Hang/recovery record for the report (scene it hung in, state, reason, step, outcome).</summary>

@@ -71,6 +71,7 @@ internal sealed class GameCommands {
                 _plugin.QuitSoon();
                 return new JObject { ["quitting"] = true };
             });
+        d.RegisterSync("time/release", "Release leaked TimeManager time controls when Time.timeScale is stalled (< 0.01, not paused, cheat menu closed): a frozen clock keeps a scene transition's camera-fade timer from ever finishing (SceneLoad.WaitForFade). No-op otherwise. Args: force? (skip the stall check).", TimeRelease);
         d.RegisterSync("time", "Get/set the debug time scale (TimeManager.DebugTimeScale). Args: scale?.", TimeScale);
     }
 
@@ -673,7 +674,9 @@ internal sealed class GameCommands {
             ["isInSceneTransition"] = Try(() => gm.IsInSceneTransition),
             ["isLoadingSceneTransition"] = Try(() => gm.IsLoadingSceneTransition),
             ["scenePreloaderPending"] = Try(() => ScenePreloader.HasPendingOperations),
-            ["heroTransitionState"] = Try(() => HeroController.UnsafeInstance?.transitionState.ToString())
+            ["heroTransitionState"] = Try(() => HeroController.UnsafeInstance?.transitionState.ToString()),
+            ["timeScale"] = Time.timeScale,
+            ["timeControls"] = Try(() => TimeControls()?.Count)
         };
         try {
             if (typeof(GM).GetField("sceneLoad", AnyInstance)?.GetValue(gm) is SceneLoad sl) {
@@ -762,6 +765,7 @@ internal sealed class GameCommands {
         }
 
         try {
+            if (Time.timeScale < SSMPTestHarness.Shared.TimeStallPolicy.Threshold) ReleaseStalledTime(gm, steps);
             Time.timeScale = 1f;
             AudioListener.pause = false;
         } catch {
@@ -926,6 +930,7 @@ internal sealed class GameCommands {
             // ignore
         }
 
+        ReleaseStalledTime(gm, steps);
         var save = (req.Bool("save") ?? false) && GuardedSave(req);
         var start = Time.realtimeSinceStartup;
         var escalate = (req.Int("escalateMs") ?? 20000) / 1000f;
@@ -990,6 +995,37 @@ internal sealed class GameCommands {
     }
 
     // Time ------------------------------------------------------------------------------------------------------------
+
+    private static System.Collections.IList? TimeControls() =>
+        typeof(TimeManager).GetField("_timeControlInstances", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)?.GetValue(null) as System.Collections.IList;
+
+    /// <summary>
+    /// When Time.timeScale is stalled (see <see cref="TimeStallPolicy"/>), releases every TimeManager time control (a legitimate freeze moment's own later Release is then a no-op)
+    /// and resets the manager's scales, so the scene transition's camera-fade timer can run. Returns true when it did something.
+    /// </summary>
+    private static bool ReleaseStalledTime(GM? gm, JArray steps, bool force = false) {
+        try {
+            var paused = gm != null && gm.IsGamePaused();
+            var cheat = TimeManager.IsCheatMenuOpen;
+            if (!force && !SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(Time.timeScale, paused, cheat)) return false;
+            var list = TimeControls();
+            var n = list?.Count ?? 0;
+            if (list != null) foreach (var c in list.Cast<object>().ToList()) (c as TimeManager.TimeControlInstance)?.Release();
+            TimeManager.Reset();
+            steps.Add($"released {n} stuck time control(s) and reset TimeManager (Time.timeScale was stalled); now {Time.timeScale}");
+            return true;
+        } catch (Exception e) {
+            steps.Add("release time controls failed: " + e.Message);
+            return false;
+        }
+    }
+
+    private JToken TimeRelease(CommandRequest req) {
+        var steps = new JArray();
+        var before = Time.timeScale;
+        var released = ReleaseStalledTime(GM.UnsafeInstance, steps, req.Bool("force") ?? false);
+        return new JObject { ["released"] = released, ["timeScaleBefore"] = before, ["timeScale"] = Time.timeScale, ["timeControls"] = TimeControls()?.Count, ["steps"] = steps };
+    }
 
     private JToken TimeScale(CommandRequest req) {
         var scale = req.Float("scale");
