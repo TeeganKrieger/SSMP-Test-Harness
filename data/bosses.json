@@ -2337,7 +2337,7 @@
    "blockers": [],
    "ssmpGaps": [],
    "notes": "s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. Trobbio depends on variant flags of the scene host save (exact flags not isolated). | s20 analysis (slot 3 host, bB2): Library_13 loaded with \"Grand Stage Scene/Boss Scene Trobbio\" and all its FSM objects INACTIVE and only \"Boss Scene TormentedTrobbio\" active (Tormented Trobbio already in Trobbio Rise/Fly, i.e. the other variant is fighting by itself); the entity named Trobbio is inactive (Control \"Trobbio Ready 2\"). At 17:06 (pair A, pc-a) both subtrees were active and the walk engaged it. The activation test of Boss Scene Trobbio is not readable offline; locally defeatedTrobbio was already false before the reset on pair B, so the test is not that flag alone (candidates: defeatedTormentedTrobbio/encounteredTormentedTrobbio on the host, or the server world value OR-merged back). Cheap check: `reflect/get` the components of the inactive Boss Scene Trobbio root and its parent. Workaround to try: also reset defeatedTormentedTrobbio (run with --reset-encountered after adding it to encounteredFlags) or run trobbio on the pair-A host (slot 1/2) where it engaged. | s23 X3: SOLVED, no recipe change: both defeated flags must be false at the scene load (requiredFlags).",
-   "preferSceneHost": [],
+   "preferSceneHost": ["slot:3", "slot:4"],
    "requiredFlags": {
     "defeatedTrobbio": false,
     "defeatedTormentedTrobbio": false

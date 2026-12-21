@@ -602,15 +602,20 @@ internal static class PlanGen {
                     if (ok.Count > 0) {
                         foreach (var s in new[] { s1, s2, s3, s4 }) s["units"] = new JsonArray(ok.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
                         approach = "preferSceneHost:" + string.Join("|", ok);
-                    } else warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host; falling back to requiredFlags / default");
+                    } else if (!a.Flag("ignore-prefer-scene-host")) {
+                        // s24: falling back to ANY pair ran these arenas on the 100% save of slot 1 and failed with 'fight not engaged' every time (the arena is gated by the scene host's
+                        // local story flags): the boss is not planned on pairs without a matching scene host (never a fake failure). --ignore-prefer-scene-host plans it anyway.
+                        warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host: NOT planned on these pairs (run it on a pair with host slot 3/4, or pass --ignore-prefer-scene-host)");
+                        return;
+                    } else warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host; planned anyway (--ignore-prefer-scene-host)");
                 }
 
                 var reqT = (b["requiredFlags"] as JsonObject ?? []).Where(kv => (bool?) kv.Value == true).Select(kv => kv.Key).ToList();
                 var reqF = (b["requiredFlags"] as JsonObject ?? []).Where(kv => (bool?) kv.Value == false).Select(kv => kv.Key).ToList();
-                if (approach == "default" && (reqT.Count > 0 || reqF.Count > 0)) {
+                if (reqT.Count > 0 || reqF.Count > 0) {
                     for (var k = 0; k < Math.Min(4, reqT.Count); k++) s1["vars"]![$"reqTrue{k + 1}"] = reqT[k];
                     for (var k = 0; k < Math.Min(2, reqF.Count); k++) s1["vars"]![$"reqFalse{k + 1}"] = reqF[k];
-                    approach = "requiredFlags:" + string.Join(",", reqT.Select(x => x + "=true").Concat(reqF.Select(x => x + "=false")));
+                    approach = (approach == "default" ? "" : approach + " + ") + "requiredFlags:" + string.Join(",", reqT.Select(x => x + "=true").Concat(reqF.Select(x => x + "=false")));
                 }
 
                 s1["vars"]!["sceneHostApproach"] = approach;
