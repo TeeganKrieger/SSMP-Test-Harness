@@ -364,7 +364,7 @@ internal static class ValidationSelfTest {
             var wd1 = ur.FirstOrDefault(x => x.Id == "entity:?Weird");
             Check(codeB == 0 && mg1 is { Pass: true, RowId: "ent-001-Mossgrub" } && wd1 is { Pass: true } && wd1.Checks!.OfType<JsonObject>().Any(c => (string?) c["name"] == "registered" && (bool?) c["skipped"] == true), $"entity-scene-check: Mossgrub passes, unregistered ?Weird is a not-registered skip ({mg1?.Evidence})");
             var names = mg1?.Checks?.OfType<JsonObject>().Select(c => (string?) c["name"]).ToList() ?? [];
-            Check(names.SequenceEqual(["session", "registered", "samples", "hp", "drift", "anim", "fsm", "damage", "kill", "no-repeat-death", "spawn-parity"]), "entity-scene-check: same check rows as entity-type-check (" + string.Join(",", names) + ")");
+            Check(names.SequenceEqual(["session", "registered", "samples", "hp", "drift", "z", "anim", "fsm", "damage", "kill", "no-repeat-death", "spawn-parity"]), "entity-scene-check: same check rows as entity-type-check (" + string.Join(",", names) + ")");
         }
 
         // 9. loadable scene list / census todo, default usernames, summoner aggregation + CSV

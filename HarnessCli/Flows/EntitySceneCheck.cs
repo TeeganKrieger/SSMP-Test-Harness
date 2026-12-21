@@ -30,6 +30,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         public double MaxDrift, PrevDrift;
         public string? HpDetail;
         public readonly AnimTrack Anim = new();
+        public readonly ZTrack Z = new();
         public bool Stale;
         public JsonObject? NotActive;
         public JsonObject? Parity;
@@ -267,6 +268,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
                 if (d > tol && t.PrevDrift > tol) t.DriftSamples++;
                 t.PrevDrift = d;
                 t.Anim.Add(h, cl, animWindow);
+                t.Z.Add(h, cl);
             }
 
             if (n % fsmEvery == 0) {
@@ -323,6 +325,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             t.Checks.Add(new Check("samples", t.Samples >= 2, $"{t.Samples} paired sample(s) in {observeMs} ms"));
             t.Checks.Add(new Check("hp", t.HpDiff == 0, t.HpDetail ?? $"equal in {t.Samples} samples"));
             t.Checks.Add(new Check("drift", t.DriftSamples == 0, $"max {Hx.F(t.MaxDrift)} units, {t.DriftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
+            t.Checks.Add(t.Z.Result(t.Info));
             if (retries.TryGetValue(t, out var rt)) {
                 t.Info["animSamples"] = new JsonObject { ["first"] = t.Anim.Samples, ["retry"] = rt.Samples };
                 t.Checks.Add(new Check("anim", rt.Pass, $"first window {t.Anim.Same}/{t.Anim.Total} same clip; retry with doubled window ({observeMs * 2} ms) {rt.Same}/{rt.Total} (within {animWindow} samples)"));

@@ -29,6 +29,29 @@ internal sealed class AnimTrack {
     public bool Pass => Total == 0 || Same * 5 >= Total;
 }
 
+/// <summary>Transform z comparison of one entity (host vs client), sampled with the other checks. Hard only when the host z moved or differs from its first-seen (scene) z.</summary>
+internal sealed class ZTrack {
+    private double? _min, _max, _first, _first0, _maxDiff, _lastH, _lastC;
+
+    public void Add(JsonObject h, JsonObject c) {
+        if (Hx.Num(h["z"]) is not { } zh || Hx.Num(c["z"]) is not { } zc) return;
+        _min = Math.Min(_min ?? zh, zh); _max = Math.Max(_max ?? zh, zh);
+        _first ??= zh; _first0 ??= Hx.Num(h["z0"]);
+        _maxDiff = Math.Max(_maxDiff ?? 0, Math.Abs(zh - zc)); _lastH = zh; _lastC = zc;
+    }
+
+    public EntityTypeCheck.Check Result(JsonObject info) {
+        if (_maxDiff == null) return new("z", true, "no z in the entity data (old plugin)", true);
+        var moved = _max!.Value - _min!.Value > 0.01;
+        var off = _first0 != null && Math.Abs(_first!.Value - _first0.Value) > 0.01;
+        var ok = _maxDiff.Value <= 0.05;
+        var hard = moved || off;
+        info["z"] = new JsonObject { ["host"] = _lastH, ["client"] = _lastC, ["maxDiff"] = Math.Round(_maxDiff.Value, 4), ["hostMin"] = _min, ["hostMax"] = _max, ["hostInitial"] = _first0, ["hard"] = hard };
+        return new("z", ok || !hard,
+            $"{(ok ? "ok" : "FAIL" + (hard ? "" : " (informational: host z static and equal to its first-seen z)"))}: host z {Hx.F(_lastH ?? 0)} client z {Hx.F(_lastC ?? 0)} max diff {Hx.F(_maxDiff.Value)} (tol 0.05); host z range {Hx.F(_min.Value)}..{Hx.F(_max.Value)}, first-seen {Hx.F(_first0 ?? 0)}");
+    }
+}
+
 /// <summary>Steps shared by entity-type-check and entity-scene-check: precondition, damage hit, not-active-on-host evidence.</summary>
 internal static class EntityStep {
     /// <summary>null = fine. Host original/scene-host copy and the client clone must both be active and alive before any hit.</summary>

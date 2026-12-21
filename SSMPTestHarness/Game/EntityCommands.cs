@@ -88,6 +88,14 @@ internal sealed class EntityCommands {
         return all.Where(f => !HelperName.IsMatch(f.FsmName ?? "")).ToList();
     }
 
+    private static readonly Dictionary<int, double> FirstSeenZ = new();
+
+    private static double FirstZ(GameObject go) {
+        var id = go.GetInstanceID();
+        if (!FirstSeenZ.TryGetValue(id, out var z)) FirstSeenZ[id] = z = Math.Round(go.transform.position.z, 4);
+        return z;
+    }
+
     private JObject Describe(HealthManager hm, Dictionary<GameObject, (ushort id, string role, string type)> ssmp) {
         var go = hm.gameObject;
         var obj = new JObject {
@@ -97,6 +105,9 @@ internal sealed class EntityCommands {
             ["scene"] = go.scene.name,
             ["active"] = go.activeInHierarchy,
             ["position"] = GameCommands.Vec(go.transform.position),
+            // Transform world z (position carries x/y only) and the z first seen for this object by the harness (approximates the scene-file z).
+            ["z"] = Math.Round(go.transform.position.z, 4),
+            ["z0"] = FirstZ(go),
             ["hp"] = hm.hp,
             ["initHp"] = hm.initHp,
             ["isDead"] = hm.isDead,

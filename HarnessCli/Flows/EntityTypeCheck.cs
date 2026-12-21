@@ -342,6 +342,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var animWindow = Math.Max(3, (int) Math.Ceiling(Hx.IntVar(vars, "animWindowMs", 3000) / (double) sampleMs));
         double maxDrift = 0;
         double prevDrift = 0;
+        var zTrack = new ZTrack();
         double? fpsH = null, fpsC = null;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         string? hpDetail = null;
@@ -360,6 +361,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             // anim: SSMP forwards clip changes of the animator it syncs (root animator, else the first activeSelf child; plugin field animSync), so the live
             // objects must show the same clip; a sample matches when the clip equals one the other side showed within the last animWindow samples.
             animTrack.Add(h, cl, animWindow);
+            zTrack.Add(h, cl);
 
             // fsm: see the comment at the fsm check below. Sample the Control FSM of the live object on each instance.
             var fh = await ControlState(Host, id, hRole);
@@ -384,6 +386,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         checks.Add(new Check("samples", samples >= 2, $"{samples} paired sample(s) in {observeMs} ms"));
         checks.Add(new Check("hp", hpDiff == 0, hpDetail ?? $"equal in {samples} samples"));
         checks.Add(new Check("drift", driftSamples == 0, $"max {Hx.F(maxDrift)} units, {driftSamples} sample(s) over {Hx.F(tol)} twice in a row"));
+        checks.Add(zTrack.Result(info));
+
         // anim: SSMP guarantees clip changes of the scene host's entity are played on the other players' clone, so the live clips must agree
         // (within a sample window, see above). Fails only when they (almost) never agree.
         if (animTrack.Total > 0 && !animTrack.Pass) {
