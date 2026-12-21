@@ -27,6 +27,14 @@ internal sealed class ToolCommands {
             "Equip a tool into a slot of the current crest (in memory, like the inventory does; save-touching, so only with the multiplayer save folder). Args: name (ToolItem name, e.g. \"Curve Claws\"; case-insensitive, " +
             "display name also accepted), slot? (crest slot index; default: first empty slot of the tool's type, else the first slot of that type). Result: slot, previous, equipped list.",
             ToolsEquip);
+        d.RegisterSync("crest/list",
+            "Crests: name, display, unlocked, hidden, visible, equipped, config (hero config asset of the crest); current/previous crest id and whether the hero's current config matches the current crest (heroConfig {name, matchesCrest}).",
+            CrestList);
+        d.RegisterSync("crest/equip",
+            "Equip a crest the way the game does (ToolItemManager.SetEquippedCrest + SendEquippedChangedEvent, which makes HeroController reset its crest state and config), then verify that the hero's config is the crest's; error crest_config_mismatch if not " +
+            "(the game process dies when the hero binds with a stale config). Save-touching (multiplayer save folder only), recorded in the undo log (playerdata/undo equips the previous crest again). Args: name (crest id, e.g. \"Warrior\"; case-insensitive), allowLocked=false. " +
+            "Result: crest, previous, changed, heroConfig {name, matchesCrest, checked}, undoLogged.",
+            CrestEquip);
         d.RegisterSync("tools/use",
             "Use/throw an equipped attack tool (red tool or skill) as if the tool button was pressed: the hero throws it (animation, object, silk/amount cost) and SSMP sends the tool effect. Args: name. " +
             "Fails with not_equipped, not_attack_tool, cannot_throw (cooldown/silk/empty/hero busy; says why). Result: thrown, isToolThrowing, amount/silk before/after.",
@@ -144,6 +152,87 @@ internal sealed class ToolCommands {
         return new JObject { ["crest"] = crestId, ["slots"] = slots, ["tools"] = new JArray(tools) };
     }
 
+    // Crests ------------------------------------------------------------------------------------------------------------
+
+    /// <summary>Whether HeroController's config is the one of the current crest. Null when it cannot be told (no hero / no crest config asset).</summary>
+    internal static bool? HeroConfigMatchesCrest(out string? configName) {
+        configName = null;
+        var hero = HeroController.UnsafeInstance;
+        if (hero == null) return null;
+        try { configName = hero.Config != null ? hero.Config.name : null; } catch (Exception) { /* config not set up yet */ }
+        var crest = ToolItemManager.GetCrestByName(PlayerData.instance.CurrentCrestID);
+        if (crest == null || crest.HeroConfig == null) return null;
+        return hero.Config == crest.HeroConfig;
+    }
+
+    /// <summary>
+    /// SetEquippedCrest + SendEquippedChangedEvent (the game's own path: AutoEquip), then checks the hero's config. When the plain event did nothing (the crest was the
+    /// current one already, so no change was queued) the event is forced once. Throws crest_config_mismatch when the config still is not the crest's.
+    /// </summary>
+    internal static JObject EquipCrest(string crestId) {
+        ToolItemManager.SetEquippedCrest(crestId);
+        ToolItemManager.SendEquippedChangedEvent();
+        var ok = HeroConfigMatchesCrest(out var cfg);
+        if (ok == false) {
+            ToolItemManager.SendEquippedChangedEvent(true);
+            ok = HeroConfigMatchesCrest(out cfg);
+        }
+
+        if (ok == false) throw new HarnessException("crest_config_mismatch", $"crest is now '{PlayerData.instance.CurrentCrestID}' but the hero's config is '{cfg}': do NOT let the hero bind (the game process would die); crest/equip again or reload the scene");
+        return new JObject { ["name"] = cfg, ["matchesCrest"] = ok, ["checked"] = ok != null };
+    }
+
+    private static JToken CrestList(CommandRequest req) {
+        var pd = PlayerData.instance ?? throw new HarnessException("not_in_game", "PlayerData.instance is null");
+        var crests = new JArray();
+        foreach (var c in ToolItemManager.GetAllCrests()) {
+            var o = new JObject { ["name"] = c.name, ["display"] = DisplayOfCrest(c), ["equipped"] = c.name == pd.CurrentCrestID };
+            try { o["unlocked"] = c.IsUnlocked; } catch (Exception) { /* ignore */ }
+            try { o["hidden"] = c.IsHidden; } catch (Exception) { /* ignore */ }
+            try { o["visible"] = c.IsVisible; } catch (Exception) { /* ignore */ }
+            try { o["config"] = c.HeroConfig != null ? c.HeroConfig.name : null; } catch (Exception) { /* ignore */ }
+            crests.Add(o);
+        }
+
+        var ok = HeroConfigMatchesCrest(out var cfg);
+        return new JObject {
+            ["current"] = pd.CurrentCrestID, ["previous"] = pd.PreviousCrestID, ["isCurrentCrestTemp"] = pd.IsCurrentCrestTemp,
+            ["heroConfig"] = new JObject { ["name"] = cfg, ["matchesCrest"] = ok, ["checked"] = ok != null }, ["crests"] = crests
+        };
+    }
+
+    private static string DisplayOfCrest(ToolCrest c) {
+        try { return c.DisplayName.ToString() ?? ""; } catch (Exception) { return ""; }
+    }
+
+    private static JToken CrestEquip(CommandRequest req) {
+        var name = req.RequireStr("name");
+        var pd = PlayerData.instance ?? throw new HarnessException("not_in_game", "PlayerData.instance is null");
+        var crest = ToolItemManager.GetCrestByName(name)
+                    ?? ToolItemManager.GetAllCrests().FirstOrDefault(x => string.Equals(x.name, name, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new HarnessException("not_found", $"no crest named '{name}' (crest/list)");
+        if (!(req.Bool("allowLocked") ?? false)) {
+            var unlocked = false;
+            try { unlocked = crest.IsUnlocked; } catch (Exception) { /* treated as locked */ }
+            if (!unlocked) throw new HarnessException("not_unlocked", $"crest '{crest.name}' is not unlocked (allowLocked=true to equip it anyway)");
+        }
+
+        var previous = pd.CurrentCrestID;
+        var undo = new JObject { ["crest"] = previous, ["previousCrest"] = pd.PreviousCrestID, ["temp"] = pd.IsCurrentCrestTemp };
+        var cfg = EquipCrest(crest.name);
+        var changed = previous != pd.CurrentCrestID;
+        if (changed) PersistenceCommands.RecordCrestChange(previous, undo, new JObject { ["crest"] = pd.CurrentCrestID });
+        return new JObject { ["crest"] = pd.CurrentCrestID, ["previous"] = previous, ["changed"] = changed, ["heroConfig"] = cfg, ["undoLogged"] = changed };
+    }
+
+    /// <summary>Undo of crest/equip: back to the old crest through the same verified path, then the old previous/temp bookkeeping.</summary>
+    internal static void RestoreCrest(JToken data) {
+        var pd = PlayerData.instance;
+        EquipCrest(data.Value<string>("crest") ?? "");
+        pd.PreviousCrestID = data.Value<string>("previousCrest") ?? pd.PreviousCrestID;
+        pd.IsCurrentCrestTemp = data.Value<bool?>("temp") ?? pd.IsCurrentCrestTemp;
+    }
+
     private static JToken ToolsEquip(CommandRequest req) {
         var name = req.RequireStr("name");
         var tool = Find(name) ?? throw new HarnessException("not_found", $"no tool named '{name}' (tools/list all=true lists them)");
@@ -174,7 +263,15 @@ internal sealed class ToolCommands {
         names[slot.Value] = tool.name;
         ToolItemManager.SetEquippedTools(crestId, names);
         ToolItemManager.SendEquippedChangedEvent();
-        return new JObject { ["tool"] = tool.name, ["slot"] = slot, ["previous"] = previous.Length == 0 ? null : previous, ["equipped"] = new JArray(names) };
+        // The current crest is never changed here, but a crest that was switched behind the hero's back (raw SetEquippedCrest) leaves a stale hero config: re-sync it (forced event) or fail loudly.
+        var ok = HeroConfigMatchesCrest(out var cfg);
+        if (ok == false) {
+            ToolItemManager.SendEquippedChangedEvent(true);
+            ok = HeroConfigMatchesCrest(out cfg);
+            if (ok == false) throw new HarnessException("crest_config_mismatch", $"tool equipped, but the hero's config '{cfg}' is not the one of crest '{crestId}': do NOT bind (the game process would die); crest/equip {crestId} or reload the scene");
+        }
+
+        return new JObject { ["tool"] = tool.name, ["slot"] = slot, ["previous"] = previous.Length == 0 ? null : previous, ["equipped"] = new JArray(names), ["heroConfigMatchesCrest"] = ok };
     }
 
     private static JToken ToolsUse(CommandRequest req) {

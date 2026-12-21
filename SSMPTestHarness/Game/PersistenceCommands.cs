@@ -31,7 +31,7 @@ internal sealed class PersistenceCommands {
     /// <summary>Undo log of this game session: every playerdata/set and scenedata/set records the old value.</summary>
     private sealed class UndoEntry {
         public int Index;
-        public string Kind = ""; // "pd" | "bool" | "int" | "tool"
+        public string Kind = ""; // "pd" | "bool" | "int" | "tool" | "crest"
         public string Scene = "";
         public string Name = "";
         public JToken? Old; // null with Created: the SceneData item did not exist
@@ -48,6 +48,9 @@ internal sealed class PersistenceCommands {
         UndoLog.Add(new UndoEntry { Index = ++_undoCounter, Kind = kind, Scene = scene, Name = name, Old = old, Created = created, New = @new });
     /// <summary>Logs a tools/unlock change (Old/New = {isUnlocked,isHidden,amountLeft,hasBeenSeen,hasBeenSelected}); playerdata/undo restores it.</summary>
     internal static void RecordToolChange(string toolName, JToken? oldData, JToken? newData) => LogUndo("tool", "", toolName, oldData, false, newData);
+
+    /// <summary>Logs a crest/equip change (Old = {crest, previousCrest, temp} before, New = {crest}); playerdata/undo equips the old crest again.</summary>
+    internal static void RecordCrestChange(string crestId, JToken oldData, JToken newData) => LogUndo("crest", "", crestId, oldData, false, newData);
 
     private readonly HarnessPlugin _plugin;
 
@@ -324,6 +327,9 @@ internal sealed class PersistenceCommands {
                 case "tool" when pd != null && e.Old != null:
                     ToolCommands.RestoreToolData(e.Name, e.Old);
                     break;
+                case "crest" when pd != null && e.Old != null:
+                    ToolCommands.RestoreCrest(e.Old);
+                    break;
                 case "bool" when sd != null:
                     if (e.Created) sd.PersistentBools.Remove(e.Scene, e.Name);
                     else if (sd.PersistentBools.TryGetValue(e.Scene, e.Name, out var b)) b.Value = e.Old!.Value<bool>();
@@ -346,6 +352,8 @@ internal sealed class PersistenceCommands {
     private static string Describe(UndoEntry e) =>
         e.Kind == "pd"
             ? $"#{e.Index} PlayerData.{e.Name}: {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> {e.Old?.ToString(Newtonsoft.Json.Formatting.None)}"
+            : e.Kind == "crest"
+                ? $"#{e.Index} Crest: {e.New?["crest"]} -> {e.Old?["crest"]}"
             : e.Kind == "tool"
                 ? $"#{e.Index} Tool {e.Name}: {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> {e.Old?.ToString(Newtonsoft.Json.Formatting.None)}"
             : $"#{e.Index} SceneData {e.Scene}/{e.Name} ({e.Kind}): {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> " +

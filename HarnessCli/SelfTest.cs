@@ -185,7 +185,7 @@ public static class SelfTest {
         Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, def, mp, true), "saveguard: flag says multiplayer but active dir is the default dir: refused");
         Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", false, mp, mp, true), "saveguard: separateSaves off refused");
         Check(!SaveGuardPolicy.IsStableMultiplayer(null, null, null, null, null), "saveguard: unknown state refused");
-        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore", "tools/equip", "tools/unlock" }) {
+        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore", "tools/equip", "tools/unlock", "crest/equip" }) {
             Check(SaveGuardPolicy.IsSaveTouching(c), $"saveguard: {c} is save-touching (guarded for every via/args)");
         }
         Check(!SaveGuardPolicy.IsSaveTouching("status") && !SaveGuardPolicy.IsSaveTouching("playerdata/get"), "saveguard: reads are not guarded");
@@ -216,6 +216,9 @@ public static class SelfTest {
 
         Check(ReflectGuard.CheckMember("System.IO.File", "Exists") != null, "reflect denylist: any member of a denied type refused");
         Check(ReflectGuard.LooksReadOnly("GetComponent") && ReflectGuard.LooksReadOnly("get_health") && ReflectGuard.LooksReadOnly("IsActive"), "reflect: getter-like names are read-only");
+        Check(ReflectGuard.CheckCrestCall("ToolItemManager", "SetEquippedCrest", false) is { } cr && cr.Contains("crest/equip") && cr.Contains("allowRawCrestSet"), "reflect/call SetEquippedCrest is refused with a pointer to crest/equip and the override");
+        Check(ReflectGuard.CheckCrestCall("ToolItemManager", "SetEquippedCrest", true) == null && ReflectGuard.CheckCrestCall("ToolItemManager", "GetCrestByName", false) == null && ReflectGuard.CheckCrestCall("ToolItemManager", "SendEquippedChangedEvent", false) == null, "reflect/call crest guard: override allows it, other methods untouched");
+        Check(!SaveGuardPolicy.IsSaveTouching("crest/list") && SaveGuardPolicy.IsSaveTouching("crest/equip"), "saveguard: crest/equip guarded, crest/list is a read");
         Check(!ReflectGuard.LooksReadOnly("SetState") && !ReflectGuard.LooksReadOnly("SendEvent") && !ReflectGuard.LooksReadOnly("Destroy"), "reflect: other methods count as mutations");
     }
 
