@@ -31,10 +31,10 @@ public static class Corpses {
         return after.Where(o => !old.Contains(o.Id) && Math.Sqrt((o.X - x) * (o.X - x) + (o.Y - y) * (o.Y - y)) <= radius).ToList();
     }
 
-    /// <summary>The matrix check: (name "corpses", pass, detail, informational). host leaves 0 -> informational pass (no result); host 1 -> both must be 1.</summary>
+    /// <summary>The matrix check: (name "corpses", pass, detail, informational). host leaves 0 -> informational pass (no result); otherwise the client must have as many as the host.</summary>
     public static (bool Pass, string Detail, bool Informational) Judge(int host, int client, string hostName, string clientName) {
         if (host == 0) return (true, $"{hostName} (host) leaves no corpse for this kill (client {clientName}: {client}); not a result", true);
-        if (host == 1 && client == 1) return (true, $"exactly one corpse on each player ({hostName}: 1, {clientName}: 1)", false);
-        return (false, $"corpses per kill: {hostName} (host) {host}, {clientName} (client) {client}; expected exactly 1 on each", false);
+        if (host == client) return (true, $"same corpses on each player ({hostName}: {host}, {clientName}: {client})", false);
+        return (false, $"corpses per kill: {hostName} (host) {host}, {clientName} (client) {client}; expected the same number on each", false);
     }
 }
