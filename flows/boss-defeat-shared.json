@@ -17,6 +17,9 @@
 // ("dying") counts as dead there (Blueblood). Defeat = flag on both (+event) AND (isDead OR inactive/gone OR an end state OR hp<=0 on the clone, if configured); Voltvyrm ends in 'Open Arena' with isDead false.
 // partnerName (bosses.json partners[0]): a second body of the same fight (Forebrothers: Dock Guard Thrower + Dock Guard Slasher). A partner waits in 'Death Hit' for the other brother, so BOTH are brought
 // to hp<=0, both dying phases run, and both must be dead/gone on the scene host AND on the other player.
+// s30 rules: (1) a boss that is in its defeat state (defeatState*, defeatFsm, or the scene end FSM endFsmMatch/endFsmState, or for the parry step the defeat flag turning true) is NEVER hit any more (s29 phantom: hits on the
+// defeated boss in 'Get Control' restarted the fight). (2) partnerDyingDead=true (bosses.json defeatCriteria.partnerDyingIsDead, belleater's Butt): a partner at hp<=0 and dying counts as dead on the scene host. (3) the defeatFsm wait selects the
+// boss by exact object name (defeatFsmMatch = regex on the path, last segment equals the name), and is skipped when endFsmMatch is set. (4) defeatCriteria.defeatOrder sets the kill order (bossName = first, partners = the rest).
 // Dying phase: after hp<=0 the boss gets NO hits for dyingWaitMs (20 s; every extra ZERO HP restarts its death state), then single hits >= dyingGapMs (10 s) apart, at most dyingHits (3), never while invincible
 // or in a poll where its Control state changed; the Control state sequence is logged.
 // defeatedFlag is optional: bosses without a PlayerData flag (Blueblood: float bayPirateBossDefeated_posX; Pinstress, Lost Lace, Grand Mother Silk ...) are fought without the
@@ -37,11 +40,11 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "damagePct": "${damagePct}", "hitIntervalMs": "${hitIntervalMs}", "dyingHits": "${dyingHits}", "dyingWaitMs": "${dyingWaitMs}", "dyingGapMs": "${dyingGapMs}", "hits": "${hits}", "probeEveryMs": "${probeEveryMs}", "finisher": "${finisher}", "defeatFsmKey": "${defeatFsmKey}", "defeatFsmKey2": "${defeatFsmKey2}", "defeatFsmState": "${defeatFsmState}", "endFsmMatch": "${endFsmMatch}", "endFsmState": "${endFsmState}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
-              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}", "flagRequired": "${flagRequired}", "deathEvents": "${deathEvents}", "partnerName": "${partnerName}", "partnerName2": "${partnerName2}", "partnerName3": "${partnerName3}",
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}", "flagRequired": "${flagRequired}", "deathEvents": "${deathEvents}", "partnerName": "${partnerName}", "partnerName2": "${partnerName2}", "partnerName3": "${partnerName3}", "partnerDyingDead": "${partnerDyingDead}", "defeatFsmMatch": "${defeatFsmMatch}",
               "arenaMinX": "${arenaMinX}", "arenaMaxX": "${arenaMaxX}", "arenaX": "${arenaX}", "arenaY": "${arenaY}", "arenaRef": "${arenaRef}", "arenaCheck": "${arenaCheck}",
               "parryState": "${parryState}", "parryAction": "${parryAction}", "parryNudgeHits": "${parryNudgeHits}", "parryTimeoutMs": "${parryTimeoutMs}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "3", "dyingWaitMs": "20000", "dyingGapMs": "10000", "hits": "40", "probeEveryMs": "1500", "finisher": "false", "defeatFsmKey": "__none__", "defeatFsmKey2": "__none__", "defeatFsmState": "__none__", "endFsmMatch": "", "endFsmState": "", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "flagRequired": "false", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__", "deathEvents": "true", "partnerName": "", "partnerName2": "", "partnerName3": "",
+            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "3", "dyingWaitMs": "20000", "dyingGapMs": "10000", "hits": "40", "probeEveryMs": "1500", "finisher": "false", "defeatFsmKey": "__none__", "defeatFsmKey2": "__none__", "defeatFsmState": "__none__", "endFsmMatch": "", "endFsmState": "", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "flagRequired": "false", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__", "deathEvents": "true", "partnerName": "", "partnerName2": "", "partnerName3": "", "partnerDyingDead": "__none__", "defeatFsmMatch": "",
             "arenaMinX": "", "arenaMaxX": "", "arenaX": "", "arenaY": "", "arenaRef": "", "arenaCheck": "true",
             "parryState": "__none__", "parryAction": "QuickCast", "parryNudgeHits": "6", "parryTimeoutMs": "120000" },
   "steps": [
@@ -159,7 +162,7 @@
     { "do": "parry", "on": "${${param._}shost}", "hitOn": "${${param._}k}", "bossName": "${param.bossName}", "optional": true, "if": { "left": "${param.parryState}", "op": "ne", "value": "__none__" },
       "name": "${param.bossName}: real parry (${param.parryAction} within 0.4 s of '${param.parryState}') + blocked hits, up to ${param.parryTimeoutMs} ms",
       "readyState": "${param.parryState}", "action": "${param.parryAction}", "nudgeHits": "${=${param.parryNudgeHits}}", "timeoutMs": "${=${param.parryTimeoutMs}}",
-      "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ] },
+      "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ], "flag": "${param.defeatedFlag}", "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}" },
     // Phase 1b (dying): hitting a dying boss every second restarts its death state (each extra ZERO HP: Control 'Death Hit' -> 'Death Hit'), so the test could itself keep it from dying.
     // First wait {dyingWaitMs} WITHOUT hitting for death / defeat state / gone. Only then single hits, >= {dyingGapMs} apart, at most {dyingHits}, never while invincible and never in a poll where
     // the Control state changed (it is progressing); a boss that really ignores ZERO HP in a state (savagebeastfly in 'Charge') still gets a late hit. The Control state sequence and every hit are logged.
@@ -167,35 +170,41 @@
     { "do": "dyingPhase", "on": "${${param._}shost}", "hitOn": "${${param._}k}", "bossName": "${param.bossName}", "optional": true,
       "name": "${param.bossName}: dying phase (no hits for ${param.dyingWaitMs} ms, then single hits >= ${param.dyingGapMs} ms apart, max ${param.dyingHits}; control state sequence logged)",
       "amount": "${=if(${param.damagePct}, floor(${${param._}b0.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}",
-      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "finisher": "${param.finisher}", "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ],
+      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "finisher": "${param.finisher}", "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ], "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}",
       "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ] },
     { "do": "dyingPhase", "on": "${${param._}shost}", "hitOn": "${${param._}k}", "bossName": "${param.partnerName}", "optional": true, "if": { "left": "${param.partnerName}", "op": "truthy" },
       "name": "${param.partnerName}: dying phase (partner)",
       "amount": "${=if(${param.damagePct}, floor(${${param._}p0.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}",
-      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "endStates": [ "__none__" ] },
+      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "endStates": [ "__none__" ], "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}" },
     { "do": "dyingPhase", "on": "${${param._}shost}", "hitOn": "${${param._}k}", "bossName": "${param.partnerName2}", "optional": true, "if": { "left": "${param.partnerName2}", "op": "truthy" },
       "name": "${param.partnerName2}: dying phase (partner)",
       "amount": "${=if(${param.damagePct}, floor(${${param._}p02.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}",
-      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "endStates": [ "__none__" ] },
+      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "endStates": [ "__none__" ], "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}" },
     { "do": "dyingPhase", "on": "${${param._}shost}", "hitOn": "${${param._}k}", "bossName": "${param.partnerName3}", "optional": true, "if": { "left": "${param.partnerName3}", "op": "truthy" },
       "name": "${param.partnerName3}: dying phase (partner)",
       "amount": "${=if(${param.damagePct}, floor(${${param._}p03.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}",
-      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "endStates": [ "__none__" ] },
+      "waitMs": "${=${param.dyingWaitMs}}", "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "endStates": [ "__none__" ], "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}" },
     // Unstick: still alive after the hitting: read the boss's own Control FSM (fsm/list: active state + transitions + global events) on the scene host's real object and send its non-denied
     // transition events once each (END/WALL/ZERO HP ..., never RESET/CANCEL/QUIT ...), at most 12, stopping when the boss dies; every send is logged (event, state before -> after) as evidence.
     // Nothing is sent when the boss died by itself. Needs the unstick step (this harness version); bounded, never fails by itself.
     { "do": "unstick", "on": "${${param._}shost}", "bossName": "${param.bossName}", "graceMs": 1000, "maxEvents": 12, "name": "${${param._}shost}: unstick ${param.bossName} (events of its Control FSM, once each) if it is still not dead",
-      "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ], "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ], "optional": true },
+      "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ], "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ], "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}", "optional": true },
     // After the unstick: a MULTI-STAGE boss (Trobbio: 'Faked Death' -> 'Phase Roar' -> fights on, vulnerable, hp still <= 0) is hit again, with the same rules (no hits while invincible, gap, max {dyingHits}); no wait window.
     { "do": "dyingPhase", "on": "${${param._}shost}", "hitOn": "${${param._}k}", "bossName": "${param.bossName}", "optional": true,
       "name": "${param.bossName}: dying phase again (a boss that fights on after its death sequence / the unstick is hit; max ${param.dyingHits} hits >= ${param.dyingGapMs} ms apart)",
       "amount": "${=if(${param.damagePct}, floor(${${param._}b0.result.entities[?isDead=false].initHp} * ${param.damagePct} / 100) + 1, ${param.damage})}",
-      "waitMs": 0, "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "finisher": "${param.finisher}", "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ],
+      "waitMs": 0, "gapMs": "${=${param.dyingGapMs}}", "maxHits": "${=${param.dyingHits}}", "finisher": "${param.finisher}", "endFsm": [ "${param.defeatFsmKey2}=${param.defeatFsmState}" ], "endFsmMatch": "${param.endFsmMatch}", "endFsmState": "${param.endFsmState}",
       "endStates": [ "${param.defeatState}", "${param.defeatState2}", "${param.defeatState3}" ] },
     // defeatFsm bosses (belleater: the object never dies): the end signal is a helper FSM the entities command does not report ('Death Control' = 'Death Hit V2'), read with fsm/list on the
     // boss object; the entity wait below is then replaced by this one (s27: it waited 120 s for an isDead that never comes).
+    // The boss is selected by EXACT object name (fsm/list `match` = regex on the object path, last segment equals the name: defeatFsmMatch from gen-plan) and never by the substring `name` (s29: 'Silk Boss' matched
+    // 'Boss Scene/Strand Patterns/Pattern 1/Silk Boss WebStrand (7)' which has no such FSM). Skipped when endFsmMatch is set: the scene logic below is then the verdict (belleater: which part's Death Control reaches the state is not stable).
     { "do": "waitFor", "on": "${${param._}shost}", "command": "fsm/list", "name": "${${param._}shost} (scene host): ${param.bossName} FSM ${param.defeatFsmKey2} reaches ${param.defeatFsmState} (the object itself never dies)",
-      "if": { "left": "${param.defeatFsmState}", "op": "ne", "value": "__none__" },
+      "if": [ { "left": "${param.defeatFsmState}", "op": "ne", "value": "__none__" }, { "left": "${param.endFsmMatch}", "op": "falsy" }, { "left": "${param.defeatFsmMatch}", "op": "truthy" } ],
+      "args": { "match": "${param.defeatFsmMatch}", "fsm": "${param.defeatFsmKey2}", "includeInactive": true },
+      "until": [ { "path": "result.fsms[?activeState=${param.defeatFsmState}]", "op": "exists", "message": "${param.defeatFsmKey2} reached ${param.defeatFsmState}" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
+    { "do": "waitFor", "on": "${${param._}shost}", "command": "fsm/list", "name": "${${param._}shost} (scene host): ${param.bossName} FSM ${param.defeatFsmKey2} reaches ${param.defeatFsmState} (the object itself never dies; by name)",
+      "if": [ { "left": "${param.defeatFsmState}", "op": "ne", "value": "__none__" }, { "left": "${param.endFsmMatch}", "op": "falsy" }, { "left": "${param.defeatFsmMatch}", "op": "falsy" } ],
       "args": { "name": "${param.bossName}", "fsm": "${param.defeatFsmKey2}", "includeInactive": true },
       "until": [ { "path": "result.fsms[?activeState=${param.defeatFsmState}]", "op": "exists", "message": "${param.defeatFsmKey2} reached ${param.defeatFsmState}" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): ${param.bossName} dead (real object; waits up to ${param.deathWaitMs} ms for the death sequence)",
@@ -207,13 +216,13 @@
       "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): partner ${param.partnerName} dead (real object)", "if": { "left": "${param.partnerName}", "op": "truthy" },
       "args": { "name": "${param.partnerName}", "includeInactive": false },
-      "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists", "message": "partner dead on the scene host" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
+      "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" }, { "path": "result.entities[?dying=${param.partnerDyingDead}]", "op": "exists" } ], "message": "partner dead on the scene host (or hp<=0 and dying when partnerDyingDead=true)" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): partner ${param.partnerName2} dead (real object)", "if": { "left": "${param.partnerName2}", "op": "truthy" },
       "args": { "name": "${param.partnerName2}", "includeInactive": false },
-      "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists", "message": "partner dead on the scene host" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
+      "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" }, { "path": "result.entities[?dying=${param.partnerDyingDead}]", "op": "exists" } ], "message": "partner dead on the scene host (or hp<=0 and dying when partnerDyingDead=true)" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     { "do": "waitFor", "on": "${${param._}shost}", "command": "entities", "name": "${${param._}shost} (scene host): partner ${param.partnerName3} dead (real object)", "if": { "left": "${param.partnerName3}", "op": "truthy" },
       "args": { "name": "${param.partnerName3}", "includeInactive": false },
-      "until": [ { "path": "result.entities[?isDead=false]", "op": "notExists", "message": "partner dead on the scene host" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
+      "until": [ { "any": [ { "path": "result.entities[?isDead=false]", "op": "notExists" }, { "path": "result.entities[?dying=${param.partnerDyingDead}]", "op": "exists" } ], "message": "partner dead on the scene host (or hp<=0 and dying when partnerDyingDead=true)" } ], "timeoutMs": "${=${param.deathWaitMs}}", "intervalMs": 750 },
     // The fight really ENDS for the players (bosses whose object never dies, belleater: the scene logic 'Centipede Control' runs to 'Bell Best Appear' and Bell Beast arrives): the scene host's
     // FSM {endFsmMatch} must reach {endFsmState}; the other player's boss must show hp<=0 (deathOnOther / hpZeroOnOther below). Only for bosses with endFsmMatch in bosses.json defeatCriteria.
     { "do": "waitFor", "on": "${${param._}shost}", "command": "fsm/list", "name": "${${param._}shost} (scene host): fight end visible: FSM ${param.endFsmMatch} reaches ${param.endFsmState}", "if": { "left": "${param.endFsmMatch}", "op": "truthy" },

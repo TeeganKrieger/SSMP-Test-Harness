@@ -993,7 +993,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var results = new JsonArray();
         foreach (var t in Targets(step)) {
             var inst = ResolveInstance(t);
-            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct, (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
+            var r = await Flows.Unstick.Run(backend, inst, name, IntOf(step["graceMs"], 10000), IntOf(step["maxEvents"], 12), ends, _ct, (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList(),
+                Flows.DefeatGuard.Build(backend, inst, null, step["endFsmMatch"]?.ToString(), step["endFsmState"]?.ToString()));
             foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > {inst}: {l}");
             results.Add(r);
         }
@@ -1008,7 +1009,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var observe = ResolveInstance((string?) step["on"] ?? throw new ScenarioException("dyingPhase needs on"));
         var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
         var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct,
-            step["finisher"]?.ToString() == "true", (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList());
+            step["finisher"]?.ToString() == "true", (step["endFsm"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(x => x.Contains('=') && x != "__none__").ToList(),
+            Flows.DefeatGuard.Build(backend, observe, null, step["endFsmMatch"]?.ToString(), step["endFsmState"]?.ToString()));
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 
@@ -1021,7 +1023,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         string Str(string k, string d) => step[k]?.ToString() is { Length: > 0 } v && v != "__none__" ? v : d;
         var spec = new Flows.Parry.Spec(Str("readyState", "Parry Ready"), Str("fsm", "Control"), Str("action", "QuickCast"), IntOf(step["pressMs"], 250), 1000, IntOf(step["maxPresses"], 6),
             Str("nudgeFsm", "Death Control"), Str("nudgeState", "Ready"), IntOf(step["nudgeHits"], 6), IntOf(step["nudgeGapMs"], 600), IntOf(step["nudgeAmount"], 1));
-        var r = await Flows.Parry.Run(backend, observe, hitOn, name, spec, ends, IntOf(step["timeoutMs"], 120000), l => output.WriteLine($"         > parry {name}: {l}"), _ct);
+        var r = await Flows.Parry.Run(backend, observe, hitOn, name, spec, ends, IntOf(step["timeoutMs"], 120000), l => output.WriteLine($"         > parry {name}: {l}"), _ct, 120,
+            Flows.DefeatGuard.Build(backend, observe, step["flag"]?.ToString(), step["endFsmMatch"]?.ToString(), step["endFsmState"]?.ToString()));
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 

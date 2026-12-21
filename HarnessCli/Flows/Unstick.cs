@@ -42,7 +42,7 @@ public static class Unstick {
     }
 
     /// <summary>Result: sent (list of {event, before, after}), needed (false when the boss died by itself), lines.</summary>
-    public static async Task<JsonObject> Run(IHarnessBackend b, string instance, string bossName, int graceMs, int maxEvents, ISet<string> endStates, CancellationToken ct, IReadOnlyCollection<string>? endFsm = null) {
+    public static async Task<JsonObject> Run(IHarnessBackend b, string instance, string bossName, int graceMs, int maxEvents, ISet<string> endStates, CancellationToken ct, IReadOnlyCollection<string>? endFsm = null, Func<Task<bool>>? externalDone = null) {
         var lines = new List<string>();
         var sent = new JsonArray();
         async Task<JsonObject> Call(string cmd, JsonObject args) => await Hx.Call(b, instance, cmd, args, 20000);
@@ -55,6 +55,7 @@ public static class Unstick {
         while (true) {
             ents = await Ents();
             if (Done(ents, endStates, out why, endFsm)) { lines.Add($"unstick not needed: {why}"); return Out(false); }
+            if (externalDone != null && await externalDone()) { lines.Add("unstick not needed: the fight is already over (scene end state / defeat flag)"); return Out(false); }
             if ((DateTime.UtcNow - started).TotalMilliseconds >= graceMs || ct.IsCancellationRequested) break;
             await Task.Delay(500, ct);
         }
@@ -71,6 +72,7 @@ public static class Unstick {
         if (events.Count == 0) lines.Add("unstick: no sendable (non-denied) events in this state");
         foreach (var ev in events) {
             if (ct.IsCancellationRequested) break;
+            if (externalDone != null && await externalDone()) { lines.Add("unstick: the fight is over (scene end state / defeat flag), no more events"); break; }
             var sr = await Call("fsm/send", new JsonObject { ["path"] = path, ["fsm"] = fsmName, ["event"] = ev });
             await Task.Delay(1500, ct);
             ents = await Ents();

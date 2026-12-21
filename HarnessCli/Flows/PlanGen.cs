@@ -41,6 +41,21 @@ internal static class PlanGen {
 
     // --- shared ---------------------------------------------------------------------------------------------------
     /// <summary>--topology shared (default: ONE SSMP server hosted by the first instance / --server-host, every pair joins it) | per-pair (each pair hosts its own server).</summary>
+    /// <summary>
+    /// The bodies of a boss fight in the order they are killed: the boss (bossEntityName) then its partners, or defeatCriteria.defeatOrder when the kill order matters (forebrothers: the Slasher first, then the
+    /// Thrower; the Thrower killed first is re-activated when the Slasher dies and never ends in a dead state). The first name is the defeat step's bossName, the rest are its partners; boss-start / hp sync keep bossEntityName.
+    /// </summary>
+    internal static List<string> DefeatBossNames(JsonNode b, string boss) {
+        if (b["defeatCriteria"]?["defeatOrder"] is JsonArray order) {
+            var l = order.Select(n => n?.ToString() ?? "").Where(n => n.Length > 0).ToList();
+            if (l.Count > 0) return l;
+        }
+
+        var list = new List<string> { boss };
+        list.AddRange((b["partners"] as JsonArray)?.Select(n => n?.ToString() ?? "").Where(n => n.Length > 0) ?? []);
+        return list;
+    }
+
     internal static string Topology(Args a) {
         var t = (a.Option("topology") ?? "shared").ToLowerInvariant();
         if (t is not ("shared" or "per-pair")) throw new UsageException($"--topology must be shared or per-pair, got '{t}'");
@@ -564,15 +579,18 @@ internal static class PlanGen {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
                 }, null, 90000, "pairs");
                 var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
-                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag ?? "",
+                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = DefeatBossNames(b, boss).First(), ["defeatedFlag"] = flag ?? "",
                     ["killer"] = killer, ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false",
                     // defeatCriteria.noDeathEvent (Voltvyrm: ends in 'Open Arena', isDead stays false): only the boss_death_follow event checks are skipped; the end-state checks stay.
-                    ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true ? "true" : "false"
+                    // defeatCriteria.deathEvents=false (forebrothers, phantom, grandmothersilk: no boss_death_follow is emitted for these bodies) skips them the same way.
+                    ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true && (bool?) b["defeatCriteria"]?["deathEvents"] != false ? "true" : "false"
                 }, null, 180000, "pairs");
                 // The kill loop re-checks both heroes against the same arena (Flows/Arena.cs; heroes get knocked back / respawn elsewhere).
                 foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) s3["vars"]![ak] = b[ak]!.ToString();
                 // Every further living body of the fight (up to 3: partnerName, partnerName2, partnerName3) is hit and awaited like the boss itself.
-                var partnerNames = (b["partners"] as JsonArray)?.Select(n => n?.ToString() ?? "").Where(n => n.Length > 0).Take(3).ToList() ?? [];
+                var partnerNames = DefeatBossNames(b, boss).Skip(1).Take(3).ToList();
+                // partnerDyingIsDead (belleater: the Butt never gets isDead, hp<=0 and dying=true is its final state): a partner at hp<=0 and dying counts as dead on the scene host.
+                if ((bool?) b["defeatCriteria"]?["partnerDyingIsDead"] == true) s3["vars"]!["partnerDyingDead"] = "true";
                 for (var pi = 0; pi < partnerNames.Count; pi++) s3["vars"]![pi == 0 ? "partnerName" : $"partnerName{pi + 1}"] = partnerNames[pi];
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
                 // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
@@ -597,6 +615,8 @@ internal static class PlanGen {
                     s3["vars"]!["defeatFsmKey"] = "fsmStates." + dfsm[..di];
                     s3["vars"]!["defeatFsmKey2"] = dfsm[..di];
                     s3["vars"]!["defeatFsmState"] = dfsm[(di + 1)..];
+                    // the end FSM is read from the boss by its EXACT object name (last path segment), never by substring (s29: 'Silk Boss' selected 'Silk Boss WebStrand (7)').
+                    s3["vars"]!["defeatFsmMatch"] = DefeatGuard.ExactNameMatch(DefeatBossNames(b, boss).First());
                 }
 
                 if ((string?) b["defeatCriteria"]?["endFsmMatch"] is { Length: > 0 } efm && (string?) b["defeatCriteria"]?["endFsmState"] is { Length: > 0 } efs) { s3["vars"]!["endFsmMatch"] = efm; s3["vars"]!["endFsmState"] = efs; }

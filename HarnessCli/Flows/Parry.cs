@@ -42,7 +42,7 @@ public static class Parry {
         return new Look(done, (bool?) main["dying"] == true, (bool?) main["invincible"] == true, ctl, nc);
     }
 
-    public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, Spec s, ISet<string> endStates, int timeoutMs, Action<string> log, CancellationToken ct, int pollMs = 120) {
+    public static async Task<JsonObject> Run(IHarnessBackend b, string observeOn, string hitOn, string bossName, Spec s, ISet<string> endStates, int timeoutMs, Action<string> log, CancellationToken ct, int pollMs = 120, Func<Task<bool>>? externalDone = null) {
         var events = new JsonArray();
         var started = DateTime.UtcNow;
         DateTime? lastPress = null, lastNudge = null;
@@ -62,6 +62,8 @@ public static class Parry {
             }
 
             var look = LookOf(ents, states, s, endStates);
+            // The defeat state or defeat flag ends the parry step (s29 phantom): nothing may hit a boss that is already defeated.
+            if (!look.Done && externalDone != null && await externalDone()) look = look with { Done = true };
             if (look.Control != prevCtl) { log($"{s.Fsm} state: {look.Control ?? "(dead/gone)"} at {t / 1000:0.0} s (dying={look.Dying} invincible={look.Invincible} {s.NudgeFsm}={look.NudgeControl ?? "?"})"); prevCtl = look.Control; }
             var d = Decide(look, s, presses, nudges, lastPress == null ? null : (DateTime.UtcNow - lastPress.Value).TotalMilliseconds, lastNudge == null ? null : (DateTime.UtcNow - lastNudge.Value).TotalMilliseconds);
             if (d == "done") { outcome = "done"; break; }

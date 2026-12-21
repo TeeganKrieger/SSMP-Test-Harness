@@ -58,7 +58,7 @@ B(id='skulltyrant-bt', name='Skull Tyrant (Black Thread variant)', scene='Bone_1
   conf='inferred', fconf='confirmed', pre=['blackThreadWorld=true'], notes='Act 3 variant; the scene shows Black Thread objects. | s18: Skull King object is deactivated by skullKingDefeated (not the BT flag) and defeating it in a BT world sets skullKingDefeated; reset/check that flag.')
 B(id='savagebeastfly', name='Savage Beastfly', scene='Ant_19', gate='left1', d=['defeatedBoneFlyerGiant'], type='SavageBeastfly', entity='Bone Flyer Giant',
   conf='confirmed-by-census', fconf='inferred', notes='census entity hp 550 in Ant_19; the additive Bone_East_08_boss_beastfly is a second arena for the same prefab (savagebeastfly-marrow).')
-B(id='savagebeastfly-marrow', name='Savage Beastfly (Bone_East_08 arena)', scene='Bone_East_08', additive='Bone_East_08_boss_beastfly', gate='left1', d=['defeatedBoneFlyerGiant'],
+B(id='savagebeastfly-marrow', name='Savage Beastfly (Bone_East_08 arena)', scene='Bone_East_08', additive='Bone_East_08_boss_beastfly', gate='left1', d=['defeatedBoneFlyerGiantGolemScene'],
   type='SavageBeastfly', entity='Bone Flyer Giant', conf='inferred', fconf='inferred', notes='additive arena; parent Bone_East_08 loads.')
 B(id='boneflyergiant-golemscene', name='Savage Beastfly (golem scene)', scene='Bone_East_08', additive='Bone_East_08_boss_golem', gate='left1', d=['defeatedBoneFlyerGiantGolemScene'],
   type='SavageBeastfly', entity='Bone Flyer Giant', conf='guess', fconf='inferred', notes='flag name says the Beastfly is fought in the "golem scene"; Bone_East_08_boss_golem(_rest) could also be the Fourth Chorus arena. Needs a runtime look.')
