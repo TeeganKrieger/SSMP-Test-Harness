@@ -37,9 +37,9 @@
   "multiInstance": true,
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "damagePct": "${damagePct}", "hitIntervalMs": "${hitIntervalMs}", "dyingHits": "${dyingHits}", "dyingWaitMs": "${dyingWaitMs}", "dyingGapMs": "${dyingGapMs}", "hits": "${hits}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
-              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}", "deathEvents": "${deathEvents}", "partnerName": "${partnerName}" },
+              "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}", "flagRequired": "${flagRequired}", "deathEvents": "${deathEvents}", "partnerName": "${partnerName}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
-            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "3", "dyingWaitMs": "20000", "dyingGapMs": "10000", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__", "deathEvents": "true", "partnerName": "" },
+            "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "3", "dyingWaitMs": "20000", "dyingGapMs": "10000", "hits": "40", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "flagRequired": "false", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__", "deathEvents": "true", "partnerName": "" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
       "that": [ { "left": "${param.bossName}", "op": "truthy" } ] },
@@ -151,6 +151,12 @@
                   "where": [ { "path": "data.follow", "op": "eq", "value": "corpse" }, { "path": "data.isDead", "op": "eq", "value": true }, { "path": "data.didFire", "op": "eq", "value": true },
                              { "path": "data.corpse", "op": "notExists" }, { "path": "data.object", "op": "contains", "value": "${param.bossName}" } ],
                   "reason": "died, no corpse on the client: boss_death_client_result isDead=true didFire=true corpse=null (follow=corpse); boss_death_follow_applied will not come", "verdict": "died-no-corpse-on-client" } },
+    // flagRequired=true (bosses without another death signal, e.g. Voltvyrm: isDead stays false, the end state exists on the scene host only): the defeat flag must be true on BOTH players, for either killer.
+    { "do": "waitFor", "on": [ "${param.host}", "${param.client}" ], "command": "playerdata/get", "name": "${param.defeatedFlag} true on both players (defeat shared; required for this boss)",
+      "if": [ { "left": "${param.flagRequired}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" }, { "path": "${param._}fb.${param.host}.result.values.${param.defeatedFlag}", "op": "ne", "value": true } ],
+      "args": { "names": [ "${param.defeatedFlag}" ] },
+      "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
+                 { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": "${=${param.flagWaitMs}}" },
     // Death propagation: the boss is dead (or gone) on the player that did NOT kill it as well (needs a synced boss; deathOnOther=false for unregistered ones).
     { "do": "set", "saveAs": "${param._}o", "value": "${param.client}", "if": { "left": "${${param._}k}", "value": "${param.host}" } },
     { "do": "set", "saveAs": "${param._}o", "value": "${param.host}", "if": { "left": "${${param._}k}", "value": "${param.client}" } },

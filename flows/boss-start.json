@@ -35,11 +35,11 @@
   "params": { "on": "game", "admin": "${admin}", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
-              "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}",
+              "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}", "arenaX": "${arenaX}", "arenaY": "${arenaY}", "arenaMinX": "${arenaMinX}", "arenaMaxX": "${arenaMaxX}",
               "bossId": "${bossId}", "reqTrue1": "${reqTrue1}", "reqTrue2": "${reqTrue2}", "reqTrue3": "${reqTrue3}", "reqTrue4": "${reqTrue4}", "reqFalse1": "${reqFalse1}", "reqFalse2": "${reqFalse2}", "sceneHostApproach": "${sceneHostApproach}", "engage": "${engage}", "engageMs": "${engageMs}", "resetEntities": "${resetEntities}", "quests": "${quests}" },
   "vars": { "admin": "", "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "true",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
-            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1",
+            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1", "arenaX": "", "arenaY": "", "arenaMinX": "", "arenaMaxX": "",
             "bossId": "", "reqTrue1": "", "reqTrue2": "", "reqTrue3": "", "reqTrue4": "", "reqFalse1": "", "reqFalse2": "", "sceneHostApproach": "default", "engage": "true", "engageMs": "60000", "resetEntities": "true", "quests": "" },
   "steps": [
     // Server-admin instance: /worlddata and other server commands need the server's admin (the instance that HOSTS the server). With one shared server and pooled pairs
@@ -220,6 +220,33 @@
       "args": { "x": "${=${param.enterX}}", "y": "${=${${param._}pre.result.hero.position.y} + 2}", "snapToFloor": true }, "print": "result.applied" },
     { "do": "call", "on": "${param.on}", "command": "hero/goto", "name": "${param.on}: walk ${param.enterWalk} units in", "if": "${param.enterX}",
       "args": { "dx": "${=${param.enterWalk}}", "failIfNotReached": false }, "timeoutMs": 15000, "optional": true },
+    // Arena placement (bosses.json arenaX/arenaY, arenaMinX/arenaMaxX): BOTH heroes are put inside the arena before any recipe/engage/BATTLE START. Some boss FSMs
+    // (Groal: 'Dive Up Antic' <-> 'Retry Frame' retries within one frame until hero.x +/- 3..10 lies in 48..75.5) loop and PlayMaker disables them for good when the hero is
+    // outside. With arenaMinX/arenaMaxX set the flow FAILS here with the ARENA message when a hero is outside. Bosses without these fields are not checked (log only).
+    { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: hero position before the arena placement", "if": [ { "left": "${param.arenaX}", "op": "truthy" } ], "saveAs": "${param._}apa" },
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero INTO the arena x=${param.arenaX} (floor nearest to y=${param.arenaY})",
+      "if": [ { "left": "${param.arenaX}", "op": "truthy" }, { "left": "${param.arenaY}", "op": "truthy" } ],
+      "args": { "x": "${=${param.arenaX}}", "y": "${=${param.arenaY}}", "snapToFloor": true }, "print": "result.applied" },
+    { "do": "call", "on": "${param.on}", "command": "hero/set", "name": "${param.on}: hero INTO the arena x=${param.arenaX} (floor nearest to the current height + 2; better give arenaY)",
+      "if": [ { "left": "${param.arenaX}", "op": "truthy" }, { "left": "${param.arenaY}", "op": "falsy" } ],
+      "args": { "x": "${=${param.arenaX}}", "y": "${=${${param._}apa.result.hero.position.y} + 2}", "snapToFloor": true }, "print": "result.applied" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "status", "name": "${param.otherInstance}: hero position before the arena placement", "if": [ { "left": "${param.arenaX}", "op": "truthy" },{ "left": "${param.otherInstance}", "op": "truthy" } ], "saveAs": "${param._}apb" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/set", "name": "${param.otherInstance}: hero INTO the arena x=${param.arenaX} (floor nearest to y=${param.arenaY})",
+      "if": [ { "left": "${param.arenaX}", "op": "truthy" }, { "left": "${param.arenaY}", "op": "truthy" },{ "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "x": "${=${param.arenaX}}", "y": "${=${param.arenaY}}", "snapToFloor": true }, "print": "result.applied" },
+    { "do": "call", "on": "${param.otherInstance}", "command": "hero/set", "name": "${param.otherInstance}: hero INTO the arena x=${param.arenaX} (floor nearest to the current height + 2; better give arenaY)",
+      "if": [ { "left": "${param.arenaX}", "op": "truthy" }, { "left": "${param.arenaY}", "op": "falsy" },{ "left": "${param.otherInstance}", "op": "truthy" } ],
+      "args": { "x": "${=${param.arenaX}}", "y": "${=${${param._}apb.result.hero.position.y} + 2}", "snapToFloor": true }, "print": "result.applied" },
+    { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: hero position (arena check)", "if": [ { "left": "${param.arenaMinX}", "op": "truthy" } ], "saveAs": "${param._}apac" },
+    { "do": "assert", "name": "ARENA: ${param.on} hero is inside the arena x ${param.arenaMinX}..${param.arenaMaxX} before the fight is triggered (else the boss FSM can loop and be disabled for good)",
+      "if": [ { "left": "${param.arenaMinX}", "op": "truthy" } ],
+      "that": [ { "path": "${param._}apac.result.hero.position.x", "op": "gte", "value": "${=${param.arenaMinX}}" },
+               { "path": "${param._}apac.result.hero.position.x", "op": "lte", "value": "${=${param.arenaMaxX}}" } ] },
+    { "do": "call", "on": "${param.otherInstance}", "command": "status", "name": "${param.otherInstance}: hero position (arena check)", "if": [ { "left": "${param.arenaMinX}", "op": "truthy" },{ "left": "${param.otherInstance}", "op": "truthy" } ], "saveAs": "${param._}apbc" },
+    { "do": "assert", "name": "ARENA: ${param.otherInstance} hero is inside the arena x ${param.arenaMinX}..${param.arenaMaxX} before the fight is triggered (else the boss FSM can loop and be disabled for good)",
+      "if": [ { "left": "${param.arenaMinX}", "op": "truthy" },{ "left": "${param.otherInstance}", "op": "truthy" } ],
+      "that": [ { "path": "${param._}apbc.result.hero.position.x", "op": "gte", "value": "${=${param.arenaMinX}}" },
+               { "path": "${param._}apbc.result.hero.position.x", "op": "lte", "value": "${=${param.arenaMaxX}}" } ] },
     // Recipes (live patches) run after scene/load automatically; this flow enters the arena by walking, so run the boss recipe explicitly.
     // Re-assert god mode right before the fight (every boss-start; scene loads / re-hosts / a previous boss-restore must not leave the heroes mortal).
     { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode (re-asserted before the fight)",

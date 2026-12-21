@@ -1,5 +1,5 @@
 {
-  "description": "Groal (Swamp Shaman): the fight is started through the scene's Battle Scene (BattleScene.StartBattle, like the other Battle Scene bosses) first; sending BATTLE START straight to the boss FSM (Dormant -> Fake Battle End) skipped the Battle Scene, whose End Battle the boss's death waits on (boss reached hp<0 and never died). The boss BATTLE START stays as a fallback (ignored by an FSM that already left Dormant). Edit freely; remove \"auto\" to keep it from being regenerated.",
+  "description": "Groal (Swamp Shaman): the fight is started through the scene's Battle Scene (BattleScene.StartBattle, like the other Battle Scene bosses) first; sending BATTLE START straight to the boss FSM (Dormant -> Fake Battle End) skipped the Battle Scene, whose End Battle the boss's death waits on (boss reached hp<0 and never died). The boss BATTLE START stays as a fallback (ignored by an FSM that already left Dormant). Edit freely; remove \"auto\" to keep it from being regenerated. s24: the hero is put INSIDE the arena (x 60; Control's 'Dive Up Antic' <-> 'Retry Frame' loop retries within one frame until hero.x +/- 3..10 lies in 48..75.5, outside that PlayMaker's loop limit disables the FSM for good) before the battle starts; y: floor nearest to the current height (live check: confirm the floor y of x=60).",
   "boss": "groal",
   "settleMs": 500,
   "steps": [
@@ -11,6 +11,17 @@
         "timeoutMs": 30000
       },
       "optional": true
+    },
+    {
+      "command": "hero/set",
+      "name": "hero into the arena (x 60, floor nearest to the current height) BEFORE the battle starts",
+      "args": {
+        "x": 60,
+        "snapToFloor": true
+      }
+    },
+    {
+      "sleepMs": 500
     },
     {
       "command": "reflect/call",

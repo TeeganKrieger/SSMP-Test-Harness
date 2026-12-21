@@ -555,6 +555,8 @@ internal static class PlanGen {
                 if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
                 if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
                 if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
+                // Arena the heroes must be INSIDE before the fight is triggered (Groal: x 48..75.5; arenaX = where both are put, arenaY optional).
+                foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX" }) if (b[ak] != null) start[ak] = b[ak]!.ToString();
                 var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000 + waitMs, "pairs");
                 var s2 = FlowStep($"{g}-hp", $"{id} hp sync", "boss-hp-sync", new JsonObject {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
@@ -574,6 +576,8 @@ internal static class PlanGen {
                 for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
                 if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
+                // No death event and no isDead (Voltvyrm): the shared defeat flag on both players is the cross-player end signal, so it is required, not just an INFO line.
+                if ((bool?) b["defeatCriteria"]?["noDeathEvent"] == true && !string.IsNullOrEmpty(flag)) s3["vars"]!["flagRequired"] = "true";
                 // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
                 var dc = b["defeatCriteria"] as JsonObject;
                 foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000") })

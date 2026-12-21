@@ -1791,8 +1791,9 @@
     "controlStates": [
      "Open Arena"
     ],
-    "note": "s19: death completes through the FSM: the solo kill reached \"Open Arena\" and set defeatedZapCoreEnemy with isDead false. s22: isDead stays false, so no boss_death_follow can exist: only that event check is skipped (noDeathEvent); the end state \"Open Arena\" is still required on both players.",
-    "noDeathEvent": true
+    "note": "s19: death completes through the FSM: the solo kill reached \"Open Arena\" and set defeatedZapCoreEnemy with isDead false. s22: isDead stays false, so no boss_death_follow can exist: only that event check is skipped (noDeathEvent); s24 (reports 073409 host kill / 073632 client kill): the host's own object NEVER gets isDead (hp<=0, dying=true, Control Death Hit > Steam > Blow > Open Arena in ~7 s) and the client clone stays hp<=0 dying with Control \"\" (its FSM never runs), so \"dead on the other player\" can only mean: scene host reached \"Open Arena\" (both killers), the defeat flag is true on BOTH players (flagRequired) and the other player shows hp<=0/dying parity (hpZeroOnOther). Open: whether the host FSM waits in \"Open Arena\" for a player to walk through / the gate.",
+    "noDeathEvent": true,
+    "hpZeroOnOther": true
    },
    "exactName": true,
    "summons": [],
@@ -2022,6 +2023,9 @@
    "enterX": null,
    "enterY": null,
    "enterWalk": null,
+   "arenaX": 60,
+   "arenaMinX": 48,
+   "arenaMaxX": 75.5,
    "defeatedFlags": [
     "DefeatedSwampShaman"
    ],

@@ -439,6 +439,8 @@ internal sealed class GameCommands {
 
         var x = req.Float("x");
         var y = req.Float("y");
+        // x with snapToFloor but no y: search for the floor around the CURRENT height (recipes cannot compute a y).
+        if (x.HasValue && !y.HasValue && req.Bool("snapToFloor") == true) y = hc.transform.position.y;
         if (x.HasValue && y.HasValue) {
             var ty = y.Value;
             if (req.Bool("snapToFloor") == true) {
