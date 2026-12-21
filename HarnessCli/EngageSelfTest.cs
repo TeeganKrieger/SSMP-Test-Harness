@@ -65,7 +65,50 @@ internal static class EngageSelfTest {
         }
     }
 
+    /// <summary>go/find 'Corpse*': the corpse of the kill at the position given per look (call index) for each instance; null = none.</summary>
+    private sealed class CorpseGame(Func<string, int, (double X, double Y)?> pos) : IHarnessBackend {
+        private readonly Dictionary<string, int> _calls = new();
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var n = _calls.GetValueOrDefault(instance);
+            _calls[instance] = n + 1;
+            var matches = new JsonArray();
+            if (n > 0 && pos(instance, n - 1) is { } p) matches.Add(new JsonObject { ["instanceId"] = instance == "h" ? 11 : 22, ["path"] = "Corpse Bone Flyer(Clone)", ["active"] = true, ["position"] = new JsonObject { ["x"] = p.X, ["y"] = p.Y } });
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = new JsonObject { ["matches"] = matches } });
+        }
+    }
+
+    private static List<(string Name, bool Pass, string Detail, bool Informational)> CorpseRun(Func<string, int, (double X, double Y)?> pos) {
+        var g = new CorpseGame(pos);
+        var before = Corpses.Snapshot(g, "h").GetAwaiter().GetResult(); // call 0: empty
+        Corpses.Snapshot(g, "c").GetAwaiter().GetResult();
+        var obs = Corpses.Observe(g, "h", "c", before, [], 10, 5, lateLookS: 0.1).GetAwaiter().GetResult();
+        return Corpses.Judge(obs, "h", "c");
+    }
+
+    private static void CorpseChecks() {
+        var landed = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : (10.4 + n * 0.4, 5.0)); // 0.4 .. 1.2 units apart (s26 control: 0..1.7)
+        Check(landed.Any(c => c.Name == "corpses" && c.Pass) && landed.Any(c => c.Name == "corpse displaced" && c.Pass), "corpses: a corpse that lands near the host's (0.4..1.2 units, looks at 0.3/0.8/1.5 s) passes both checks");
+        var fell = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : (n switch { 0 => (13.0, 3.0), 1 => (22.0, -10.0), _ => (60.0, -60.0) })); // s26: 3, 25, 70 units
+        var fd = fell.First(c => c.Name == "corpse displaced");
+        Check(fell.First(c => c.Name == "corpses").Pass && !fd.Pass && fd.Detail.Contains("corpse displaced") && fd.Detail.Contains("units from the host's") && fd.Detail.Contains("0.3 s"),
+            "corpses: a client corpse that falls away is 'corpse displaced' (count still ok), with the distance and the position at every look: " + fd.Detail[..Math.Min(150, fd.Detail.Length)]);
+        var missing = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : null);
+        Check(!missing.First(c => c.Name == "corpses").Pass && missing.All(c => c.Name != "corpse displaced"), "corpses: no corpse on the client stays the separate failure 'corpses' (no displacement check)");
+        var none = CorpseRun((i, n) => null);
+        Check(none.Count == 1 && none[0].Pass && none[0].Informational, "corpses: host leaves none -> informational, nothing else judged");
+        var late = CorpseRun((i, n) => n < 2 ? null : (i == "h" ? (10.0, 5.0) : (10.5, 5.0)));
+        Check(late.First(c => c.Name == "corpses").Pass, "corpses: a corpse that appears after the first looks is counted (new at any look)");
+        Check(Corpses.DisplaceUnits == 4, "corpses: tolerance 4 units (s26: landed corpses 0..1.7 apart, falling ones 15+ at 0.8 s)");
+    }
+
     private static void DyingChecks() {
+        CorpseChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");
