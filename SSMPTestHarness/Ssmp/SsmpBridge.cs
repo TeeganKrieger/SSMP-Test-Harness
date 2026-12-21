@@ -193,6 +193,40 @@ internal sealed class SsmpBridge {
         return result;
     }
 
+    /// <summary>A remote player as the companion needs it (no JSON, cheap enough for a few calls per second).</summary>
+    public readonly struct RemoteInfo {
+        public RemoteInfo(ushort id, string name, bool inScene, GameObject? obj) { Id = id; Name = name; InScene = inScene; Obj = obj; }
+        public ushort Id { get; }
+        public string Name { get; }
+        public bool InScene { get; }
+        public GameObject? Obj { get; }
+    }
+
+    /// <summary>The remote player to follow: by username (case-insensitive), else the first one in this scene, else the first one. False when there is none.</summary>
+    public bool TryFindRemote(string? username, out RemoteInfo info) {
+        info = default;
+        if (!Present || GameManager == null) return false;
+        if (Get(RequireClientManager(), "Players") is not IEnumerable players) return false;
+        RemoteInfo? first = null, firstInScene = null;
+        foreach (var p in players) {
+            if (p == null) continue;
+            var go = Get(p, "PlayerObject") as GameObject;
+            var cur = new RemoteInfo((ushort) (Get(p, "Id") ?? (ushort) 0), Get(p, "Username")?.ToString() ?? "", GetAs<bool>(p, "IsInLocalScene"), go);
+            if (!string.IsNullOrEmpty(username)) {
+                if (string.Equals(cur.Name, username, StringComparison.OrdinalIgnoreCase)) { info = cur; return true; }
+                continue;
+            }
+
+            first ??= cur;
+            if (cur.InScene && firstInScene == null) firstInScene = cur;
+        }
+
+        var pick = firstInScene ?? first;
+        if (pick == null) return false;
+        info = pick.Value;
+        return true;
+    }
+
     /// <summary>Maps game objects of SSMP-synchronised entities to their entity ids (host and client objects).</summary>
     public System.Collections.Generic.Dictionary<GameObject, (ushort id, string role, string type)> EntityMap() {
         var map = new System.Collections.Generic.Dictionary<GameObject, (ushort, string, string)>();

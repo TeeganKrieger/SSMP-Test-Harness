@@ -630,6 +630,52 @@ about moving platforms. Check the map first and use intermediate `x` targets.
 | `GET /api/events` | `since, limit, source, kind` | `{events, lastSeq, latestSeq}` |
 | `GET /api/ssmp-server/status`, `POST .../start \| stop \| input` | start: `{path, port, fullSync, copy, pty, waitReady}`; input: `{line}` | process status |
 
+## AI companion (play with a bot instead of a second person)
+
+One game instance can play a second player for you: it walks after you, jumps and drops where you did, waits and strolls about
+while you stand still, and attacks the enemies and bosses it meets with real nail swings, so SSMP's normal sync is exercised. You
+play the host by hand; the companion is a normal SSMP client with its own multiplayer save. It is separate from the automated test
+sessions and never touches single-player saves (it refuses to start unless the multiplayer save folder is active).
+
+**Start it** (on the instance that should be the bot; both players must be in the same SSMP session):
+
+```
+harness companion pc-a start                       # follows the only other player
+harness companion pc-a start --player Alice --aggressiveness high --invulnerable
+harness companion pc-a status                      # state, target, counters
+harness companion pc-a stop
+```
+
+Or set a hotkey in `BepInEx/config/ssmp-test-harness.cfg` (section `[Companion]`, `ToggleKey`, off by default) to toggle it from the
+bot's own window. The other options live there too (`Player`, `Aggressiveness`, `Teleport`, `Invulnerable`, `Wander`,
+`WanderRadius`, `Leash`). The bot's overlay shows its state, e.g. `Companion: Wander (host idle)  hits 12/3  deaths 0  tp 1`.
+
+What it does:
+
+* **Travelling**: when you really move away it follows (small movements do nothing) and stops a few units short of you, not on top of you.
+  It records your path and jumps where you jumped (height and hold time from your jump), drops where you dropped, and skips loops.
+  On open ground it simply walks to you. Sprints with the dash when far behind.
+* **Standing around**: when you idle it strolls to random safe spots within `WanderRadius` of you, pauses, turns around, sometimes hops
+  onto a nearby ledge. No hazards, no exits, no benches, NPCs or shops.
+* **Fighting**: attacks living enemies that SSMP syncs, near you or near itself, on the side of the enemy you are not on, swinging
+  up and down when it makes sense, stepping back after hits, healing when it is safe, dodging close attacks. It breaks off if you travel on or
+  it ends up too far from you for a few seconds (`Leash`). Against a boss the arena is the limit, not your distance.
+* **Rooms**: when you leave through a gate it takes the same gate; if the gate is unknown or walking fails it uses a scene load with that gate or
+  `/tp <you>` (only if `Teleport` is on). It never loads a scene you are not in.
+* **Dying**: it respawns normally, then comes back to you. `--invulnerable` turns on god mode for it instead.
+* **Safety net** (`Teleport`, default on, logged and counted): if it is stuck, a trail segment fails twice (for example a jump needing an ability its
+  save lacks) or it is far away for many seconds, it teleports next to you on safe floor.
+
+You can use the bot's window normally; keyboard input there is not blocked, so leave it alone while it runs or press `companion stop`.
+
+Events for other tools (kind `state`, rate limited): `companion.started`, `companion.state` (from, to, reason), `companion.stats` (every
+10 s: hitsTaken, hitsDealt, swings, deaths, teleports, trailTeleports, stuckRecoveries, exitsTaken, weakSpots), `companion.teleport`,
+`companion.weak_spot` (scene, x, y, reason: where a recorded route failed), `companion.exit`, `companion.stopped`.
+
+Known limits: no path finding (it follows your trail or walks straight), so vertical rooms, moving platforms, and anything you did with
+abilities it lacks fall back to the teleport. It only fights enemies SSMP syncs. Hazards are only avoided by staying off them while
+strolling and by dodging attacks; it does not read boss patterns.
+
 ## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
 
 Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes

@@ -30,6 +30,8 @@ internal static class InputInjector {
 
     private static readonly List<Press> Timeline = new();
     private static readonly HashSet<PlayerAction> Held = new();
+    /// <summary>Held by the companion (per frame, no timeline entries / allocations); merged into Held by Update.</summary>
+    private static readonly HashSet<PlayerAction> Owned = new();
     private static volatile bool _anyHeld;
     private static Harmony? _harmony;
     public static string? PatchError { get; private set; }
@@ -66,6 +68,20 @@ internal static class InputInjector {
         } catch {
             // never break input processing
         }
+    }
+
+    /// <summary>Resolve an action by name once (the companion caches the result).</summary>
+    public static PlayerAction Resolve(string name) => ResolveAction(name);
+
+    /// <summary>Hold or release an action for an owner that decides every frame (no allocation).</summary>
+    public static void SetOwned(PlayerAction action, bool on) {
+        if (on) Owned.Add(action);
+        else Owned.Remove(action);
+    }
+
+    public static void ClearOwned() {
+        Owned.Clear();
+        Update();
     }
 
     /// <summary>All injectable action names (HeroActions PlayerAction fields).</summary>
@@ -145,6 +161,8 @@ internal static class InputInjector {
         foreach (var p in Timeline) {
             if (p.Start <= now) Held.Add(p.Action);
         }
+
+        foreach (var a in Owned) Held.Add(a);
 
         _anyHeld = Held.Count > 0;
     }
