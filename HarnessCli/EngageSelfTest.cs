@@ -152,7 +152,7 @@ internal static class EngageSelfTest {
 
     /// <summary>Belleater like: Head Control cycles; at hp&lt;=0 a hit only counts while Control is in the window (Idle/Slash/Spit); then Death Control = 'Death Hit V2' and Control = 'Stay Away'.</summary>
     private sealed class Centipede : IHarnessBackend {
-        public int Reads, Hits, HitsInWindow;
+        public int Reads, Hits, HitsInWindow, FsmListCalls;
         public bool Killed;
         private static readonly string[] Cycle = ["Away", "Appear Antic", "Appear 1", "Idle", "Slash", "Recover", "Disappear 2", "Away", "Appear Antic", "Idle", "Spit"];
         private static readonly HashSet<string> Window = ["Idle", "Slash", "Spit", "Recover", "Disappear 2"];
@@ -167,8 +167,14 @@ internal static class EngageSelfTest {
             var res = new JsonObject();
             if (command == "entities") {
                 Reads++;
-                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Giant Centipede Head", ["isDead"] = false, ["dying"] = true, ["hp"] = -20, ["initHp"] = 700, ["invincible"] = false, ["controlState"] = State,
-                    ["fsmStates"] = new JsonObject { ["Control"] = State, ["Death Control"] = Killed ? "Death Hit V2" : "Can Die" } });
+                // like the real plugin: only the brain FSM ('Control') is reported, NOT the helper FSM 'Death Control' (s27)
+                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Giant Centipede Head", ["path"] = "Boss Scene/Giant Centipede Head", ["isDead"] = false, ["dying"] = true, ["hp"] = -20, ["initHp"] = 700, ["invincible"] = false, ["controlState"] = State,
+                    ["fsmStates"] = new JsonObject { ["Control"] = State } });
+            } else if (command == "fsm/list") {
+                FsmListCalls++;
+                res["fsms"] = new JsonArray(
+                    new JsonObject { ["path"] = "Boss Scene/Giant Centipede Head", ["fsmName"] = "Control", ["activeState"] = State },
+                    new JsonObject { ["path"] = "Boss Scene/Giant Centipede Head", ["fsmName"] = "Death Control", ["activeState"] = Killed ? "Death Hit V2" : "Can Die" });
             } else if (command == "entities/damage") { Hits++; if (Window.Contains(State)) { HitsInWindow++; Killed = true; } }
             return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
         }
@@ -185,6 +191,13 @@ internal static class EngageSelfTest {
         var g = new Centipede();
         var r = DyingPhase.Run(g, "pc-a", "pc-a", "Giant Centipede Head", JsonValue.Create(1), 0, 150, 40, new HashSet<string>(), _ => { }, CancellationToken.None, true, ["Death Control=Death Hit V2"]).GetAwaiter().GetResult();
         Check((string?) r["outcome"] == "done" && g.Killed && g.HitsInWindow == 1 && g.Hits >= 2 && g.Hits <= 12, $"finisher run: hits at hp<=0 until one lands in the kill window, then the end signal ends the phase ({g.Hits} hits, {g.HitsInWindow} in the window): {r["summary"]}");
+        Check(g.FsmListCalls > 0, "finisher run: 'Death Control' is read with fsm/list (the entities command does not report helper FSMs)");
+        var flowTxt = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-defeat-shared.json"));
+        Check(flowTxt.Contains("reaches ${param.defeatFsmState} (the object itself never dies)") && flowTxt.Contains("\"result.fsms[?activeState=${param.defeatFsmState}]\""),
+            "flow boss-defeat-shared: a defeatFsm boss waits for its end FSM with fsm/list (not for entities isDead)");
+        var gNone = new Centipede();
+        DyingPhase.WithEndFsms(gNone, "pc-a", new JsonArray(new JsonObject { ["path"] = "x", ["fsmStates"] = new JsonObject() }), ["__none__=__none__"]).GetAwaiter().GetResult();
+        Check(gNone.FsmListCalls == 0, "end FSM: bosses without an end FSM cause no fsm/list traffic");
         Check(HarnessCli.Scenario.JsonPath.TrySelect(JsonNode.Parse("{\"result\":{\"entities\":[{\"fsmStates\":{\"Death Control\":\"Death Hit V2\"}}]}}"), "result.entities[?fsmStates.Death Control=Death Hit V2]", out var hit) && hit != null
               && !HarnessCli.Scenario.JsonPath.TrySelect(JsonNode.Parse("{\"result\":{\"entities\":[{\"fsmStates\":{\"Death Control\":\"Can Die\"}}]}}"), "result.entities[?fsmStates.Death Control=Death Hit V2]", out _),
             "finisher: flow path filter on another FSM of the entity ('fsmStates.Death Control') works");
@@ -193,6 +206,89 @@ internal static class EngageSelfTest {
         var dc = bel["defeatCriteria"]!;
         Check((bool?) dc["finisher"] == true && (string?) dc["defeatFsm"] == "Death Control=Death Hit V2" && (string?) dc["endFsmState"] == "Bell Best Appear" && (bool?) dc["hpZeroOnOther"] == true && bel["partners"] == null,
             "belleater data: finisher, end signal Death Hit V2 / Centipede Control 'Bell Best Appear', client judged by hp<=0, no separate Butt partner");
+    }
+
+    private static void TrobbioChecks() {
+        var bosses = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json")))!["bosses"]!.AsArray();
+        var dc = bosses.First(b => (string?) b!["id"] == "trobbio")!["defeatCriteria"];
+        Check((string?) dc?["controlState"] == "Fanning" && (bool?) dc?["noDeathEvent"] == true && (bool?) dc?["hpZeroOnOther"] == true,
+            "trobbio data: end state 'Fanning' (object never isDead, no death event, clone judged by hp<=0; the defeated flag stays required on both players)");
+        Check(Unstick.Done(new JsonArray(new JsonObject { ["isDead"] = false, ["controlState"] = "Fanning" }), new HashSet<string> { "Fanning" }, out _),
+            "trobbio: a boss in its end state 'Fanning' needs no unstick events (ZERO HP / STUN / ENTER replayed its whole death)");
+    }
+
+    /// <summary>Phantom like: Control cycles; 'Parry Ready' lasts 1.5 s and only a QuickCast press inside it ends the fight; Death Control 'Ready' needs blocked hits to advance the phases.</summary>
+    private sealed class Phantom : IHarnessBackend {
+        public int Reads, Presses, Nudges;
+        public bool Ended;
+        private readonly DateTime _t0 = DateTime.UtcNow;
+        private double Sec => (DateTime.UtcNow - _t0).TotalSeconds;
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        // after 3 blocked hits the Control FSM reaches 'Parry Ready' for 0.5 s (scaled-down window) and ends only when a press landed inside it
+        private double? _readyAt;
+        private string Ctl() {
+            if (Ended) return "Cross Slash";
+            if (Nudges >= 3 && _readyAt == null) _readyAt = Sec;
+            if (_readyAt != null && Sec - _readyAt < 0.5) return "Parry Ready";
+            return _readyAt != null ? "Parry Swipe" : "Clash Cutscene";
+        }
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var res = new JsonObject();
+            if (command == "entities") {
+                Reads++;
+                if (Ended) { res["entities"] = new JsonArray(); return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res }); } // the fight is over: the boss is gone
+                res["entities"] = new JsonArray(new JsonObject { ["name"] = "Phantom", ["path"] = "Boss Scene/Phantom", ["isDead"] = false, ["active"] = true, ["dying"] = true, ["hp"] = -16, ["invincible"] = true, ["controlState"] = Ctl() });
+            } else if (command == "fsm/list") {
+                res["fsms"] = new JsonArray(new JsonObject { ["path"] = "Boss Scene/Phantom", ["fsmName"] = "Control", ["activeState"] = Ctl() },
+                    new JsonObject { ["path"] = "Boss Scene/Phantom", ["fsmName"] = "Death Control", ["activeState"] = "Ready" });
+            } else if (command == "input") { Presses++; if (Ctl() == "Parry Ready") Ended = true; }
+            else if (command == "entities/damage") { Nudges++; if ((bool?) args?["ignoreInvulnerable"] != false) throw new Exception("nudge must be a normal (blocked) hit"); }
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
+        }
+    }
+
+    private static void ParryChecks() {
+        var spec = new Parry.Spec("Parry Ready", NudgeGapMs: 50);
+        var look = new Parry.Look(false, true, true, "Clash Cutscene", "Ready");
+        Check(Parry.Decide(look, spec, 0, 0, null, null) == "nudge" && Parry.Decide(look, spec, 0, 6, null, null) == "wait" && Parry.Decide(look, spec, 0, 0, null, 10) == "wait"
+              && Parry.Decide(look with { Control = "Parry Ready" }, spec, 0, 0, null, null) == "press" && Parry.Decide(look with { Control = "Parry Ready" }, spec, 1, 0, 200, null) == "wait"
+              && Parry.Decide(look with { Control = "Parry Ready" }, spec, 1, 0, 1200, null) == "press" && Parry.Decide(look with { Done = true }, spec, 0, 0, null, null) == "done"
+              && Parry.Decide(look with { Invincible = false }, spec, 0, 0, null, null) == "wait",
+            "parry: press at once in 'Parry Ready' (retry only after a second), blocked hits only while dying + invincible + Death Control 'Ready' (bounded, gap), done when the boss is gone/in an end state");
+        var g = new Phantom();
+        var r = Parry.Run(g, "pc-a", "pc-a", "Phantom", spec, new HashSet<string>(), 6000, _ => { }, CancellationToken.None, 20).GetAwaiter().GetResult();
+        Check((string?) r["outcome"] == "done" && g.Ended && g.Nudges == 3 && g.Presses >= 1, $"parry run: 3 blocked hits, then QuickCast injected inside the 'Parry Ready' window ends the sequence ({g.Presses} press(es), {g.Nudges} hits): {r["summary"]}");
+        var ph = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json")))!["bosses"]!.AsArray().First(b => (string?) b!["id"] == "phantom")!["defeatCriteria"]!["parry"];
+        var flowTxt = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-defeat-shared.json"));
+        Check((string?) ph?["state"] == "Parry Ready" && (string?) ph?["action"] == "QuickCast" && flowTxt.IndexOf("\"do\": \"parry\"", StringComparison.Ordinal) is var pi and > 0 && pi < flowTxt.IndexOf("\"do\": \"dyingPhase\"", StringComparison.Ordinal),
+            "phantom data + flow: defeatCriteria.parry 'Parry Ready'/QuickCast; the parry step runs before the no-hit dying phase");
+        var pd = Path.Combine(Path.GetTempPath(), "parry-plan-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            Console.SetOut(TextWriter.Null);
+            PlanGen.Command(new Args(["boss-matrix", "--out", pd, "--bosses", Path.Combine(AppContext.BaseDirectory, "data", "bosses.json"), "--pairs", "pc-a:pc-a-2", "--no-bringup", "--bosses-only", "phantom,grandmothersilk", "--killers", "host"]));
+        } finally { Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true }); }
+        var plan = JsonNode.Parse(File.ReadAllText(pd))!;
+        var defeat = (plan["steps"] as JsonArray)!.OfType<JsonObject>().First(x => (string?) x["flow"] == "boss-defeat-shared" && (string?) x["vars"]?["bossName"] == "Phantom");
+        var silkStart = (plan["steps"] as JsonArray)!.OfType<JsonObject>().First(x => (string?) x["flow"] == "boss-start" && (string?) x["vars"]?["bossName"] == "Silk Boss");
+        File.Delete(pd);
+        Check((string?) defeat["vars"]!["parryState"] == "Parry Ready" && (string?) defeat["vars"]!["parryAction"] == "QuickCast" && (string?) silkStart["vars"]!["arenaX"] == "20" && (string?) silkStart["vars"]!["arenaMaxX"] == "43.5",
+            "plan: phantom defeat carries parryState/parryAction; grandmothersilk start places both heroes at x 20 (within 16 x-units of the boss, arena check 12..43.5)");
+    }
+
+    private static void RequiredFlagOrderChecks() {
+        var t = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "flows", "boss-start.json"));
+        int At(string s) => t.IndexOf(s, StringComparison.Ordinal);
+        var restore = At("PlayerData back to the fresh state");
+        var record = At("record fresh PlayerData");
+        var req = At("required flag ${param.reqFalse1} = false");
+        var load = At("\"name\": \"${param.on}: load ${param.scene}");
+        Check(restore > 0 && record > restore && req > record && load > req && At("required flag ${param.reqTrue1} = true") > record,
+            "boss-start: requiredFlags are set AFTER the fresh-state restore/record and before the scene load (s27 firstsinner: the restore put hasSilkBomb back to true)");
     }
 
     private static void CorpseChecks() {
@@ -215,6 +311,9 @@ internal static class EngageSelfTest {
         CorpseChecks();
         ProbeChecks();
         FinisherChecks();
+        TrobbioChecks();
+        RequiredFlagOrderChecks();
+        ParryChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");
@@ -252,6 +351,9 @@ internal static class EngageSelfTest {
             var g2 = new Game { EngagesOnHeroSet = true };
             var r2 = Engage.Run(g2, "pc-a", "Lace Boss1", "lace1", null, 20000, false, true, false, CancellationToken.None, 1000).GetAwaiter().GetResult();
             Check((bool?) r2["engaged"] == true && (string?) r2["method"] != "natural" && g2.Commands.Contains("hero/set"), "engage: a boss still idle after the grace period is walked to as before");
+            Check(Engage.PickSceneHost("pc-a", "pc-a-2", false, true) == "pc-a-2" && Engage.PickSceneHost("pc-a", "pc-a-2", true, false) == "pc-a" && Engage.PickSceneHost("pc-a", "pc-a-2", null, null) == "pc-a"
+                && Engage.PickSceneHost("pc-a", null, false, true) == "pc-a" && Engage.PickSceneHost("pc-a", "pc-a-2", false, false) == "pc-a",
+                "engage: the scene host (the other game when it is the host) is the instance the fight is judged on");
         } catch (Exception e) {
             Check(false, "engage selftest threw " + e);
         } finally {

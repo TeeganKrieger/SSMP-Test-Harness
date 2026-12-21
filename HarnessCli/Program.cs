@@ -1189,7 +1189,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

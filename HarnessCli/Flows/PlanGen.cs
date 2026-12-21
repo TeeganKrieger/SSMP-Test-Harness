@@ -33,6 +33,8 @@ internal static class PlanGen {
         Hx.WriteAtomic(outPath, plan.ToJsonString(Json.Pretty));
         var steps = (plan["steps"] as JsonArray)?.Count ?? 0;
         Console.WriteLine($"{kind}: {steps} step(s) -> {outPath}" + (plan["unplanned"] is JsonArray { Count: > 0 } u ? $" ({u.Count} unplanned, see \"unplanned\" in the file)" : ""));
+        // Warnings (e.g. a boss dropped because no pair host matches its preferSceneHost) must reach the console, not only the plan file.
+        foreach (var w in (plan["warnings"] as JsonArray)?.Select(w => w?.ToString()).Where(w => !string.IsNullOrEmpty(w)) ?? []) Console.WriteLine("WARNING: " + w);
         Console.WriteLine($"run: harness session {outPath}   (resume after a crash: --resume)");
         return 0;
     }
@@ -578,6 +580,14 @@ internal static class PlanGen {
                 for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
                 if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
+                // parry (Phantom): {state, action?, nudgeHits?, timeoutMs?}: the end needs a real QuickCast within about 0.4 s of Control 'Parry Ready' (step "parry", Flows/Parry.cs).
+                if (b["defeatCriteria"]?["parry"] is JsonObject pry && (string?) pry["state"] is { Length: > 0 } pst) {
+                    s3["vars"]!["parryState"] = pst;
+                    if ((string?) pry["action"] is { Length: > 0 } pac) s3["vars"]!["parryAction"] = pac;
+                    if (pry["nudgeHits"] != null) s3["vars"]!["parryNudgeHits"] = pry["nudgeHits"]!.ToString();
+                    if (pry["timeoutMs"] != null) s3["vars"]!["parryTimeoutMs"] = pry["timeoutMs"]!.ToString();
+                }
+
                 // finisher (belleater): one hit every dyingGapMs from hp<=0 until the end signal. defeatFsm "Fsm Name=State" = end signal in another FSM of the boss entity (counts as defeated like a control state).
                 // endFsmMatch/endFsmState: the scene logic that must be in that state for the fight to END for the players (fsm/list on the scene host).
                 if ((bool?) b["defeatCriteria"]?["finisher"] == true) s3["vars"]!["finisher"] = "true";
@@ -598,6 +608,7 @@ internal static class PlanGen {
                 if (dc?["damagePct"] is { } dpct && double.TryParse(dpct.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var dpv) && dpv > 0) s3["vars"]!["hitIntervalMs"] = dc?["hitIntervalMs"]?.ToString() ?? "1000";
                 s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 120000) + 2 * (int.TryParse(s3["vars"]!["eventWaitMs"]!.ToString(), out var ew) ? ew : 120000) + 90000
                     + (int.TryParse(s3["vars"]!["dyingWaitMs"]!.ToString(), out var dyw) ? dyw : 20000) + ((int.TryParse(s3["vars"]!["dyingHits"]!.ToString(), out var dyh) ? dyh : 3) + 1) * (int.TryParse(s3["vars"]!["dyingGapMs"]!.ToString(), out var dyg) ? dyg : 10000);
+                if (s3["vars"]!["parryState"] != null) s3["timeoutMs"] = (int) s3["timeoutMs"]! + (int.TryParse(s3["vars"]!["parryTimeoutMs"]?.ToString(), out var pto) ? pto : 120000);
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
                 var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin, ["hostSlot"] = "${hostSlot}", ["clientSlot"] = "${clientSlot}", ["port"] = "${port}" };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
@@ -617,7 +628,10 @@ internal static class PlanGen {
                     } else if (!a.Flag("ignore-prefer-scene-host")) {
                         // s24: falling back to ANY pair ran these arenas on the 100% save of slot 1 and failed with 'fight not engaged' every time (the arena is gated by the scene host's
                         // local story flags): the boss is not planned on pairs without a matching scene host (never a fake failure). --ignore-prefer-scene-host plans it anyway.
-                        warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host: NOT planned on these pairs (run it on a pair with host slot 3/4, or pass --ignore-prefer-scene-host)");
+                        var dropMsg = $"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host: NOT planned on these pairs (run it on a pair with host slot 3/4, or pass --ignore-prefer-scene-host)";
+                        if (!warnings.Contains(dropMsg)) warnings.Add(dropMsg);
+                        if (!unplanned.OfType<JsonObject>().Any(u => (string?) u["id"] == id && ((string?) u["reason"] ?? "").StartsWith("preferSceneHost", StringComparison.Ordinal)))
+                            Skip($"preferSceneHost {string.Join(",", prefer)} matches no pair host (--ignore-prefer-scene-host plans it anyway)");
                         return;
                     } else warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host; planned anyway (--ignore-prefer-scene-host)");
                 }

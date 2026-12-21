@@ -128,6 +128,14 @@ public static class Engage {
         return baseline != null && ((FsmStateChanged(e, baseline) && (bool?) e["fightActive"] != false) || HpChanged(e, baseline));
     }
 
+    /// <summary>
+    /// The instance the fight must be judged on: the scene host (its game runs the real boss; the other game only holds the inactive Clone). The first game stays the choice
+    /// when it is the scene host, when the other one is not known to be, or when neither is known (s27: with the other game as scene host the engage check on the first
+    /// game reported a false "not engaged", e.g. savagebeastfly-marrow, skulltyrant with a client killer).
+    /// </summary>
+    public static string PickSceneHost(string on, string? other, bool? onIsSceneHost, bool? otherIsSceneHost) =>
+        string.IsNullOrEmpty(other) || onIsSceneHost == true ? on : otherIsSceneHost == true ? other : on;
+
     private static bool HpChanged(JsonObject e, JsonObject baseline) {
         var a = Hx.Num(e["hp"]); var b = Hx.Num(baseline["hp"]);
         return a != null && b != null && Math.Abs(a.Value - b.Value) > 0.01;

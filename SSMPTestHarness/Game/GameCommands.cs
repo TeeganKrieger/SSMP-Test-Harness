@@ -502,8 +502,12 @@ internal sealed class GameCommands {
         var size = col != null ? (Vector2) col.bounds.size : new Vector2(1f, 2.5f);
         var centerOffset = col != null ? col.bounds.center.y - hc.transform.position.y : 0f;
         Physics2D.SyncTransforms();
-        var hit = Physics2D.OverlapBox(new Vector2(x, y + centerOffset), size * 0.9f, 0f, SceneMapCommands.GroundMask);
-        return hit != null ? $"the hero would be inside terrain ('{hit.name}')" : null;
+        // Only SOLID colliders are terrain (the same filter as the floor search: no triggers). s27 groal: 'Beastling Teleport Region' on a ground layer made every placement at
+        // x 60 'inside terrain' although a manual hero/set at the same spot works (the hero falls to the floor); a trigger region does not block the hero.
+        var buf = new Collider2D[8];
+        var n = Physics2D.OverlapBox(new Vector2(x, y + centerOffset), size * 0.9f, 0f, SceneMapCommands.SolidFilter(), buf);
+        for (var i = 0; i < n; i++) if (buf[i] != null && buf[i].enabled && !buf[i].isTrigger) return $"the hero would be inside terrain ('{buf[i].name}')";
+        return null;
     }
 
     /// <summary>What the floor search saw, for the failure message: ground colliders in a box around the column and the transition state.</summary>
@@ -512,7 +516,10 @@ internal sealed class GameCommands {
             var cols = Physics2D.OverlapBoxAll(new Vector2(x, y), new Vector2(2f, 40f), 0f, SceneMapCommands.GroundMask);
             var scene = CurrentScene();
             var gm = GM.UnsafeInstance;
-            return $"scene {scene}, {cols.Length} ground collider(s) within x+-1, y+-20, gameState {gm?.GameState}";
+            // solid (non-trigger, enabled) vs trigger colliders, and the nearest few solid ones (name, bounds): settles WHY no standable floor was found (live check).
+            var solid = cols.Where(c => c != null && c.enabled && !c.isTrigger).OrderBy(c => Mathf.Abs(c.bounds.max.y - y)).ToList();
+            var near = string.Join("; ", solid.Take(4).Select(c => $"'{c.name}' x {c.bounds.min.x:0.#}..{c.bounds.max.x:0.#} y {c.bounds.min.y:0.#}..{c.bounds.max.y:0.#}"));
+            return $"scene {scene}, {cols.Length} ground-layer collider(s) within x+-1, y+-20 ({solid.Count} solid, {cols.Count(c => c != null && c.isTrigger)} trigger), gameState {gm?.GameState}" + (near.Length > 0 ? $"; nearest solid: {near}" : "");
         } catch (Exception e) {
             return "diag failed: " + e.Message;
         }
