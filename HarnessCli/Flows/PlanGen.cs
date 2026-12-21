@@ -558,8 +558,11 @@ internal static class PlanGen {
                 }, null, 90000, "pairs");
                 var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = boss, ["defeatedFlag"] = flag ?? "",
-                    ["killer"] = killer, ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false", ["deathEvents"] = registered ? "true" : "false"
+                    ["killer"] = killer, ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false",
+                    // defeatCriteria.noDeathEvent (Voltvyrm: ends in 'Open Arena', isDead stays false): only the boss_death_follow event checks are skipped; the end-state checks stay.
+                    ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true ? "true" : "false"
                 }, null, 180000, "pairs");
+                if ((b["partners"] as JsonArray)?.FirstOrDefault()?.ToString() is { Length: > 0 } partner) s3["vars"]!["partnerName"] = partner;
                 // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
                 // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
                 var endStates = new List<string>();
@@ -570,11 +573,12 @@ internal static class PlanGen {
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
                 // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
                 var dc = b["defeatCriteria"] as JsonObject;
-                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "10"), ("unstickAfterMs", "10000") })
+                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000"), ("unstickAfterMs", "10000") })
                     s3["vars"]![key] = dc?[key]?.ToString() ?? def;
                 // damagePct (percent of the boss max hp per hit, multi-phase bosses: grandmothersilk, phantom): about one hit per second instead of 750 ms overkill-style hits.
                 if (dc?["damagePct"] is { } dpct && double.TryParse(dpct.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var dpv) && dpv > 0) s3["vars"]!["hitIntervalMs"] = dc?["hitIntervalMs"]?.ToString() ?? "1000";
-                s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 120000) + 2 * (int.TryParse(s3["vars"]!["eventWaitMs"]!.ToString(), out var ew) ? ew : 120000) + 90000;
+                s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 120000) + 2 * (int.TryParse(s3["vars"]!["eventWaitMs"]!.ToString(), out var ew) ? ew : 120000) + 90000
+                    + (int.TryParse(s3["vars"]!["dyingWaitMs"]!.ToString(), out var dyw) ? dyw : 20000) + ((int.TryParse(s3["vars"]!["dyingHits"]!.ToString(), out var dyh) ? dyh : 3) + 1) * (int.TryParse(s3["vars"]!["dyingGapMs"]!.ToString(), out var dyg) ? dyg : 10000);
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
                 var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin, ["hostSlot"] = "${hostSlot}", ["clientSlot"] = "${clientSlot}", ["port"] = "${port}" };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }

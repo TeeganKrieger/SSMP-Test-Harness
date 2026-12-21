@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick", "dyingPhase"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -548,6 +548,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             // unstick: on, bossName, [graceMs=10000], [maxEvents=12], [endStates=[...]]. A boss that stays alive after graceMs (lost ZERO HP event): sends the non-denied transition events
             // of its own Control FSM once each (evidence logged); never fails (the following death wait is the verdict); see Flows/Unstick.cs.
             "unstick" => await UnstickStep(step),
+            // dyingPhase: on (observed: the scene host's real boss), hitOn (killer), bossName, amount, [waitMs=20000], [gapMs=10000], [maxHits=3], [endStates]. Waits WITHOUT hitting, then single hits; see Flows/DyingPhase.cs. Never fails.
+            "dyingPhase" => await DyingPhaseStep(step),
             _ => StepOutcome.Error($"Unknown step type '{type}'")
         };
     }
@@ -926,6 +928,16 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         }
 
         return StepOutcome.Pass(results, null, string.Join("; ", results.OfType<JsonObject>().Select(r => (bool?) r["needed"] == true ? $"needed, sent {(r["sent"] as JsonArray)?.Count ?? 0} event(s)" : "not needed")));
+    }
+
+    private async Task<StepOutcome> DyingPhaseStep(JsonObject step) {
+        var name = (string?) step["bossName"] ?? throw new ScenarioException("dyingPhase needs bossName");
+        var ends = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var n in step["endStates"] as JsonArray ?? []) if (n?.ToString() is { Length: > 0 } es && es != "__none__") ends.Add(es);
+        var observe = ResolveInstance((string?) step["on"] ?? throw new ScenarioException("dyingPhase needs on"));
+        var hitOn = ResolveInstance((string?) step["hitOn"] ?? (string?) step["on"]!);
+        var r = await Flows.DyingPhase.Run(backend, observe, hitOn, name, step["amount"], IntOf(step["waitMs"], 20000), IntOf(step["gapMs"], 10000), IntOf(step["maxHits"], 3), ends, l => output.WriteLine($"         > dying {name}: {l}"), _ct);
+        return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 
     private async Task<StepOutcome> SleepStep(JsonObject step) {

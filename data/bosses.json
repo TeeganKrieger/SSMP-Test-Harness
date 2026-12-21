@@ -1155,7 +1155,12 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Dock Guard Thrower",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "damagePct": 5,
+    "hits": 80,
+    "timeoutMs": 120000,
+    "note": "s22: two brothers share one fight (registry type ForebrothersSignisAndGron: Dock Guard Thrower + Dock Guard Slasher); the Thrower waits in Death Hit, possibly for its partner, so both are killed (partners) with 5% of max hp hits."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [
@@ -1166,7 +1171,10 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "Dock_08 and Dock_03c each own a Battle Scene item; Dock_09 holds ordinary Dock Guard Slasher/Thrower enemies of the same prefab (census), so the registry type is shared with them. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save). An enterX=29.2/enterY=26 override (Battle Scene trigger box centre) did NOT help, so it is not used; cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner). | s20 analysis: scene moved Dock_08 -> Dock_09. Dock_08 loads with no \"Dock Guard Thrower\" entity at all (engage: no boss entity named ...); its Battle Scene is a wave arena (Bone Flyer, Dock Worker, Pilgrim 02, Shield Dockworker; Dock_08|Heart Piece reward), not the Forebrothers. The census has the Dock Guard Thrower (hp 520) + Slasher (hp 720) pair, type ForebrothersSignisAndGron, only in Dock_09 (Dock_02b has the hp 9999 intro \"Enc1\" thrower). Unverified in game: if Dock_09 also fails, run boss-candidates on it."
+   "notes": "Dock_08 and Dock_03c each own a Battle Scene item; Dock_09 holds ordinary Dock Guard Slasher/Thrower enemies of the same prefab (census), so the registry type is shared with them. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save). An enterX=29.2/enterY=26 override (Battle Scene trigger box centre) did NOT help, so it is not used; cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner). | s20 analysis: scene moved Dock_08 -> Dock_09. Dock_08 loads with no \"Dock Guard Thrower\" entity at all (engage: no boss entity named ...); its Battle Scene is a wave arena (Bone Flyer, Dock Worker, Pilgrim 02, Shield Dockworker; Dock_08|Heart Piece reward), not the Forebrothers. The census has the Dock Guard Thrower (hp 520) + Slasher (hp 720) pair, type ForebrothersSignisAndGron, only in Dock_09 (Dock_02b has the hp 9999 intro \"Enc1\" thrower). Unverified in game: if Dock_09 also fails, run boss-candidates on it.",
+   "partners": [
+    "Dock Guard Slasher"
+   ]
   },
   {
    "id": "greymoor05jailer",
@@ -1603,7 +1611,10 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Spinner Boss",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "hpZeroOnOther": true,
+    "note": "s22: the client copy deliberately stays for the bind with hp<=0 and dying=true; on the player that is not the scene host hp<=0 counts as dead."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [
@@ -1749,7 +1760,8 @@
     "controlStates": [
      "Open Arena"
     ],
-    "note": "s19: death completes through the FSM: the solo kill reached \"Open Arena\" and set defeatedZapCoreEnemy with isDead false."
+    "note": "s19: death completes through the FSM: the solo kill reached \"Open Arena\" and set defeatedZapCoreEnemy with isDead false. s22: isDead stays false, so no boss_death_follow can exist: only that event check is skipped (noDeathEvent); the end state \"Open Arena\" is still required on both players.",
+    "noDeathEvent": true
    },
    "exactName": true,
    "summons": [],
@@ -1990,7 +2002,12 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Swamp Shaman",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "damagePct": 5,
+    "hits": 80,
+    "timeoutMs": 120000,
+    "note": "s22: remote kill left Swamp Shaman invincible in a FSM-guarded phase: percent-of-max hits so scripted phases are not skipped; hits never land while invincible."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [
@@ -2644,7 +2661,12 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Lost Lace Boss",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "damagePct": 5,
+    "hits": 80,
+    "timeoutMs": 120000,
+    "note": "s22: remote kill left Lost Lace Boss invincible in a FSM-guarded phase: percent-of-max hits so scripted phases are not skipped; hits never land while invincible."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [

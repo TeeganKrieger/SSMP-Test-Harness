@@ -30,6 +30,7 @@ internal static class TierSelfTest {
             PairBSafety(tmp);
             Killers(tmp);
             SsmpBuildProvenance(tmp);
+            DyingPhaseAndBossData(tmp);
         } catch (Exception e) {
             Check(false, "tier selftest threw " + e);
         } finally {
@@ -344,5 +345,59 @@ internal static class TierSelfTest {
             && (string?) after.Get("entity:In")!["ssmp"] == "4809358" && (string?) after.Get("entity:In")!["lastPass"]!["ssmp"] == "4809358" && (string?) after.Get("entity:In")!["history"]![0]!["ssmp"] == "4809358"
             && (string?) after.Get("entity:Old")!["ssmp"] == "f26ccd4d23" && (string?) after.Get("entity:Late")!["ssmp"] == "f26ccd4d23" && (string?) after.Get("entity:In2")!["ssmp"] == "aaaaaaa"
             && !Directory.GetFiles(tmp, "fix.json.*.tmp").Any(), "ledger fix-provenance: only entries in the window with the old commit change (unit, lastPass, history); backup holds the original; no temp file left");
+    }
+
+    private sealed class DyingBackend : HarnessCli.Client.IHarnessBackend {
+        public readonly List<double> Hits = new();
+        public Func<double, (string state, bool dying, bool inv, bool dead)> Boss = _ => ("Idle", true, false, false);
+        private readonly DateTime _t0 = DateTime.UtcNow;
+        public string Description => "dying";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var t = (DateTime.UtcNow - _t0).TotalMilliseconds;
+            if (command == "entities/damage") { lock (Hits) Hits.Add(t); return Task.FromResult(new JsonObject { ["ok"] = true }); }
+            var b = Boss(t);
+            var ents = new JsonArray();
+            if (!b.dead) ents.Add(new JsonObject { ["isDead"] = false, ["active"] = true, ["initHp"] = 100, ["controlState"] = b.state, ["dying"] = b.dying, ["invincible"] = b.inv });
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = new JsonObject { ["entities"] = ents } });
+        }
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => throw new NotSupportedException();
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>Dying phase: no hits during the wait, spaced single hits, none while invincible or while the Control state changes; boss data (widow, voltvyrm, groal, lostlace, forebrothers).</summary>
+    private static void DyingPhaseAndBossData(string tmp) {
+        var L = (bool dying, bool inv) => new DyingPhase.Look(false, dying, inv, "S");
+        Check(DyingPhase.Decide(L(true, false), "S", false, 5000, null, 0, 3, 20000, 10000) == "wait", "dying phase: no hit during the wait without hitting");
+        Check(DyingPhase.Decide(L(true, false), "S", false, 21000, null, 0, 3, 20000, 10000) == "hit", "dying phase: after the wait a single hit");
+        Check(DyingPhase.Decide(L(true, false), "S", false, 25000, 4000, 1, 3, 20000, 10000) == "wait" && DyingPhase.Decide(L(true, false), "S", false, 31000, 10500, 1, 3, 20000, 10000) == "hit", "dying phase: hits at least gapMs apart");
+        Check(DyingPhase.Decide(L(true, true), "S", false, 21000, null, 0, 3, 20000, 10000) == "skip-invincible", "dying phase: never while invincible");
+        Check(DyingPhase.Decide(new DyingPhase.Look(false, true, false, "B"), "A", false, 21000, null, 0, 3, 20000, 10000) == "skip-changed", "dying phase: not when the Control state changed since the last look");
+        Check(DyingPhase.Decide(new DyingPhase.Look(true, false, false, null), "A", false, 100, null, 0, 3, 20000, 10000) == "done" && DyingPhase.Decide(L(true, false), "S", false, 20000 + 4 * 10000, 5000, 3, 3, 20000, 10000) == "end", "dying phase: stops when dead/defeat state, ends after the last gap");
+        var ends = new HashSet<string>(StringComparer.Ordinal);
+        // run: boss dying in 'Death Hit' the whole time, invincible between 0.55 and 0.9 s of the hit window
+        var be = new DyingBackend { Boss = t => ("Death Hit", true, t is > 650 and < 1000, false) };
+        var lines = new List<string>();
+        var r = DyingPhase.Run(be, "a", "a", "Boss", 5, 400, 500, 2, ends, lines.Add, CancellationToken.None).GetAwaiter().GetResult();
+        var hs = be.Hits.ToList();
+        Check(hs.Count >= 1 && hs.Count <= 2 && hs.All(h => h >= 380) && hs.Zip(hs.Skip(1), (x, y) => y - x).All(g => g >= 480) && hs.All(h => !(h > 650 && h < 1000)) && lines.Any(l => l.StartsWith("control state: Death Hit")) && (string?) r["outcome"] == "end",
+            $"dying phase run: waits without hitting, spaced hits outside invincibility, control sequence logged ({string.Join(",", hs.Select(h => (int) h))} ms)");
+        var be2 = new DyingBackend { Boss = t => t < 300 ? ("Death Hit", true, false, false) : ("Done", true, false, true) };
+        var r2 = DyingPhase.Run(be2, "a", "a", "Boss", 5, 2000, 500, 2, ends, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        Check(be2.Hits.Count == 0 && (string?) r2["outcome"] == "done", "dying phase run: a boss that dies during the wait is never hit again");
+
+        var bosses = DataFile("bosses.json");
+        if (!File.Exists(bosses)) return;
+        var outp = Path.Combine(tmp, "bossdata.json");
+        var stdout = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try { PlanGen.Command(new Args(["boss-matrix", "--out", outp, "--bosses", bosses, "--bosses-only", "widow,voltvyrm,groal,lostlace,forebrothers,grandmothersilk", "--include-guesses", "--include-slow", "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "bd-ledger.json")])); } finally { Console.SetOut(stdout); }
+        var defeats = (JsonNode.Parse(File.ReadAllText(outp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-defeat-shared").ToDictionary(x => ((string) x["id"]!).Split((char) 45)[1]);
+        JsonObject? V(string id) => defeats.GetValueOrDefault(id)?["vars"] as JsonObject;
+        Check(V("widow")?["hpZeroOnOther"]?.ToString() == "true", "boss data: widow counts hp<=0 on the other player (hpZeroOnOther)");
+        Check(V("voltvyrm")?["deathEvents"]?.ToString() == "false" && V("voltvyrm")?["defeatState"]?.ToString() == "Open Arena" && V("groal")?["deathEvents"]?.ToString() == "true", "boss data: voltvyrm skips only the boss_death_follow events and keeps its end state; groal keeps the event checks");
+        Check(new[] { "groal", "lostlace", "forebrothers" }.All(id => V(id)?["damagePct"]?.ToString() == "5") && V("forebrothers")?["partnerName"]?.ToString() == "Dock Guard Slasher" && V("groal")?["partnerName"] == null, "boss data: groal, lostlace, forebrothers hit for 5% of max hp; forebrothers kills its partner too");
     }
 }
