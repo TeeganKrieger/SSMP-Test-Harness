@@ -208,6 +208,15 @@ internal static class EngageSelfTest {
             "belleater data: finisher, end signal Death Hit V2 / Centipede Control 'Bell Best Appear', client judged by hp<=0, no separate Butt partner");
     }
 
+    private static void TrobbioChecks() {
+        var bosses = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "bosses.json")))!["bosses"]!.AsArray();
+        var dc = bosses.First(b => (string?) b!["id"] == "trobbio")!["defeatCriteria"];
+        Check((string?) dc?["controlState"] == "Fanning" && (bool?) dc?["noDeathEvent"] == true && (bool?) dc?["hpZeroOnOther"] == true,
+            "trobbio data: end state 'Fanning' (object never isDead, no death event, clone judged by hp<=0; the defeated flag stays required on both players)");
+        Check(Unstick.Done(new JsonArray(new JsonObject { ["isDead"] = false, ["controlState"] = "Fanning" }), new HashSet<string> { "Fanning" }, out _),
+            "trobbio: a boss in its end state 'Fanning' needs no unstick events (ZERO HP / STUN / ENTER replayed its whole death)");
+    }
+
     private static void CorpseChecks() {
         var landed = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : (10.4 + n * 0.4, 5.0)); // 0.4 .. 1.2 units apart (s26 control: 0..1.7)
         Check(landed.Any(c => c.Name == "corpses" && c.Pass) && landed.Any(c => c.Name == "corpse displaced" && c.Pass), "corpses: a corpse that lands near the host's (0.4..1.2 units, looks at 0.3/0.8/1.5 s) passes both checks");
@@ -228,6 +237,7 @@ internal static class EngageSelfTest {
         CorpseChecks();
         ProbeChecks();
         FinisherChecks();
+        TrobbioChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");

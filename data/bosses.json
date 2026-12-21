@@ -2350,7 +2350,12 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Trobbio",
-   "defeatCriteria": null,
+   "defeatCriteria": {
+    "controlState": "Fanning",
+    "noDeathEvent": true,
+    "hpZeroOnOther": true,
+    "note": "s27 live (pair A, trace flow-boss-defeat-shared-20261221-151643-212): the plain Trobbio never gets isDead. At hp<=0 SSMP logs entity_die_deferred and, 0.4 s later, boss_defeat_shared defeatedTrobbio 0->1 (world) i.e. the game itself counts him defeated; his Control then plays Death Hit > Death Air/Pose/Spin > Final Pose 1/2 > Final Fireworks > Stop Stream > Collapse > 'Fanning' and STAYS there (invincible, hp<=0; 120 s). 'Fanning' (transition ENTER -> Startle Pause) is therefore the end state of the death sequence: controlState Fanning, no boss_death event, the client clone is judged by hp<=0, the defeated flag must be true on both players (required). The unstick used to send ZERO HP/STUN/ENTER there and replayed the whole death (Phase Roar > ... > Fanning again): with the end state known it sends nothing. INFERRED: that Fanning is final (not reached by any other Control state); live check: flag true on both and the clone at hp<=0 within the flag wait."
+   },
    "exactName": true,
    "summons": [],
    "summonPrefabCandidates": [
