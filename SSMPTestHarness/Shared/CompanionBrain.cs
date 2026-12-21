@@ -198,6 +198,9 @@ internal sealed class CompanionBrain {
     public readonly HostMotion Motion = new();
 
     public CState State { get; private set; } = CState.Idle;
+
+    /// <summary>Why the companion does not press Bind while the hero is locked (status), or null.</summary>
+    public string? AwaitBlockedBy { get; private set; }
     public string StateReason { get; private set; } = "";
     public event Action<CState, CState, string>? StateChanged;
 
@@ -315,7 +318,10 @@ internal sealed class CompanionBrain {
         if (o.Locked && !o.AtBench && !o.Transitioning && !o.Paused) {
             // the game waits for Bind (death respawn in the tutorial, start of a new game): press it after a human-like pause
             // no silk check: the tutorial's locked respawn waits for Bind even with an empty spool (s30 re-check: silk 0/9, Bind released it)
-            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && !o.InteractNear;
+            // Bind is Cast, not the interact button, and a locked hero can't interact: after a death the nearby needle of the tutorial (an interactable) must
+            // not hold it back (s30 re-check: stuck 'Dead' next to it). Before any death, near an interactable, it still waits for the person.
+            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && (_afterDeath || !o.InteractNear);
+            AwaitBlockedBy = wants ? null : !(_afterDeath || o.StartScene) ? "no death, not the start scene" : o.Health >= o.MaxHealth ? "full health" : "interactable near";
             ReleaseAll(keepBind: true);
             if (Await.Update(now, true, wants, _rng)) _bind.Tap(now, AwaitInputGate.HoldSeconds, 0f);
             i.Cast = _bind.Held(now);

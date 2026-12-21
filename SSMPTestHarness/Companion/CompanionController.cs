@@ -209,7 +209,7 @@ internal sealed class CompanionController : ISpotPicker {
             ["player"] = _haveRemote ? _remote.Name : _playerName, ["hostPresent"] = _hostPresent,
             ["target"] = _target != null ? _target.gameObject.name : null, ["hostTravelling"] = _brain?.Motion.Travelling,
             ["hostIdleSeconds"] = _brain != null ? Math.Round(_brain.Motion.IdleSeconds, 1) : null,
-            ["awaitPresses"] = _brain?.Await.Presses, ["lockedSeconds"] = _brain != null ? Math.Round(_brain.Await.LockedFor(Time.realtimeSinceStartup), 1) : null,
+            ["awaitPresses"] = _brain?.Await.Presses, ["awaitBlockedBy"] = _brain?.AwaitBlockedBy, ["dead"] = _obs.Dead, ["locked"] = _obs.Locked, ["interactNear"] = _obs.InteractNear, ["lockedSeconds"] = _brain != null ? Math.Round(_brain.Await.LockedFor(Time.realtimeSinceStartup), 1) : null,
             ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["fader"] = GameCommands.FaderInfo(), ["blackFixes"] = _black.Fixes, ["trailPoints"] = _trail.Count, ["line"] = _statusLine,
             ["uptimeSeconds"] = _active ? Math.Round(Time.realtimeSinceStartup - _startedAt, 1) : null,
             ["options"] = new JObject {
