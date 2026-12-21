@@ -919,7 +919,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         foreach (var t in Targets(step)) {
             var inst = ResolveInstance(t);
             var r = await Flows.Engage.Run(backend, inst, name, (string?) step["boss"], (string?) step["battleScene"], (int?) step["waitMs"] ?? 60000,
-                Flag("writeRecipe", true), Flag("walk", true), Flag("events", true), _ct);
+                Flag("writeRecipe", true), Flag("walk", true), Flag("events", true), _ct, step["graceMs"] is null ? null : IntOf(step["graceMs"], 0));
             foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > engage {inst}: {l}");
             results.Add(r);
             if ((bool?) r["engaged"] != true) failed.Add($"{inst}: not engaged");
