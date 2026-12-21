@@ -75,12 +75,14 @@ internal sealed class PersistenceCommands {
             PlayerDataSet);
         d.RegisterSync("scenedata/get",
             "SceneData persistent bools/ints. Args: scene? (default: current scene; \"*\" = all scenes), match? (regex on the item id), id? (exact id; result.value = its value), " +
-            "type? bool|int. diff=snapshot / diff=changes as for playerdata/get (over all scenes; scene/match filter the changes).",
+            "type? bool|int. Every item reports semiPersistent (IsSemiPersistent: such items are dropped from the save file); id= also result.semiPersistent. " +
+            "diff=snapshot / diff=changes as for playerdata/get (over all scenes; scene/match filter the changes).",
             SceneDataGet);
         d.RegisterSync("scenedata/set",
             "Set SceneData persistent items in memory. Args: scene? (default current), values {id: bool|int}, allowDefaultSaves=false " +
             "(same safety rule as playerdata/set), live=true (also reset the LOADED items of those ids, see result.live: needed because they write " +
-            "their old value back to SceneData when the scene is left). Objects read these when the scene loads: reload the scene to see the effect.",
+            "their old value back to SceneData when the scene is left), semiPersistent? (bool: set the item's IsSemiPersistent flag too; per id also as values {id: {value, semiPersistent}}; " +
+            "without it the flag is left as it is, a new item gets false). result.changed reports the flag before/after. Objects read these when the scene loads: reload the scene to see the effect.",
             SceneDataSet);
         d.RegisterSync("scenedata/list-candidates",
             "Persistent items of the loaded scene(s) with their owners: every PersistentBoolItem / PersistentIntItem " +
@@ -727,6 +729,7 @@ internal sealed class PersistenceCommands {
             result["liveValue"] = live ?? JValue.CreateNull();
             result["value"] = live ?? stored;
             result["valueSource"] = live != null ? "live" : "sceneData";
+            result["semiPersistent"] = items.Count > 0 ? items[0]["semiPersistent"]!.DeepClone() : JValue.CreateNull();
         }
         if (items.Count >= MaxEntries) result["truncated"] = true;
         return result;
@@ -806,6 +809,18 @@ internal sealed class PersistenceCommands {
         var scene = SceneArg(req);
         if (scene == "*") throw new HarnessException("bad_args", "scenedata/set needs one scene");
         var info = RequireWritable(req);
+        // semiPersistent: top-level default and/or per id {value, semiPersistent}; null = leave the flag alone.
+        var semiDefault = req.Bool("semiPersistent");
+        var semiFor = new Dictionary<string, bool?>(StringComparer.Ordinal);
+        foreach (var p in values.Properties().ToList()) {
+            if (p.Value is JObject wrapped) {
+                if (!wrapped.ContainsKey("value")) throw new HarnessException("bad_args", $"{p.Name}: an object value needs 'value' (and optionally 'semiPersistent')");
+                var sp = wrapped["semiPersistent"];
+                semiFor[p.Name] = sp == null || sp.Type == JTokenType.Null ? null : sp.Type == JTokenType.Boolean ? sp.Value<bool>() : bool.TryParse(sp.ToString(), out var spb) ? spb : throw new HarnessException("bad_args", $"{p.Name}: semiPersistent must be a bool");
+                values[p.Name] = wrapped["value"];
+            }
+        }
+
         // Flows pass vars as strings: "true"/"false" -> bool, "12" -> int.
         foreach (var p in values.Properties().ToList()) {
             if (p.Value.Type != JTokenType.String) continue;
@@ -823,26 +838,37 @@ internal sealed class PersistenceCommands {
         var changed = new JObject();
         foreach (var p in values.Properties()) {
             JToken? before = null;
+            bool? semiBefore = null;
+            var semiWanted = semiFor.TryGetValue(p.Name, out var perId) && perId.HasValue ? perId : semiDefault;
+            bool semiAfter;
             if (p.Value.Type == JTokenType.Boolean) {
                 var v = p.Value.Value<bool>();
                 if (sd.PersistentBools.TryGetValue(scene, p.Name, out var item)) {
                     before = item.Value;
+                    semiBefore = item.IsSemiPersistent;
                     item.Value = v;
+                    if (semiWanted.HasValue) item.IsSemiPersistent = semiWanted.Value;
+                    semiAfter = item.IsSemiPersistent;
                 } else {
-                    sd.PersistentBools.SetValue(new PersistentItemData<bool> { SceneName = scene, ID = p.Name, Value = v });
+                    semiAfter = semiWanted ?? false;
+                    sd.PersistentBools.SetValue(new PersistentItemData<bool> { SceneName = scene, ID = p.Name, Value = v, IsSemiPersistent = semiAfter });
                 }
             } else {
                 var v = p.Value.Value<int>();
                 if (sd.PersistentInts.TryGetValue(scene, p.Name, out var item)) {
                     before = item.Value;
+                    semiBefore = item.IsSemiPersistent;
                     item.Value = v;
+                    if (semiWanted.HasValue) item.IsSemiPersistent = semiWanted.Value;
+                    semiAfter = item.IsSemiPersistent;
                 } else {
-                    sd.PersistentInts.SetValue(new PersistentItemData<int> { SceneName = scene, ID = p.Name, Value = v });
+                    semiAfter = semiWanted ?? false;
+                    sd.PersistentInts.SetValue(new PersistentItemData<int> { SceneName = scene, ID = p.Name, Value = v, IsSemiPersistent = semiAfter });
                 }
             }
 
             LogUndo(p.Value.Type == JTokenType.Boolean ? "bool" : "int", scene, p.Name, before, before == null, p.Value.DeepClone());
-            changed[p.Name] = new JObject { ["before"] = before, ["after"] = p.Value.DeepClone(), ["created"] = before == null };
+            changed[p.Name] = new JObject { ["before"] = before, ["after"] = p.Value.DeepClone(), ["created"] = before == null, ["semiPersistentBefore"] = semiBefore, ["semiPersistentAfter"] = semiAfter };
         }
 
         // The loaded items write their own (old) value back into SceneData when the scene is left (GameManager.SavePersistentObjects),

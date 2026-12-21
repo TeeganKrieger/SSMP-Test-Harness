@@ -674,9 +674,11 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         var actions = new JsonArray();
         var attempts = 0;
         JsonArray? previousStable = null;
+        var trace = PollTrace.FromStep(step["trace"]);
         while (true) {
             attempts++;
             var callStep = (JsonObject) step.DeepClone();
+            callStep.Remove("trace");
             callStep["timeoutMs"] = callTimeout;
             var responses = await Task.WhenAll(targets.Select(t => Call(t, callStep)));
             failures = [];
@@ -698,6 +700,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             }
 
             last = subject as JsonObject ?? last;
+            if (trace.Active) trace.Add(sw.Elapsed.TotalSeconds, subject);
             // Fail fast when a polled status shows the hero dead (instead of running into the timeout), unless the
             // step allows it ("allowDead": true, e.g. waiting for a respawn).
             if (failures.Count > 0 && (string?) step["command"] == "status" && (bool?) step["allowDead"] != true) {
@@ -744,8 +747,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         }
 
         if (actions.Count > 0) last["meanwhile"] = actions.DeepClone();
+        if (trace.Active) last["trace"] = trace.ToJson();
         return StepOutcome.Fail($"condition not met within {timeout} ms ({attempts} attempts" +
-                                (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + ")", failures, last);
+                                (actions.Count > 0 ? $", {actions.Count} meanwhile action(s)" : "") + ")" + (trace.Active ? "; " + trace.Summary() : ""), failures, last);
     }
 
     /// <summary>
@@ -919,7 +923,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         foreach (var t in Targets(step)) {
             var inst = ResolveInstance(t);
             var r = await Flows.Engage.Run(backend, inst, name, (string?) step["boss"], (string?) step["battleScene"], (int?) step["waitMs"] ?? 60000,
-                Flag("writeRecipe", true), Flag("walk", true), Flag("events", true), _ct);
+                Flag("writeRecipe", true), Flag("walk", true), Flag("events", true), _ct, step["graceMs"] is null ? null : IntOf(step["graceMs"], 0));
             foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > engage {inst}: {l}");
             results.Add(r);
             if ((bool?) r["engaged"] != true) failed.Add($"{inst}: not engaged");

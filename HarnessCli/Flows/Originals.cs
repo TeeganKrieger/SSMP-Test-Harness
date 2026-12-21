@@ -51,15 +51,55 @@ public static class Originals {
         return Hx.R(r)?["storedValue"]?.DeepClone();
     }
 
+    /// <summary>A save slot number as PlayerData.profileID reports it: 1.. is a real slot, 0 / missing = not known (yet). s25: profileID read 0 on pair B's multiplayer saves
+    /// right after the join, the journal was written with slot 0 and every restore then refused (slot 3 vs 0).</summary>
+    public static int? KnownSlot(JsonNode? profileId) {
+        var n = Hx.Num(profileId);
+        return n is > 0.5 ? (int) Math.Round(n.Value) : null;
+    }
+
+    /// <summary>Reads profileID until it is a real slot (polls every 500 ms for up to <paramref name="waitMs"/>); null = still unknown.</summary>
+    public static async Task<int?> WaitSlot(IHarnessBackend b, string instance, int waitMs, Action<string> log) {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var first = true;
+        while (true) {
+            var slot = KnownSlot(await ReadFlag(b, instance, "profileID"));
+            if (slot != null) return slot;
+            if (sw.ElapsedMilliseconds >= waitMs) return null;
+            if (first) log($"{instance}: save slot (profileID) not known yet, waiting up to {waitMs / 1000.0:0.#} s");
+            first = false;
+            await Task.Delay(500);
+        }
+    }
+
+    /// <summary>Moves a journal that must not be used aside (never deleted: it holds original values of a save).</summary>
+    private static string SetAside(string path, string why) {
+        var aside = path + "." + why + "-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+        File.Move(path, aside, true);
+        return aside;
+    }
+
     /// <summary>boss-start, before the first change: records the current values of flags and items (first writer wins).</summary>
-    public static async Task<JsonObject> Record(IHarnessBackend b, string instance, IEnumerable<string> flags, IEnumerable<string> items, string tag, Action<string> log) {
+    public static async Task<JsonObject> Record(IHarnessBackend b, string instance, IEnumerable<string> flags, IEnumerable<string> items, string tag, Action<string> log, int slotWaitMs = 20000) {
         var path = PathFor(instance);
+        // The save slot comes FIRST: a journal is only ever written for a known slot (never 0), otherwise this fails here, before anything is changed.
+        var slot = await WaitSlot(b, instance, slotWaitMs, log);
+        if (slot == null) throw new InvalidOperationException($"originals: the save slot of {instance} is unknown (PlayerData.profileID is 0 or missing after {slotWaitMs / 1000.0:0.#} s): nothing recorded and nothing may be changed; load a save first (enter-game / join) and start again");
         JsonObject? existing = null;
         if (File.Exists(path)) {
             try { existing = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; } catch (Exception e) { log($"unreadable journal {path} ({e.Message}): it is kept as {path}.bad and a new one is started"); File.Move(path, path + ".bad", true); }
         }
 
-        var prof = await ReadFlag(b, instance, "profileID");
+        if (existing != null) {
+            var jslot = KnownSlot(existing["profileID"]);
+            if (jslot != slot) {
+                var aside = SetAside(path, jslot == null ? "unknown-slot" : "slot" + jslot);
+                log($"journal of an earlier run belongs to {(jslot == null ? "an UNKNOWN save slot (profileID " + (existing["profileID"]?.ToJsonString() ?? "missing") + ")" : "save slot " + jslot)}, {instance} is in slot {slot}: it is NOT applied, kept as {aside}, a new journal is started");
+                existing = null;
+            }
+        }
+
+        var prof = JsonValue.Create(slot.Value);
         var curFlags = new JsonObject();
         foreach (var f in flags.Where(f => f.Length > 0).Distinct(StringComparer.Ordinal)) {
             var v = await ReadFlag(b, instance, f);
@@ -80,17 +120,17 @@ public static class Originals {
         foreach (var k in keptF) if (!SameValue(((JsonObject?) mf[k])?["value"], ((JsonObject?) curFlags[k])?["value"])) stale.Add($"{k}: original {((JsonObject?) mf[k])?["value"]?.ToJsonString()}, now {((JsonObject?) curFlags[k])?["value"]?.ToJsonString()}");
         foreach (var k in keptI) if (!SameValue(((JsonObject?) mi[k])?["value"], ((JsonObject?) curItems[k])?["value"])) stale.Add($"{k}: original {((JsonObject?) mi[k])?["value"]?.ToJsonString()}, now {((JsonObject?) curItems[k])?["value"]?.ToJsonString()}");
         var journal = new JsonObject {
-            ["instance"] = instance, ["profileID"] = existing?["profileID"]?.DeepClone() ?? prof, ["firstRecorded"] = existing?["firstRecorded"]?.DeepClone() ?? DateTime.UtcNow.ToString("o"),
+            ["instance"] = instance, ["profileID"] = prof, ["firstRecorded"] = existing?["firstRecorded"]?.DeepClone() ?? DateTime.UtcNow.ToString("o"),
             ["lastTag"] = tag, ["flags"] = mf, ["items"] = mi
         };
         Hx.WriteAtomic(path, journal.ToJsonString(Json.Compact));
         if (existing != null) log($"journal of an earlier, unrestored run found: its original values are KEPT ({keptF.Count + keptI.Count} key(s)); {stale.Count} differ from the current (changed by the aborted run): {string.Join("; ", stale)}");
-        log($"recorded originals on {instance} (slot {prof?.ToJsonString()}): {addedF.Count} flag(s) + {addedI.Count} item(s) new, {keptF.Count + keptI.Count} kept -> {path}");
+        log($"recorded originals on {instance} (slot {slot}): {addedF.Count} flag(s) + {addedI.Count} item(s) new, {keptF.Count + keptI.Count} kept -> {path}");
         return new JsonObject { ["journal"] = path, ["added"] = addedF.Count + addedI.Count, ["kept"] = keptF.Count + keptI.Count, ["stale"] = new JsonArray(stale.Select(s => (JsonNode?) JsonValue.Create(s)).ToArray()), ["resumed"] = existing != null };
     }
 
     /// <summary>boss-restore: sets every journalled value back, reads it back, compares. Returns { ok, flags (name -> original), mismatches, notes }; the journal is deleted only when ok.</summary>
-    public static async Task<JsonObject> Restore(IHarnessBackend b, string instance, Action<string> log) {
+    public static async Task<JsonObject> Restore(IHarnessBackend b, string instance, Action<string> log, int slotWaitMs = 20000) {
         var path = PathFor(instance);
         var result = new JsonObject { ["ok"] = true, ["flags"] = new JsonObject(), ["mismatches"] = new JsonArray(), ["notes"] = new JsonArray() };
         var mism = (JsonArray) result["mismatches"]!;
@@ -102,9 +142,11 @@ public static class Originals {
         var flags = journal["flags"] as JsonObject ?? new JsonObject();
         foreach (var (k, v) in flags) ((JsonObject) result["flags"]!)[k] = v?["value"]?.DeepClone();
         try {
-            var prof = await ReadFlag(b, instance, "profileID");
-            var jprof = journal["profileID"];
-            if (jprof != null && prof != null && !SameValue(jprof, prof)) { Bad($"{instance} is in save slot {prof.ToJsonString()} but the journal belongs to slot {jprof.ToJsonString()}: nothing written (journal kept {path})"); return result; }
+            var jslot = KnownSlot(journal["profileID"]);
+            if (jslot == null) { Bad($"the journal {path} has no known save slot (profileID {journal["profileID"]?.ToJsonString() ?? "missing"}, written by an older harness before the slot was known): it is NOT applied to any save, nothing written; check the values by hand and delete or rename it"); return result; }
+            var slot = await WaitSlot(b, instance, slotWaitMs, log);
+            if (slot == null) { Bad($"the save slot of {instance} is unknown (PlayerData.profileID 0 or missing): nothing written (journal kept {path})"); return result; }
+            if (slot != jslot) { Bad($"{instance} is in save slot {slot} but the journal belongs to slot {jslot}: nothing written (journal kept {path})"); return result; }
             if (flags.Count > 0) {
                 var values = new JsonObject();
                 foreach (var (k, v) in flags) values[k] = v?["value"]?.DeepClone();

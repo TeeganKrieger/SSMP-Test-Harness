@@ -172,7 +172,7 @@ public static class Engage {
     }
 
     /// <summary>Runs the engage procedure. Result: engaged, method, lines (evidence), recipe (message), attempts.</summary>
-    public static async Task<JsonObject> Run(IHarnessBackend backend, string instance, string bossName, string? bossId, string? battleScene, int budgetMs, bool writeRecipe, bool walk, bool events, CancellationToken ct) {
+    public static async Task<JsonObject> Run(IHarnessBackend backend, string instance, string bossName, string? bossId, string? battleScene, int budgetMs, bool writeRecipe, bool walk, bool events, CancellationToken ct, int? graceMs = null) {
         var log = new List<string>();
         var c = new Ctx(backend, instance, bossName, log);
         var started = DateTime.UtcNow;
@@ -190,6 +190,23 @@ public static class Engage {
             return Result(true, "natural", log, null, 0);
         }
 
+        // GRACE: a recipe / the game's own trigger acts a moment AFTER the step before (the walk-in), and a boss that is only TEMPORARILY invincible (Lace 1 'Counter Stance'
+        // with fightActive=true) is not "engaged" by the first snapshot alone (IsEngaged needs a state change against the baseline). s25: lace1 was fighting (Counter Stance, hp 438)
+        // when this step started, the first probe said "not engaged", the walk repeated and the working recipe was REPLACED by a regenerated one. Poll first; only a boss that is
+        // still idle after the grace period means the recipe (if any) really failed, and only then is anything walked/sent/regenerated.
+        var recipeExists = Recipes.LoadAll().Any(r => string.Equals(r.Name, RecipeId(bossId, bossName), StringComparison.OrdinalIgnoreCase));
+        var grace = graceMs ?? (recipeExists ? 5000 : 1500);
+        var graceStart = DateTime.UtcNow;
+        while ((DateTime.UtcNow - graceStart).TotalMilliseconds < grace && !ct.IsCancellationRequested) {
+            await Task.Delay(Math.Min(500, grace), ct);
+            (ok, sum) = await c.Probe(wasInv);
+            if (ok) {
+                c.Say($"engaged {(DateTime.UtcNow - graceStart).TotalSeconds:0.0} s after the step started (recipe/game trigger took effect; nothing walked or regenerated, existing recipe kept): " + sum);
+                return Result(true, "natural", log, null, 0);
+            }
+        }
+
+        if (grace > 0) c.Say($"still not engaged after {grace / 1000.0:0.#} s grace{(recipeExists ? " (a recipe for this boss exists and did NOT lead to an engaged fight)" : "")}: {sum}");
         var attempts = 0;
         var effective = new List<JsonObject>();
         var bx = (double?) baseEnt["position"]?["x"] ?? 0;

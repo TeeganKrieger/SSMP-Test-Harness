@@ -21,7 +21,11 @@ internal static class ValidationSelfTest {
         public readonly Dictionary<string, int> Loads = new();
         public bool Unregistered;
         public string Description => "fake";
-        public FakeGame(params string[] instances) { foreach (var i in instances) Scene[i] = "Bay_01"; }
+        // One SSMP server (= one scene host per scene) PER PAIR, like the real setup: instances are paired in constructor order (0+1, 2+3). A single host per scene name for all
+        // instances made two pairs that work in the same scene at the same time (the pooled entity steps) race for it: the later pair had no host and failed after 15 s (flaky on main, too).
+        private readonly Dictionary<string, int> _pair = new();
+        private string HostKey(string instance, string scene) => $"{_pair[instance]}|{scene}";
+        public FakeGame(params string[] instances) { var n = 0; foreach (var i in instances) { Scene[i] = "Bay_01"; _pair[i] = n++ / 2; } }
 
         public Task<JsonArray> Instances() => Task.FromResult(new JsonArray(Scene.Keys.Where(k => !Disconnected.Contains(k)).Select(k => (JsonNode) new JsonObject { ["instance"] = k }).ToArray()));
         public Task<long> LatestEventSeq() => Task.FromResult(0L);
@@ -49,19 +53,19 @@ internal static class ValidationSelfTest {
                 case "status":
                     return Task.FromResult(Ok(new JsonObject {
                         ["game"] = new JsonObject { ["scene"] = scene, ["gameState"] = "PLAYING", ["isInSceneTransition"] = Stuck.Contains(instance) },
-                        ["hero"] = new JsonObject { ["health"] = 5 }, ["ssmp"] = new JsonObject { ["present"] = true, ["connected"] = true, ["isSceneHost"] = SceneHost.GetValueOrDefault(scene) == instance }
+                        ["hero"] = new JsonObject { ["health"] = 5 }, ["ssmp"] = new JsonObject { ["present"] = true, ["connected"] = true, ["isSceneHost"] = SceneHost.GetValueOrDefault(HostKey(instance, scene)) == instance }
                     }));
                 case "scene/load": {
                     var s = (string) args!["scene"]!;
                     if (s.StartsWith("Bad")) return Task.FromResult(Err("scene_not_found", "no such scene " + s));
-                    if (SceneHost.GetValueOrDefault(Scene[instance]) == instance) SceneHost.Remove(Scene[instance]);
+                    if (SceneHost.GetValueOrDefault(HostKey(instance, Scene[instance])) == instance) SceneHost.Remove(HostKey(instance, Scene[instance]));
                     Scene[instance] = s;
                     Loads[instance] = Loads.GetValueOrDefault(instance) + 1;
-                    if (!SceneHost.ContainsKey(s)) SceneHost[s] = instance;
+                    if (!SceneHost.ContainsKey(HostKey(instance, s))) SceneHost[HostKey(instance, s)] = instance;
                     Ents(s);
                     return Task.FromResult(Ok());
                 }
-                case "ssmp/status": return Task.FromResult(Ok(new JsonObject { ["connected"] = true, ["isSceneHost"] = SceneHost.GetValueOrDefault(scene) == instance, ["username"] = instance }));
+                case "ssmp/status": return Task.FromResult(Ok(new JsonObject { ["connected"] = true, ["isSceneHost"] = SceneHost.GetValueOrDefault(HostKey(instance, scene)) == instance, ["username"] = instance }));
                 case "entities": {
                     var name = (string?) args?["name"];
                     var list = new JsonArray();
@@ -172,6 +176,7 @@ internal static class ValidationSelfTest {
         var report = JsonNode.Parse(File.ReadAllText(Path.Combine(tmp, "plan-report-dummy.json".Replace("plan-report-dummy", "entity-matrix.report"))))!;
         var units = (report["steps"] as JsonArray)!.Select(s => (string?) s!["unit"]).Distinct().Where(u => u != null).ToList();
         Check((report["steps"] as JsonArray)!.Count(x => ((string) x!["id"]!).StartsWith("ent-")) == 2 && sc == 0, $"session ran 2 entity steps (unregistered ?Weird is a not-registered skip), exit {sc}; {report["summary"]}");
+        if (sc != 0) { Console.WriteLine("   session output of the failed run:"); Console.WriteLine(sout.ToString()); Console.WriteLine(report["steps"]!.ToJsonString()); }
         Check(units.Count == 2, $"pool: both pairs took work ({string.Join(",", units)}), fps recorded: {report["fpsPerUnit"]!.ToJsonString().Length > 4}");
         Console.WriteLine("   console: " + string.Join(" / ", sout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Take(4)));
         var resumed = new StringWriter();

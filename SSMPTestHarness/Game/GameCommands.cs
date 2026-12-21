@@ -33,10 +33,12 @@ internal sealed class GameCommands {
             r => RegainControl(r.Bool("force") ?? false));
         d.RegisterSync("hero/position", "Get the hero position; with x,y set it. Args: x?, y?, snapCamera=true.",
             HeroPosition);
-        d.RegisterSync("hero/set",
+        d.Register("hero/set",
             "Test setup. Args: health?, silk?, invincible?, infiniteAirJump?, refillHealth?, refillSilk?, x?, y?, " +
             "snapToFloor=false (feet onto the standable floor nearest to y: up to 6 above, 60 below; floor=below: the first floor at " +
-            "or below y+0.5; see scene/map full:true 'standable').",
+            "or below y+0.5; see scene/map full:true 'standable'), floorWaitMs=10000 (a floor that is not found yet is searched again every 0.25 s for this long: right after a " +
+            "scene load the colliders may not be in the physics world yet), fallbackToY=false (with an explicit y: when no floor shows up in time, place the hero at exactly that y " +
+            "with a warning, but only if the hero's collider there is free of terrain and inside the scene bounds; otherwise not_found).",
             HeroSet);
         d.RegisterSync("hero/damage",
             "Damage the hero through HeroController.TakeDamage (SSMP's difficulty hook point). Args: amount=1, hazard=ENEMY, side=other, " +
@@ -389,7 +391,7 @@ internal sealed class GameCommands {
         return new JObject { ["fpsAvg"] = p["fpsAvg"], ["fpsMin"] = p["fpsMin"], ["frameMsP95"] = p["frameMsP95"], ["fpsCap"] = p["fpsCap"], ["net"] = p["net"] };
     }
 
-    private JToken HeroSet(CommandRequest req) {
+    private IEnumerator HeroSet(CommandRequest req) {
         RequireCheats();
         var hc = RequireHero();
         var pd = PlayerData.instance ?? throw new HarnessException("not_in_game", "PlayerData not available");
@@ -439,28 +441,81 @@ internal sealed class GameCommands {
 
         var x = req.Float("x");
         var y = req.Float("y");
+        var explicitY = y.HasValue;
+        var snap = req.Bool("snapToFloor") == true;
         // x with snapToFloor but no y: search for the floor around the CURRENT height (recipes cannot compute a y).
-        if (x.HasValue && !y.HasValue && req.Bool("snapToFloor") == true) y = hc.transform.position.y;
+        if (x.HasValue && !y.HasValue && snap) y = hc.transform.position.y;
         if (x.HasValue && y.HasValue) {
             var ty = y.Value;
-            if (req.Bool("snapToFloor") == true) {
+            if (snap) {
                 // Put the feet on the standable floor nearest to y (up to 6 above, 60 below; floor=below: the first
                 // surface at or below y+0.5 as before): the hero transform is offset from the collider's bottom.
-                var floor = (req.Str("floor") ?? "nearest") == "below"
-                    ? SceneMapCommands.FloorBelow(x.Value, y.Value + 0.5f, 60f)
-                    : SceneMapCommands.NearestFloor(x.Value, y.Value);
-                if (floor == null) throw new HarnessException("not_found", $"No floor near ({x.Value}, {y.Value})");
-                var col = hc.GetComponent<Collider2D>();
-                var feetOffset = col != null ? hc.transform.position.y - col.bounds.min.y : 1.3f;
-                ty = floor.Value + feetOffset + 0.05f;
-                applied["floorY"] = Shared.Geometry.R(floor.Value);
+                // A floor that is not there yet (scene just loaded: colliders not in the physics world / not enabled yet) is searched again for floorWaitMs.
+                var below = (req.Str("floor") ?? "nearest") == "below";
+                var waitMs = Math.Max(0, req.Int("floorWaitMs") ?? 10000);
+                var started = Time.realtimeSinceStartup;
+                float? floor;
+                var tries = 0;
+                while (true) {
+                    tries++;
+                    Physics2D.SyncTransforms();
+                    floor = below ? SceneMapCommands.FloorBelow(x!.Value, y.Value + 0.5f, 60f) : SceneMapCommands.NearestFloor(x!.Value, y.Value);
+                    if (floor != null || (Time.realtimeSinceStartup - started) * 1000f >= waitMs || req.Cancelled) break;
+                    yield return new WaitForSecondsRealtime(0.25f);
+                }
+
+                var waited = Math.Round(Time.realtimeSinceStartup - started, 2);
+                if (floor == null) {
+                    var diag = FloorDiag(x!.Value, y.Value);
+                    if (explicitY && req.Bool("fallbackToY") == true) {
+                        var why = HeroSpotProblem(hc, x.Value, y.Value);
+                        if (why != null) throw new HarnessException("not_found", $"No floor near ({x.Value}, {y.Value}) after {waited} s ({tries} tries; {diag}); the explicit y was not used: {why}");
+                        ty = y.Value;
+                        applied["floorFallback"] = true;
+                        applied["warning"] = $"no floor near ({x.Value}, {y.Value}) after {waited} s ({tries} tries; {diag}): placed at the given y without snapping";
+                        Debug.LogWarning("[SSMP-Test-Harness] hero/set: " + (string?) applied["warning"]);
+                    } else {
+                        throw new HarnessException("not_found", $"No floor near ({x.Value}, {y.Value}) after {waited} s ({tries} tries; {diag})");
+                    }
+                } else {
+                    var col = hc.GetComponent<Collider2D>();
+                    var feetOffset = col != null ? hc.transform.position.y - col.bounds.min.y : 1.3f;
+                    ty = floor.Value + feetOffset + 0.05f;
+                    applied["floorY"] = Shared.Geometry.R(floor.Value);
+                    if (tries > 1) applied["floorFoundAfterS"] = waited;
+                }
             }
 
-            SetHeroPosition(hc, x.Value, ty, true);
+            SetHeroPosition(hc, x!.Value, ty, true);
             applied["position"] = Vec(hc.transform.position);
         }
 
-        return new JObject { ["applied"] = applied, ["hero"] = HeroStatus() };
+        req.Result = new JObject { ["applied"] = applied, ["hero"] = HeroStatus() };
+    }
+
+    /// <summary>Null when a hero collider fits at (x, y): inside the scene bounds and not overlapping ground; else the reason.</summary>
+    private static string? HeroSpotProblem(HeroController hc, float x, float y) {
+        var gm = GM.UnsafeInstance;
+        if (gm != null && gm.sceneWidth > 0 && gm.sceneHeight > 0 && (x < 0 || y < 0 || x > gm.sceneWidth || y > gm.sceneHeight))
+            return $"({x}, {y}) is outside the scene bounds 0..{gm.sceneWidth} x 0..{gm.sceneHeight}";
+        var col = hc.GetComponent<Collider2D>();
+        var size = col != null ? (Vector2) col.bounds.size : new Vector2(1f, 2.5f);
+        var centerOffset = col != null ? col.bounds.center.y - hc.transform.position.y : 0f;
+        Physics2D.SyncTransforms();
+        var hit = Physics2D.OverlapBox(new Vector2(x, y + centerOffset), size * 0.9f, 0f, SceneMapCommands.GroundMask);
+        return hit != null ? $"the hero would be inside terrain ('{hit.name}')" : null;
+    }
+
+    /// <summary>What the floor search saw, for the failure message: ground colliders in a box around the column and the transition state.</summary>
+    private static string FloorDiag(float x, float y) {
+        try {
+            var cols = Physics2D.OverlapBoxAll(new Vector2(x, y), new Vector2(2f, 40f), 0f, SceneMapCommands.GroundMask);
+            var scene = CurrentScene();
+            var gm = GM.UnsafeInstance;
+            return $"scene {scene}, {cols.Length} ground collider(s) within x+-1, y+-20, gameState {gm?.GameState}";
+        } catch (Exception e) {
+            return "diag failed: " + e.Message;
+        }
     }
 
     private JToken HeroDamage(CommandRequest req) {

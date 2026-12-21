@@ -12,6 +12,7 @@ internal static class OriginalsSelfTest {
     private sealed class Game : IHarnessBackend {
         public readonly JsonObject Pd = new() { ["profileID"] = 1, ["DefeatedSwampShaman"] = true, ["blackThreadWorld"] = true };
         public bool IgnoreSets;
+        public int ZeroProfileReads; // profileID reads 0 this many times first (slot not known yet)
         public string Description => "fake";
         public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
         public Task<long> LatestEventSeq() => Task.FromResult(0L);
@@ -23,6 +24,7 @@ internal static class OriginalsSelfTest {
             if (command == "playerdata/get") {
                 var vals = new JsonObject();
                 foreach (var n in args!["names"]!.AsArray()) if (Pd.ContainsKey(n!.ToString())) vals[n.ToString()] = Pd[n.ToString()]!.DeepClone();
+                if (ZeroProfileReads > 0 && args["names"]!.AsArray().Any(n => n!.ToString() == "profileID")) { ZeroProfileReads--; vals["profileID"] = 0; }
                 res["values"] = vals;
             } else if (command == "playerdata/set" && !IgnoreSets) {
                 foreach (var (k, v) in args!["values"]!.AsObject()) Pd[k] = v!.DeepClone();
@@ -56,6 +58,29 @@ internal static class OriginalsSelfTest {
             g.Pd["profileID"] = 1;
             var ok = Originals.Restore(g, "pc-a", _ => { }).GetAwaiter().GetResult();
             Check((bool?) ok["ok"] == true && (bool) g.Pd["DefeatedSwampShaman"]! && (bool) g.Pd["blackThreadWorld"]! && !File.Exists(Originals.PathFor("pc-a")), "originals: restore puts DefeatedSwampShaman/blackThreadWorld back to true, verified, journal removed");
+            // slot 0 / unknown slot (s25: pair B journals were written with slot 0 and every restore refused)
+            var g2 = new Game();
+            g2.Pd["profileID"] = 0;
+            string? thrown = null;
+            try { Originals.Record(g2, "pc-b", flags, [], "x", _ => { }, 600).GetAwaiter().GetResult(); } catch (InvalidOperationException e) { thrown = e.Message; }
+            Check(thrown != null && thrown.Contains("unknown") && !File.Exists(Originals.PathFor("pc-b")), "originals: record with an unknown slot (0) FAILS with a clear message and writes no journal");
+            g2.Pd["profileID"] = 3; g2.ZeroProfileReads = 2;
+            var rs = Originals.Record(g2, "pc-b", flags, [], "x", _ => { }, 5000).GetAwaiter().GetResult();
+            Check((int) rs["added"]! == 2 && (int?) ((JsonObject) JsonNode.Parse(File.ReadAllText(Originals.PathFor("pc-b")))!)["profileID"] == 3, "originals: record waits until the real slot (3) is known and stores that, never 0");
+            // an old journal with slot 0 is never applied, not even when the game reports 0 as well
+            File.WriteAllText(Originals.PathFor("pc-b"), "{\"instance\":\"pc-b\",\"profileID\":0,\"flags\":{\"DefeatedSwampShaman\":{\"value\":false}},\"items\":{}}");
+            g2.Pd["DefeatedSwampShaman"] = true;
+            var z = Originals.Restore(g2, "pc-b", _ => { }, 600).GetAwaiter().GetResult();
+            Check((bool?) z["ok"] == false && (bool) g2.Pd["DefeatedSwampShaman"]! && File.Exists(Originals.PathFor("pc-b")) && z["mismatches"]!.ToJsonString().Contains("no known save slot"), "originals: a journal stored with slot 0 is not applied (nothing written, journal kept)");
+            g2.Pd["profileID"] = 0;
+            var z2 = Originals.Restore(g2, "pc-b", _ => { }, 600).GetAwaiter().GetResult();
+            Check((bool?) z2["ok"] == false && (bool) g2.Pd["DefeatedSwampShaman"]!, "originals: slot 0 journal + slot 0 game: still not applied");
+            g2.Pd["profileID"] = 3;
+            var rz = Originals.Record(g2, "pc-b", flags, [], "y", _ => { }).GetAwaiter().GetResult();
+            Check((bool?) rz["resumed"] != true && Directory.GetFiles(Path.GetDirectoryName(Originals.PathFor("pc-b"))!, "pc-b.json.unknown-slot-*").Length == 1, "originals: record moves a slot-0 journal aside (kept, not applied) and starts a new one");
+            g2.Pd["profileID"] = 4;
+            var rw = Originals.Record(g2, "pc-b", flags, [], "z", _ => { }).GetAwaiter().GetResult();
+            Check((bool?) rw["resumed"] != true && Directory.GetFiles(Path.GetDirectoryName(Originals.PathFor("pc-b"))!, "pc-b.json.slot3-*").Length == 1, "originals: journal of another slot is moved aside, not resumed");
             // recipe regeneration never replaces a hand-written/verified recipe; an auto one is kept as .prev
             var ovr = Path.Combine(tmp, "ovr");
             Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", ovr);
