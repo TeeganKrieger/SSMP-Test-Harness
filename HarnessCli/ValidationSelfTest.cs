@@ -324,6 +324,19 @@ internal static class ValidationSelfTest {
                 && (b2["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-restore").All(x => (string?) x["vars"]!["restoreFromSnapshot"] == "true" && x["vars"]!["defeatedValue"] == null)
                 && (b2["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-hp-sync").All(x => x["vars"]!["scene"] == null),
                 "boss-matrix: 2 pairs, 2 killers: 3 bosses x 2 x 4 steps, slots 1,2,3,4; restore from snapshot (no hardcoded values); hp-sync without scene");
+            // s27 item 8: boolean flags must not swallow the next argument; item 3: a boss dropped for preferSceneHost is reported (warning + unplanned), not silent.
+            var fa = new Args(["boss-matrix", "--ignore-prefer-scene-host", "--pairs", "pc-a:pc-a-2", "--out", bp, "--start-only", "--no-restore", "--no-shard-check"]);
+            Check(fa.Option("pairs") == "pc-a:pc-a-2" && fa.Option("out") == bp && fa.Flag("ignore-prefer-scene-host") && fa.Flag("start-only") && fa.Flag("no-restore") && fa.Flag("no-shard-check"),
+                "Args: --ignore-prefer-scene-host / --start-only / --no-restore / --no-shard-check are flags (do not swallow --pairs / --out)");
+            PlanGen.Command(new Args(["boss-matrix", "--out", bp, "--bosses", bossesFile, "--pairs", "pc-a:pc-a-2", "--no-bringup", "--bosses-only", "trobbio"]));
+            var b3 = JsonNode.Parse(File.ReadAllText(bp))!;
+            Check((b3["warnings"] as JsonArray)?.Any(w => w?.ToString().StartsWith("trobbio: preferSceneHost") == true) == true
+                && (b3["unplanned"] as JsonArray)!.OfType<JsonObject>().Any(u => (string?) u["id"] == "trobbio" && ((string?) u["reason"])!.StartsWith("preferSceneHost")),
+                "boss-matrix: trobbio on a pair without slot 3/4 host is dropped WITH a warning and an unplanned entry");
+            PlanGen.Command(new Args(["boss-matrix", "--ignore-prefer-scene-host", "--out", bp, "--bosses", bossesFile, "--pairs", "pc-a:pc-a-2", "--no-bringup", "--bosses-only", "trobbio"]));
+            var b4 = JsonNode.Parse(File.ReadAllText(bp))!;
+            Check((b4["steps"] as JsonArray)!.OfType<JsonObject>().Any(s => (string?) s["group"] != null) && (b4["steps"] as JsonArray)!.OfType<JsonObject>().All(s => s["units"] == null || ((JsonArray) s["units"]!).All(u => u?.ToString() == "pc-a")),
+                "boss-matrix: --ignore-prefer-scene-host before --pairs plans trobbio on the given pair only, to the given --out");
         } else Console.WriteLine("skip bosses.json not next to the binary");
         // 8. census: active vs inactive/pooled split; entity-matrix = active types only, representative scene with fewest other enemies
         {

@@ -33,6 +33,8 @@ internal static class PlanGen {
         Hx.WriteAtomic(outPath, plan.ToJsonString(Json.Pretty));
         var steps = (plan["steps"] as JsonArray)?.Count ?? 0;
         Console.WriteLine($"{kind}: {steps} step(s) -> {outPath}" + (plan["unplanned"] is JsonArray { Count: > 0 } u ? $" ({u.Count} unplanned, see \"unplanned\" in the file)" : ""));
+        // Warnings (e.g. a boss dropped because no pair host matches its preferSceneHost) must reach the console, not only the plan file.
+        foreach (var w in (plan["warnings"] as JsonArray)?.Select(w => w?.ToString()).Where(w => !string.IsNullOrEmpty(w)) ?? []) Console.WriteLine("WARNING: " + w);
         Console.WriteLine($"run: harness session {outPath}   (resume after a crash: --resume)");
         return 0;
     }
@@ -617,7 +619,10 @@ internal static class PlanGen {
                     } else if (!a.Flag("ignore-prefer-scene-host")) {
                         // s24: falling back to ANY pair ran these arenas on the 100% save of slot 1 and failed with 'fight not engaged' every time (the arena is gated by the scene host's
                         // local story flags): the boss is not planned on pairs without a matching scene host (never a fake failure). --ignore-prefer-scene-host plans it anyway.
-                        warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host: NOT planned on these pairs (run it on a pair with host slot 3/4, or pass --ignore-prefer-scene-host)");
+                        var dropMsg = $"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host: NOT planned on these pairs (run it on a pair with host slot 3/4, or pass --ignore-prefer-scene-host)";
+                        if (!warnings.Contains(dropMsg)) warnings.Add(dropMsg);
+                        if (!unplanned.OfType<JsonObject>().Any(u => (string?) u["id"] == id && ((string?) u["reason"] ?? "").StartsWith("preferSceneHost", StringComparison.Ordinal)))
+                            Skip($"preferSceneHost {string.Join(",", prefer)} matches no pair host (--ignore-prefer-scene-host plans it anyway)");
                         return;
                     } else warnings.Add($"{id}: preferSceneHost {string.Join(",", prefer)} matches no pair host; planned anyway (--ignore-prefer-scene-host)");
                 }
