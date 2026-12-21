@@ -78,7 +78,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             var (checks, info, sc, entity, noScene) = await new EntityTypeCheck(backend, sv, output).CheckType(t.Type);
             t.Retry = false;
             if (noScene) {
-                t.Checks = [t.NotActive != null ? EntityStep.NotActiveCheck("present", t.NotActive) : t.Stale ? EntityStep.StaleCheck(t.RetryReason ?? "") : new Check("present", false, $"{t.RetryReason}; no other census scene has this type")];
+                t.Checks = [t.NotActive != null ? EntityStep.NotActiveCheck("present", t.NotActive, t.Type) : t.Stale ? EntityStep.StaleCheck(t.RetryReason ?? "") : new Check("present", false, $"{t.RetryReason}; no other census scene has this type")];
                 if (t.NotActive != null) t.Info["notActiveOnHost"] = t.NotActive.DeepClone();
                 t.Info = new JsonObject();
             } else {
@@ -90,6 +90,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
         }
 
         var passN = 0;
+        var ntN = 0;
         foreach (var t in states) {
             var failed = t.Checks.Where(c => !c.Pass && !c.Skipped).ToList();
             var ok = failed.Count == 0 && t.Checks.Count > 0;
@@ -97,18 +98,20 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             var evidence = $"{t.Type} @ {t.Scene}: {EntityTypeCheck.LineOf(t.Checks)}{(fps != null ? $" fps {fps["host"]}/{fps["client"]}" : "")}";
             if (t.Info["fps"] == null && fps != null) t.Info["fps"] = fps.DeepClone();
             var path = EntityTypeCheck.WriteReport(Host, Client, t.Type, t.Scene, t.Checks, t.Info, ok);
-            var u = new UnitOutcome { Id = "entity:" + t.Type, RowId = t.RowId, Name = t.Type, Pass = ok, DurationMs = sw.ElapsedMilliseconds / states.Count, Evidence = evidence, Checks = EntityTypeCheck.ChecksJson(t.Checks), Scene = t.Scene, ReportPath = path, Details = EntityTypeCheck.DetailsOf(t.Info.Count > 0 ? t.Info : batchInfo) };
-            foreach (var f in failed) { u.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); res.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); }
+            var nt = EntityStep.OnlyNotTestable(failed);
+            if (nt) ntN++;
+            var u = new UnitOutcome { Id = "entity:" + t.Type, RowId = t.RowId, Name = t.Type, Pass = ok, Verdict = nt ? "not-testable" : null, DurationMs = sw.ElapsedMilliseconds / states.Count, Evidence = evidence, Checks = EntityTypeCheck.ChecksJson(t.Checks), Scene = t.Scene, ReportPath = path, Details = EntityTypeCheck.DetailsOf(t.Info.Count > 0 ? t.Info : batchInfo) };
+            foreach (var f in failed) { u.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); if (!nt) res.Issues.Add($"{t.Type}: {f.Name}: {f.Detail}"); }
             res.Units.Add(u);
             if (ok) passN++;
-            output.WriteLine($"{(ok ? "PASS" : EntityTypeCheck.FailLabel(failed))} {evidence}");
+            output.WriteLine($"{(ok ? "PASS" : nt ? "NOT TESTABLE IN THIS WORLD STATE" : EntityTypeCheck.FailLabel(failed))} {evidence}");
             foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
         }
 
         res.Metrics["fps"] = batchInfo["fps"]?.DeepClone();
         res.Metrics["scene"] = scene;
-        res.Evidence = $"{states.Count} type(s) @ {scene}: {passN} pass, {states.Count - passN} fail ({sw.Elapsed.TotalSeconds:0} s)";
-        return passN == states.Count ? 0 : 1;
+        res.Evidence = $"{states.Count} type(s) @ {scene}: {passN} pass, {states.Count - passN - ntN} fail, {ntN} not testable in this world state ({sw.Elapsed.TotalSeconds:0} s)";
+        return passN + ntN == states.Count ? 0 : 1;
     }
 
     private async Task<List<JsonObject>> ListAll(string instance) {
@@ -199,7 +202,7 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
 
             var inactive = target == null ? EntityStep.InactiveOnHost(hostEnts, t.Type, t.Path.Length > 0 ? t.Path : null) : null;
             if (target == null && activation) {
-                t.Checks.Add(inactive != null ? EntityStep.NotActiveCheck("activation", inactive) : new Check("activation", false, "the activation steps did not make an object of this type active on the scene host (census path evidence was not enough: see the plan's activation steps)"));
+                t.Checks.Add(inactive != null ? EntityStep.NotActiveCheck("activation", inactive, t.Type) : new Check("activation", false, "the activation steps did not make an object of this type active on the scene host (census path evidence was not enough: see the plan's activation steps)"));
                 t.Info["activation"] = inactive != null ? "not-active-on-host" : "no-effect";
                 if (inactive != null) t.Info["notActiveOnHost"] = inactive;
                 t.Done = true; continue;

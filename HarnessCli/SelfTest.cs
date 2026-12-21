@@ -40,6 +40,7 @@ public static class SelfTest {
         KillJudgeTests();
         LateJoinTests();
         LiveCopyTests();
+        NotTestableTests();
         FailOnEventTests();
         NotSyncedTests();
         TypeBucketTests();
@@ -196,6 +197,30 @@ public static class SelfTest {
         Check(r3.status == "failed" && r3.verdict == "died-no-corpse-on-client", "corpse mode: a no-corpse result before the applied event is still the failure (never a silent pass)");
         var r4 = Run(other);
         Check(r4.status == "failed" && r4.verdict == null && r4.ms >= 5000, "corpse mode: another object's client result does not end the wait");
+    }
+
+    /// <summary>An entity that is inactive on the scene host at arrival (encounter beaten) is "not testable in this world state": its own verdict, never a pass, never a failure or regression, with the gating flag where bosses.json knows it.</summary>
+    private static void NotTestableTests() {
+        var ev = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""{"name":"Cloverstag White Boss","activeSelf":false,"activeInHierarchy":false,"inactiveAncestor":"Boss Scene","parents":[{"name":"Boss Scene","activeSelf":false}]}""")!;
+        var doc = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""{"bosses":[{"id":"palestag","entityType":"Palestag","bossEntityName":"Cloverstag White Boss","defeatedFlags":["defeatedCloverstag"]},{"id":"x","entityType":"Other","bossEntityName":"Other","defeatedFlags":["nope"]}]}""")!;
+        Check(HarnessCli.Flows.EntityStep.GateIn(doc, "Palestag", null) == "defeatedCloverstag" && HarnessCli.Flows.EntityStep.GateIn(doc, "?Unknown", "Cloverstag White Boss(Clone)") == "defeatedCloverstag" && HarnessCli.Flows.EntityStep.GateIn(doc, "Bug", "Bug") == null, "not testable: the gate flag comes from bosses.json by entity type or boss name (and is unknown otherwise)");
+        ev["gate"] = "defeatedCloverstag";
+        var c = HarnessCli.Flows.EntityStep.NotActiveCheck("present", ev, "Palestag");
+        Check(c.Status == "not-testable" && !c.Pass && c.Detail.Contains("not testable in this world state") && c.Detail.Contains("gated by defeatedCloverstag") && c.Detail.Contains("never counted as a pass"), "not testable: the check says so, names the gating flag and is not a pass");
+        var real = new HarnessCli.Flows.EntityTypeCheck.Check("hp", false, "hp differs");
+        Check(HarnessCli.Flows.EntityStep.OnlyNotTestable([c]) && !HarnessCli.Flows.EntityStep.OnlyNotTestable([c, real]) && !HarnessCli.Flows.EntityStep.OnlyNotTestable([]), "not testable: only when every failure is not-testable (a real failure next to it still fails)");
+        var tmp = Path.Combine(Path.GetTempPath(), "harness-nt-" + Guid.NewGuid().ToString("N")[..8] + ".json");
+        try {
+            var prov = new HarnessCli.Flows.Provenance("abc1234", "h1", "p1", "s");
+            var ledger = HarnessCli.Flows.LedgerStore.Open(tmp);
+            ledger.Record(new HarnessCli.Flows.UnitOutcome { Id = "entity:Palestag", Name = "Palestag", Pass = true, Evidence = "ok" }, prov);
+            var reg = ledger.Record(new HarnessCli.Flows.UnitOutcome { Id = "entity:Palestag", Name = "Palestag", Pass = false, Verdict = "not-testable", Evidence = "inactive on host" }, prov);
+            var u = ledger.Get("entity:Palestag")!;
+            Check(reg == null && (string?) u["verdict"] == "not-testable" && (bool?) u["pass"] == false && u["lastPass"] != null, "not testable: no regression is raised, the ledger keeps the earlier pass and records the verdict (the unit runs again next time)");
+            Check(HarnessCli.Flows.CoverageReport.OfUnit(u).Status == "not-testable" && HarnessCli.Flows.CoverageReport.Combine([u, (System.Text.Json.Nodes.JsonObject) u.DeepClone()]).Status == "not-testable", "not testable: the coverage report shows it as its own status, not pass and not fail");
+            ledger.Record(new HarnessCli.Flows.UnitOutcome { Id = "entity:Palestag", Name = "Palestag", Pass = false, Evidence = "hp differs" }, prov);
+            Check((string?) ledger.Get("entity:Palestag")!["verdict"] == null && HarnessCli.Flows.CoverageReport.OfUnit(ledger.Get("entity:Palestag")).Status == "fail", "not testable: a later real failure is a failure again");
+        } finally { File.Delete(tmp); }
     }
 
     private static void LiveCopyTests() {

@@ -935,9 +935,9 @@ internal sealed class Session {
             var rows = new JsonArray();
             foreach (var u in units ?? []) {
                 if (u.RowId == null) continue;
-                rows.Add(new JsonObject { ["id"] = u.RowId, ["unit"] = u.Id, ["name"] = u.Name, ["status"] = u.Pass ? "pass" : "fail", ["durationMs"] = u.DurationMs, ["evidence"] = u.Evidence,
+                rows.Add(new JsonObject { ["id"] = u.RowId, ["unit"] = u.Id, ["name"] = u.Name, ["status"] = u.Pass ? "pass" : u.Verdict == "not-testable" ? "not-testable" : "fail", ["durationMs"] = u.DurationMs, ["evidence"] = u.Evidence,
                     ["issues"] = new JsonArray(u.Issues.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["report"] = u.ReportPath, ["scene"] = u.Scene, ["details"] = u.Details?.DeepClone() });
-                _out.WriteLine($"           {(u.Pass ? "PASS" : "FAIL")} {Hx.Trunc(u.Evidence, 130)}");
+                _out.WriteLine($"           {(u.Pass ? "PASS" : u.Verdict == "not-testable" ? "N/T " : "FAIL")} {Hx.Trunc(u.Evidence, 130)}");
                 if (!u.Pass) foreach (var iss in u.Issues.Take(2)) _out.WriteLine($"             ! {Hx.Trunc(iss, 150)}");
             }
 
@@ -951,7 +951,7 @@ internal sealed class Session {
 
     /// <summary>A unit finished (call under _lock): remember it in the state and append it to the ledger.</summary>
     private void NoteUnit(string unitId, bool pass, long ms, UnitOutcome? outcome, JsonObject raw) {
-        ((JsonObject) _state["units"]!)[unitId] = new JsonObject { ["pass"] = pass, ["durationMs"] = ms };
+        ((JsonObject) _state["units"]!)[unitId] = new JsonObject { ["pass"] = pass, ["durationMs"] = ms, ["verdict"] = outcome?.Verdict };
         if (_ledger == null) return;
         try {
             var reg = _ledger.Record(outcome ?? new UnitOutcome { Id = unitId, Name = unitId, Pass = pass, DurationMs = ms }, _prov);
@@ -988,9 +988,9 @@ internal sealed class Session {
     }
 
     private string UnitsSummary() {
-        var units = (_state["units"] as JsonObject)?.Select(kv => (kv.Key, pass: (bool?) kv.Value?["pass"] == true)).ToList() ?? [];
+        var units = (_state["units"] as JsonObject)?.Select(kv => (kv.Key, pass: (bool?) kv.Value?["pass"] == true, nt: (string?) kv.Value?["verdict"] == "not-testable")).ToList() ?? [];
         if (units.Count == 0 && _plan["tier"] == null) return "";
-        var line = $"units: {units.Count} run, {units.Count(u => u.pass)} passed, {units.Count(u => !u.pass)} failed";
+        var line = $"units: {units.Count} run, {units.Count(u => u.pass)} passed, {units.Count(u => !u.pass && !u.nt)} failed" + (units.Any(u => u.nt) ? $", {units.Count(u => u.nt)} not testable in this world state (not passes)" : "");
         if (_plan["tier"] is JsonObject tm) line += $"; tier {tm["name"]}: {tm["skipped"]} skipped (up to date), saves about {tm["skippedMinutes"]} min of about {tm["fullEstimateMinutes"]} min for a full run";
         return line;
     }

@@ -35,7 +35,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var line = LineOf(checks);
         var fps = last?["fps"];
         res.Evidence = $"{type} @ {scene}: {line}{(fps != null ? $" fps {fps["host"]}/{fps["client"]}" : "")}";
-        foreach (var f in failed) res.Issues.Add($"{type}: {f.Name}: {f.Detail}");
+        if (!EntityStep.OnlyNotTestable(failed)) foreach (var f in failed) res.Issues.Add($"{type}: {f.Name}: {f.Detail}");
+        else res.Evidence = "NOT TESTABLE IN THIS WORLD STATE (not a pass): " + res.Evidence;
         if (last != null) {
             res.Metrics["fps"] = fps?.DeepClone();
             res.Metrics["scene"] = scene;
@@ -43,12 +44,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         }
 
         var ok = failed.Count == 0 && checks.Count > 0;
+        var notTestable = EntityStep.OnlyNotTestable(failed);
         var path = WriteReport(Host, Client, type, scene, checks, last, ok);
         res.ReportPath = path;
-        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path, Details = DetailsOf(last) });
-        output.WriteLine($"{(ok ? "PASS" : FailLabel(failed))} {res.Evidence}");
+        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Verdict = notTestable ? "not-testable" : null, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path, Details = DetailsOf(last) });
+        output.WriteLine($"{(ok ? "PASS" : notTestable ? "NOT TESTABLE IN THIS WORLD STATE" : FailLabel(failed))} {res.Evidence}");
         foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
-        return ok ? 0 : 1;
+        return ok || notTestable ? 0 : 1;
     }
 
     internal static JsonObject DetailsOf(JsonObject? info) => new() { ["sceneHost"] = info?["sceneHost"]?.DeepClone(), ["preferredSceneHost"] = info?["preferredSceneHost"]?.DeepClone() };
@@ -278,7 +280,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             if (inactive != null) {
                 info["reason"] = "entity inactive on the scene host at arrival";
                 info["notActiveOnHost"] = inactive;
-                checks.Add(EntityStep.NotActiveCheck("present", inactive));
+                checks.Add(EntityStep.NotActiveCheck("present", inactive, type));
                 return (checks, info);
             }
 

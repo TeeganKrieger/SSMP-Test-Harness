@@ -15,6 +15,8 @@ public sealed class UnitOutcome {
     public string? RowId { get; init; }
     public string Name { get; init; } = "";
     public bool Pass { get; init; }
+    /// <summary>"not-testable" = the unit could not be tested in this world state (object inactive on the scene host: encounter already beaten ...): never a pass, never a failure/regression.</summary>
+    public string? Verdict { get; init; }
     public long DurationMs { get; set; }
     public string Evidence { get; init; } = "";
     public List<string> Issues { get; } = new();
@@ -154,10 +156,11 @@ internal sealed class LedgerStore {
             if (File.Exists(Path)) _doc = Read();
             var units = Units;
             if (units[o.Id] is not JsonObject u) units[o.Id] = u = new JsonObject();
-            var regression = RegressionOf(o.Id, u, o.Pass, p, o.Evidence);
+            var regression = o.Verdict == "not-testable" ? null : RegressionOf(o.Id, u, o.Pass, p, o.Evidence);
             var at = (now ?? DateTime.UtcNow).ToString("o");
             u["kind"] = KindOf(o.Id);
             u["pass"] = o.Pass;
+            if (o.Verdict != null) u["verdict"] = o.Verdict; else u.Remove("verdict");
             u["at"] = at;
             u["ssmp"] = p.Ssmp; u["harness"] = p.Harness; u["plugin"] = p.Plugin; u["session"] = p.Session;
             u["durationMs"] = o.DurationMs;
@@ -178,6 +181,7 @@ internal sealed class LedgerStore {
             if (o.DurationMs > 0) { var prev = Hx.Num(u["avgMs"]); u["avgMs"] = Math.Round(prev == null ? o.DurationMs : prev.Value * 0.5 + o.DurationMs * 0.5); }
             var hist = u["history"] as JsonArray ?? [];
             var entry = new JsonObject { ["at"] = at, ["pass"] = o.Pass, ["ssmp"] = p.Ssmp };
+            if (o.Verdict != null) entry["verdict"] = o.Verdict;
             var items = hist.OfType<JsonObject>().Select(x => (JsonNode) x.DeepClone()).ToList();
             items.Add(entry);
             u["history"] = new JsonArray(items.TakeLast(10).ToArray());
@@ -529,7 +533,7 @@ internal static class LedgerCommand {
         var rows = all.Where(x => rx != null ? rx.IsMatch(x.id) : LedgerStore.KindOf(x.id).Equals(spec, StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.id, StringComparer.Ordinal).ToList();
         if (rows.Count == 0) { Console.WriteLine($"no ledger unit matches '{spec}'"); return 1; }
         if (a.Flag("json")) { Console.WriteLine(new JsonObject(rows.Select(r => KeyValuePair.Create(r.id, (JsonNode?) r.u.DeepClone()))).ToJsonString(Json.Pretty)); return 0; }
-        foreach (var (id, u) in rows) Console.WriteLine($"{((bool?) u["pass"] == true ? "pass" : "FAIL")} {id,-44} {Short((string?) u["at"])} ssmp {u["ssmp"]} {(Hx.Num(u["avgMs"]) ?? 0) / 1000.0,5:0.#}s  runs {u["runs"]}  {(u["lastPass"] == null ? "never passed" : "")}");
+        foreach (var (id, u) in rows) Console.WriteLine($"{((bool?) u["pass"] == true ? "pass" : (string?) u["verdict"] == "not-testable" ? "n/t " : "FAIL")} {id,-44} {Short((string?) u["at"])} ssmp {u["ssmp"]} {(Hx.Num(u["avgMs"]) ?? 0) / 1000.0,5:0.#}s  runs {u["runs"]}  {(u["lastPass"] == null ? "never passed" : "")}");
         return 0;
     }
 
