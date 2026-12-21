@@ -67,6 +67,12 @@ internal sealed class StatusOverlay {
         _autoRole = autoRole;
     }
 
+    /// <summary>Extra line shown below the instance header (the companion's state); null = none.</summary>
+    public Func<string?>? ExtraLine { get; set; }
+
+    /// <summary>Rebuild the panel at the next draw (state shown in an extra line changed).</summary>
+    public void Touch() => _dirty = true;
+
     public bool Hidden => !_settings.OverlayEnabled.Value || !_visible || _userHidden;
 
     /// <summary>While true nothing is drawn (screenshot capture).</summary>
@@ -360,6 +366,7 @@ internal sealed class StatusOverlay {
         var role = _role ?? _autoRole();
         var head = inst != null && role != null ? inst + "  |  " + role : inst ?? role;
         if (!string.IsNullOrEmpty(head)) Add(head!, 2, false);
+        if (ExtraLine?.Invoke() is { Length: > 0 } extra) Add(extra, 3, false);
         if (_title != null) Add(_title, 0, true);
         if (_desc != null) Add(LimitLines(_desc, 2, 90), 1, true);
         if (_phase != null) Add("Phase: " + _phase, 1, true);

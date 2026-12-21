@@ -4,6 +4,7 @@ using BepInEx;
 using BepInEx.Logging;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
+using SSMPTestHarness.Companion;
 using SSMPTestHarness.Game;
 using SSMPTestHarness.Net;
 using SSMPTestHarness.Ssmp;
@@ -23,6 +24,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     internal SsmpBridge Ssmp { get; } = new();
     internal AgentLink? Link { get; private set; }
     internal StatusOverlay? Overlay { get; private set; }
+    internal CompanionController? Companion { get; private set; }
     internal ManualLogSource Log => Logger;
 
     private bool _active;
@@ -102,6 +104,9 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new ActCommands().Register(dispatcher);
             new ToolCommands().Register(dispatcher);
             new QuestCommands().Register(dispatcher);
+            Companion = new CompanionController(this);
+            new CompanionCommands(Companion).Register(dispatcher);
+            if (Overlay != null) Overlay.ExtraLine = () => Companion?.StatusLine;
             Perf.Attach(Events);
             FpsCap.Start(Events, Settings.FpsCap.Value);
             dispatcher.RegisterSync("hero/godmode",
@@ -142,6 +147,19 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     /// <summary>IMGUI hook for the status overlay (draws on Repaint only, never consumes events; exceptions swallowed in the overlay).</summary>
     private void OnGUI() {
         if (_active) Overlay?.OnGUI();
+        if (_active && Event.current is { type: EventType.KeyDown } e && e.keyCode != KeyCode.None && e.keyCode == Settings.CompanionToggleKey.Value) ToggleCompanion();
+    }
+
+    /// <summary>Local hotkey (Companion.ToggleKey, off by default): start with the config defaults, or stop.</summary>
+    private void ToggleCompanion() {
+        try {
+            if (Companion == null) return;
+            if (Companion.Active) Companion.Stop("hotkey");
+            else Companion.Start(new JObject());
+        } catch (Exception ex) {
+            Logger.LogWarning("Companion hotkey: " + ex.Message);
+            Overlay?.Apply(new JObject { ["toast"] = "Companion: " + ex.Message });
+        }
     }
 
     private JObject HelloInfo() => new() {
@@ -177,6 +195,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     private void Update() {
         if (!_active) return;
         try {
+            Companion?.Tick(); // before InputInjector.Update: its held buttons are merged there
             InputInjector.Update();
             GodMode.Tick();
             Perf.Sample();
@@ -281,6 +300,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
 
     private void OnDestroy() {
         Application.quitting -= OnApplicationQuitting;
+        Companion?.Stop("plugin destroyed");
         InputInjector.Clear();
     }
 }

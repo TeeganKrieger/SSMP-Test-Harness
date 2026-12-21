@@ -44,6 +44,14 @@ internal sealed class HarnessSettings {
     public ConfigEntry<OverlayCorner> OverlayCorner { get; }
     public ConfigEntry<float> OverlayScale { get; }
     public ConfigEntry<KeyCode> OverlayToggleKey { get; }
+    public ConfigEntry<KeyCode> CompanionToggleKey { get; }
+    public ConfigEntry<string> CompanionPlayer { get; }
+    public ConfigEntry<float> CompanionAggressiveness { get; }
+    public ConfigEntry<bool> CompanionTeleport { get; }
+    public ConfigEntry<bool> CompanionInvulnerable { get; }
+    public ConfigEntry<bool> CompanionWander { get; }
+    public ConfigEntry<float> CompanionWanderRadius { get; }
+    public ConfigEntry<float> CompanionLeash { get; }
 
     public HarnessSettings(ConfigFile config) {
         Enabled = config.Bind("General", "Enabled", false,
@@ -106,6 +114,15 @@ internal sealed class HarnessSettings {
         OverlayCorner = config.Bind("Overlay", "Corner", SSMPTestHarness.Game.OverlayCorner.BottomRight, "Screen corner of the overlay panel.");
         OverlayScale = config.Bind("Overlay", "Scale", 1.0f, "Size multiplier of the overlay (1 = readable at 1080p, scales with the window height).");
         OverlayToggleKey = config.Bind("Overlay", "ToggleKey", KeyCode.F9, "Hotkey that shows/hides the overlay locally (None = no hotkey).");
+        CompanionToggleKey = config.Bind("Companion", "ToggleKey", KeyCode.None,
+            "Local hotkey that starts/stops the AI companion on this instance (None = no hotkey, the default). Needs a multiplayer save and another player in the session.");
+        CompanionPlayer = config.Bind("Companion", "Player", "", "Player to follow (username). Empty = the only other player (or the first one in this scene).");
+        CompanionAggressiveness = config.Bind("Companion", "Aggressiveness", 0.5f, "0 = careful (heals early, slower swings, short leash) .. 1 = reckless.");
+        CompanionTeleport = config.Bind("Companion", "Teleport", true, "Teleport fallback when stuck or far away (next to the player on safe floor, or /tp across scenes). Logged and counted.");
+        CompanionInvulnerable = config.Bind("Companion", "Invulnerable", false, "Run the companion with god mode (CheatManager FullInvincible).");
+        CompanionWander = config.Bind("Companion", "Wander", true, "Stroll around near the player while the player is idle.");
+        CompanionWanderRadius = config.Bind("Companion", "WanderRadius", 9f, "How far from the player the companion strolls (world units).");
+        CompanionLeash = config.Bind("Companion", "Leash", 0f, "How far from the player the companion fights (world units; 0 = from Aggressiveness; bosses: the arena is the limit).");
     }
 
     /// <summary>Resolves the instance name from command line, environment, config, machine name.</summary>

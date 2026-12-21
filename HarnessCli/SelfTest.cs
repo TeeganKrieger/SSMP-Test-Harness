@@ -23,6 +23,8 @@ public static class SelfTest {
 
     public static int Run() {
         _failures = 0;
+        // SELFTEST_ONLY=companion runs just the companion tests (fast iteration)
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "companion") return CompanionSelfTest.Run();
         RowLabels();
         Simplify();
         Grid();
@@ -58,6 +60,7 @@ public static class SelfTest {
         _failures += OriginalsSelfTest.Run();
         _failures += EngageSelfTest.Run();
         _failures += ArenaSelfTest.Run();
+        _failures += CompanionSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }

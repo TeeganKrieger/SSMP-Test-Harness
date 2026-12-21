@@ -67,6 +67,8 @@ public static class Program {
           harness label <inst|all|a,b> [--title T] [--desc D] [--phase P] [--progress 3/10] [--eta 12m] [--role R]
                         [--toast T [--toast-seconds N]] [--clear | --unset title,phase,...] [--hide|--show]
               Set the in-game status overlay (ui/label) of instances; sessions/flows/census fill it automatically.
+          harness companion <instance> start|stop|status [--player NAME] [--aggressiveness 0..1|low|medium|high] [--no-teleport] [--invulnerable] [--no-wander] [--wander-radius N] [--leash N]
+              AI companion on one instance (see README "AI companion"): follows another player, wanders when they idle, fights with real inputs.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -97,6 +99,7 @@ public static class Program {
                 "run" => await Run(args),
                 "call" => await Call(args),
                 "label" => await Flows.OverlayLabel.Command(args),
+                "companion" => await Flows.CompanionCmd.Command(args),
                 "instances" => await Instances(args),
                 "events" => await Events(args),
                 "ssmp-server" => await SsmpServer(args),
