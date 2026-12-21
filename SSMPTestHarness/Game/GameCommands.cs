@@ -494,7 +494,7 @@ internal sealed class GameCommands {
     }
 
     /// <summary>Null when a hero collider fits at (x, y): inside the scene bounds and not overlapping ground; else the reason.</summary>
-    private static string? HeroSpotProblem(HeroController hc, float x, float y) {
+    internal static string? HeroSpotProblem(HeroController hc, float x, float y) {
         var gm = GM.UnsafeInstance;
         if (gm != null && gm.sceneWidth > 0 && gm.sceneHeight > 0 && (x < 0 || y < 0 || x > gm.sceneWidth || y > gm.sceneHeight))
             return $"({x}, {y}) is outside the scene bounds 0..{gm.sceneWidth} x 0..{gm.sceneHeight}";

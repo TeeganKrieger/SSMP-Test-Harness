@@ -558,7 +558,7 @@ internal static class PlanGen {
                 if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
                 if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
                 // Arena the heroes must be INSIDE before the fight is triggered (Groal: x 48..75.5; arenaX = where both are put, arenaY optional).
-                foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX" }) if (b[ak] != null) start[ak] = b[ak]!.ToString();
+                foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) start[ak] = b[ak]!.ToString();
                 var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000 + waitMs, "pairs");
                 var s2 = FlowStep($"{g}-hp", $"{id} hp sync", "boss-hp-sync", new JsonObject {
                     ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
@@ -569,6 +569,8 @@ internal static class PlanGen {
                     // defeatCriteria.noDeathEvent (Voltvyrm: ends in 'Open Arena', isDead stays false): only the boss_death_follow event checks are skipped; the end-state checks stay.
                     ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true ? "true" : "false"
                 }, null, 180000, "pairs");
+                // The kill loop re-checks both heroes against the same arena (Flows/Arena.cs; heroes get knocked back / respawn elsewhere).
+                foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) s3["vars"]![ak] = b[ak]!.ToString();
                 // Every further living body of the fight (up to 3: partnerName, partnerName2, partnerName3) is hit and awaited like the boss itself.
                 var partnerNames = (b["partners"] as JsonArray)?.Select(n => n?.ToString() ?? "").Where(n => n.Length > 0).Take(3).ToList() ?? [];
                 for (var pi = 0; pi < partnerNames.Count; pi++) s3["vars"]![pi == 0 ? "partnerName" : $"partnerName{pi + 1}"] = partnerNames[pi];

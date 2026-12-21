@@ -240,7 +240,12 @@
     "why": "'Boss Beastfly Loader' (SceneAdditiveLoadConditional, questTests) loads the arena only while quest 'Beastfly Hunt' is accepted and neither completable nor completed; 'Beastfly States' (TestGameObjectActivator) activates child 'Active' (Bone Flyer Giant) only while defeatedBoneFlyerGiantGolemScene == false. The quest gate is decided at scene load.",
     "restore": "the recipe changes the quest log by reflect/call (no undo): boss-start snapshots 'Beastfly Hunt' (quests), boss-restore restores it (quest/restore)."
    },
-   "triggerStatus": "solved"
+   "triggerStatus": "solved",
+   "arenaHint": {
+    "x": 82,
+    "y": 17.6,
+    "source": "s23 findings.txt line 72: hero at (82, 17.6) after the quest/flag/reload recipe; the fight ran"
+   }
   },
   {
    "id": "churchrhino",
@@ -673,7 +678,12 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "alt kill flag skullKingKilled. Census entity hp 450 (a \"Pierce Dmg Receiver\" child typed SkullTyrant has 9999999 hp: match by name \"Skull King\")."
+   "notes": "alt kill flag skullKingKilled. Census entity hp 450 (a \"Pierce Dmg Receiver\" child typed SkullTyrant has 9999999 hp: match by name \"Skull King\").",
+   "arenaHint": {
+    "x": 39.3,
+    "y": 14.6,
+    "source": "s26 findings.txt item 5: hero at x 39.3, y 14.6 on the floor next to the boss (boss y 16.1) for real nail attacks"
+   }
   },
   {
    "id": "skulltyrant-bt",
@@ -2796,7 +2806,12 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "no defeated flag; EncounteredLostLace is a story-bundle key. Entity hp 1800."
+   "notes": "no defeated flag; EncounteredLostLace is a story-bundle key. Entity hp 1800.",
+   "arenaHint": {
+    "x": 21,
+    "y": 6.4,
+    "source": "s29 findings-A2-furm-lace.txt item 3: both heroes at x~21, y 6.4 during the Tendril A Whip runs"
+   }
   },
   {
    "id": "grandmothersilk",

@@ -12,6 +12,7 @@ Keys per boss id:
   quests   -> questEntries: quest log entries the arena/recipe changes; boss-start snapshots them (quest/snapshot), boss-restore puts them back (quest/restore)
   trigger  -> trigger: how the fight is started (documentation + the flags/quest/position involved); triggerStatus = solved | partial | unsolved
   enter    -> enterX / enterY: hero position after the scene load
+  hint     -> arenaHint {x, y, source}: where heroes were OBSERVED standing in this boss's arena during a real fight (documentation + start for a later explicit arena=; NOT used by the flows: the generic arena step (Flows/Arena.cs) finds the arena itself)
   arena    -> (arenaX, arenaY, arenaMinX, arenaMaxX): BOTH heroes are placed there before the fight and checked to be inside minX..maxX (boss-start)
 """
 import json, os, sys
@@ -72,6 +73,9 @@ PATCH = {
     'captainblueblood': dict(defeat={'hpZeroOnOther': True,
                                      'note': 'session 16: hp<=0 and the Control FSM ends in "Activate Final NPC" (he becomes an NPC); he is never isDead. s19: as the non-scene-host the clone FSM is disabled and never reaches that state, so hp<=0 on the clone counts (hpZeroOnOther).'}),
     'fourthchorus': dict(notes="s27 OBSERVED (pair B): 0 entities named 'song_golem' in Bone_East_08 (that registry entry has internal_name 'Cogwork Golem', not this boss); the arena scene Bone_East_08_boss_golem was not loaded (loader condition not found; with defeatedSongGolem/encounteredSongGolem false the additive scene was _boss_golem_rest, object 'Boss Scene/Golem_rest/Golem', no HealthManager). INFERRED from SSMP's entity-registry.json: the second FourthChorus entry is base_object_name 'SG_head' (internal_name 'Song Golem', FSMs 'Phase Control', 'Receive Explosion Dmg'): bossEntityName is now 'SG_head', NOT seen live. Live check: load the arena (find the loader condition) and run `entities name=SG_head`."),
+    'lostlace': dict(hint=dict(x=21, y=6.4, source='s29 findings-A2-furm-lace.txt item 3: both heroes at x~21, y 6.4 during the Tendril A Whip runs')),
+    'skulltyrant': dict(hint=dict(x=39.3, y=14.6, source='s26 findings.txt item 5: hero at x 39.3, y 14.6 on the floor next to the boss (boss y 16.1) for real nail attacks')),
+    'savagebeastfly-marrow': dict(hint=dict(x=82, y=17.6, source='s23 findings.txt line 72: hero at (82, 17.6) after the quest/flag/reload recipe; the fight ran')),
     'grandmothersilk': dict(arena=(20, 133, 12, 43.5), notes="s27 OBSERVED (p2 10b): after boss-start Control waits in 'Drift F' for FINISHED, which fires only when |boss.x - hero.x| < 16 (FloatCompare X Distance < 16; boss at x 27.8, hero at the gate x 2.3 = 25.5 away; the vertical distance does not matter). With the host hero at x 20 / y 133 the FSMs cycled within 2.4 s. arenaX/arenaY (both heroes placed before the fight) = (20, 133), arenaMinX/MaxX = 27.8 -/+ 16 (12..43.5) make boss-start check that. The boss x is the one seen at start; live check: both heroes inside 12..43.5 after the placement."),
 }
 
@@ -92,6 +96,7 @@ def apply_to_entry(b, p):
     if 'trigger' in p: b['trigger'] = p['trigger']
     if 'trigger_status' in p: b['triggerStatus'] = p['trigger_status']
     if 'enter' in p: b['enterX'], b['enterY'] = p['enter']
+    if 'hint' in p: b['arenaHint'] = p['hint']
     if 'arena' in p: b['arenaX'], b['arenaY'], b['arenaMinX'], b['arenaMaxX'] = p['arena']
     if 'no_arena' in p:
         b['noArena'] = True
