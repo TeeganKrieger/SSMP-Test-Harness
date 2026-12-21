@@ -838,6 +838,15 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             foreach (var a in where) assertions.Add(a?.DeepClone());
         }
 
+        // failOn {match?, where?, reason, verdict?}: an event that means the awaited one will never come (e.g. the client died but spawned no corpse). Ends the wait at once as a failure
+        // with that reason and detail.verdict, instead of running into the timeout. waitEvent only; the awaited event itself wins when one event matches both.
+        var failOn = !expectAbsent ? step["failOn"] as JsonObject : null;
+        var failAssertions = new JsonArray();
+        if (failOn != null) {
+            foreach (var a in Assertions.FromMatch(failOn["match"] as JsonObject)) failAssertions.Add(a);
+            if (failOn["where"] is JsonArray fw) foreach (var a in fw) failAssertions.Add(a?.DeepClone());
+        }
+
         var cursor = ResolveSince(step);
         var sw = Stopwatch.StartNew();
         var matched = new JsonArray();
@@ -847,6 +856,11 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             foreach (var e in ((JsonArray) resp["events"]!).OfType<JsonObject>()) {
                 scanned++;
                 cursor = Math.Max(cursor, (long?) e["seq"] ?? cursor);
+                if (failAssertions.Count > 0 && Check(e, assertions).Count != 0 && Check(e, failAssertions).Count == 0) {
+                    return StepOutcome.Fail((string?) failOn!["reason"] ?? "failOn event arrived", null,
+                        new JsonObject { ["verdict"] = (string?) failOn["verdict"] ?? "fail-on-event", ["event"] = e.DeepClone() });
+                }
+
                 if (Check(e, assertions).Count == 0) {
                     matched.Add(e.DeepClone());
                     if (expectAbsent) {

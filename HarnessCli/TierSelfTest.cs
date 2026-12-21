@@ -20,6 +20,7 @@ internal static class TierSelfTest {
         var tmp = Path.Combine(Path.GetTempPath(), "harness-tier-selftest-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(tmp);
         Environment.SetEnvironmentVariable("HARNESS_REPORT_DIR", Path.Combine(tmp, "reports"));
+        Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", Path.Combine(tmp, "no-overrides")); // shipped flows/data only, never the installed copy
         try {
             SetCover();
             Globs();
@@ -291,6 +292,8 @@ internal static class TierSelfTest {
                 }
             }
 
+            var rejected = FlowVarsRejected(plan);
+            Check(rejected.Count == 0, $"gen-plan {kind} --topology {topo}{(noBring ? " --no-bringup" : "")}: every var a step emits is accepted by its flow" + (rejected.Count > 0 ? " BAD: " + string.Join("; ", rejected.Take(5)) : ""));
             var hasBring = !noBring || kind is "boss-matrix";
             var vacuous = kind != "entity-matrix" && !noBring && !(seenSlots.Contains(want.slots[0]) && seenSlots.Contains(want.slots[1]) && ports.Contains(want.port));
             Check(bad.Count == 0 && !vacuous, $"gen-plan {kind} --pairs {pairs} --topology {topo}{(noBring ? " --no-bringup" : "")}: every slot is {string.Join("/", want.slots)} and every port {want.port} in the whole plan" + (bad.Count > 0 ? " BAD: " + string.Join("; ", bad.Take(5)) : vacuous ? " (nothing to check: no slots/port in the plan)" : ""));
@@ -298,6 +301,28 @@ internal static class TierSelfTest {
         }
 
         Check(PlanGen.DefaultSlot("pc-a-3", 0) == "3" && PlanGen.DefaultSlot("pc-a-4", 1) == "4" && PlanGen.DefaultSlot("pc-a", 0) == "1" && PlanGen.DefaultSlot("other", 2) == "3", "default slots follow the instance name (pc-a-3 = 3), else the position");
+    }
+
+    /// <summary>"flow: var" for every var a plan step passes that the flow it names does not use (the CLI would refuse the step).</summary>
+    private static List<string> FlowVarsRejected(JsonNode? plan) {
+        var found = new Dictionary<string, HashSet<string>>();
+        void Walk(JsonNode? n) {
+            if (n is JsonObject o) {
+                if (o["flow"] is JsonValue fv && fv.TryGetValue<string>(out var flow) && o["vars"] is JsonObject vars) {
+                    if (!found.TryGetValue(flow, out var set)) found[flow] = set = [];
+                    foreach (var (k, _) in vars) set.Add(k);
+                }
+                foreach (var (_, v) in o) Walk(v);
+            } else if (n is JsonArray a) foreach (var v in a) Walk(v);
+        }
+        Walk(plan);
+        return found.SelectMany(kv => Program.UnusedFlowVars(kv.Key, kv.Value).Select(v => $"{kv.Key}: {v}")).ToList();
+    }
+
+    private static bool Flows_NoArenaIncluded(string tmp, string bosses, TextWriter stdout) {
+        var o = Path.Combine(tmp, "noarena.json");
+        try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", o, "--bosses", bosses, "--bosses-only", "karmelita", "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--include-no-arena", "--include-slow"])); } finally { Console.SetOut(stdout); }
+        return (JsonNode.Parse(File.ReadAllText(o))!["steps"] as JsonArray ?? []).OfType<JsonObject>().Any(x => ((string?) x["id"] ?? "").StartsWith("boss-karmelita-", StringComparison.Ordinal));
     }
 
     private static void Killers(string tmp) {
@@ -310,6 +335,21 @@ internal static class TierSelfTest {
         var defeats = (JsonNode.Parse(File.ReadAllText(outp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-defeat-shared").ToList();
         Check(defeats.Select(x => (string?) x["vars"]!["killer"]).OrderBy(x => x).SequenceEqual(["client", "host", "nonhost", "scenehost"]) && defeats.All(x => ((string) x["id"]!).Contains("-" + (string) x["vars"]!["killer"]! + "-")),
             "gen-plan boss-matrix --killers host,client,nonhost,scenehost: each killer is passed as it is (host and client are not turned into nonhost)");
+        var s23Out = Path.Combine(tmp, "s23-data.json");
+        try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", s23Out, "--bosses", bosses, "--bosses-only", "karmelita,karmelita-redmemory,savagebeastfly-marrow,plasmifiedzango,trobbio", "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--include-slow"])); } finally { Console.SetOut(stdout); }
+        var s23 = JsonNode.Parse(File.ReadAllText(s23Out))!;
+        var unp = (s23["unplanned"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        Check(new[] { "karmelita", "karmelita-redmemory" }.All(i => unp.Any(u => (string?) u["id"] == i && ((string?) u["reason"] ?? "").Contains("karmelita-memory") && ((string?) u["reason"] ?? "").Contains("never counted as passed"))), "boss data: karmelita and karmelita-redmemory (no arena in Ant_Queen) are unplanned with the alias caveat, never planned as a pass");
+        var steps = (s23["steps"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        JsonObject? Step(string id, string kind) => steps.FirstOrDefault(x => (string?) x["id"] == $"boss-{id}-nonhost-{kind}");
+        Check((string?) Step("savagebeastfly-marrow", "start")?["vars"]?["quests"] == "Beastfly Hunt" && (string?) Step("savagebeastfly-marrow", "restore")?["vars"]?["quests"] == "Beastfly Hunt" && (string?) Step("savagebeastfly-marrow", "start")?["vars"]?["bossName"] == "Bone Flyer Giant", "boss data: the marrow arena start snapshots and the restore puts back the 'Beastfly Hunt' quest entry (entity Bone Flyer Giant)");
+        Check((string?) Step("plasmifiedzango", "start")?["vars"]?["world"] == "blackthread", "boss data: plasmifiedzango starts in the black-thread world");
+        Check((string?) Step("trobbio", "start")?["vars"]?["reqFalse1"] == "defeatedTrobbio" && (string?) Step("trobbio", "start")?["vars"]?["reqFalse2"] == "defeatedTormentedTrobbio", "boss data: trobbio resets both defeated flags before the load (required flags)");
+        Check(Flows_NoArenaIncluded(tmp, bosses, stdout), "boss data: --include-no-arena plans the no-arena entries anyway");
+        var allOut = Path.Combine(tmp, "killers-all.json");
+        try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", allOut, "--bosses", bosses, "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--killers", "host,client,nonhost,scenehost"])); } finally { Console.SetOut(stdout); }
+        var rej = FlowVarsRejected(JsonNode.Parse(File.ReadAllText(allOut)));
+        Check(rej.Count == 0, "gen-plan boss-matrix (all bosses, all killers): every var of every step is accepted by its flow" + (rej.Count > 0 ? " BAD: " + string.Join("; ", rej.Take(5)) : ""));
         var refused = false;
         try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", outp, "--bosses", bosses, "--no-bringup", "--killers", "hots"])); } catch (UsageException) { refused = true; } finally { Console.SetOut(stdout); }
         Check(refused, "gen-plan boss-matrix: an unknown killer name is refused");

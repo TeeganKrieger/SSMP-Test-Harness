@@ -76,13 +76,45 @@ internal static class EntityStep {
         };
     }
 
-    internal static string NotActiveDetail(JsonObject ev) {
-        var chain = string.Join(" < ", (ev["parents"] as JsonArray ?? []).OfType<JsonObject>().Take(6).Select(p => $"{p["name"]}[{((bool?) p["activeSelf"] == true ? "on" : "OFF")}]"));
-        return $"not-active-on-host: '{ev["name"]}' is present but inactive on the scene host at arrival (activeSelf={ev["activeSelf"]?.ToString() ?? "?"}, activeInHierarchy={ev["activeInHierarchy"]?.ToString() ?? "?"}"
-               + $"{(ev["inactiveAncestor"] != null ? $", inactive ancestor '{ev["inactiveAncestor"]}'" : "")}; parents: {chain}); save-state issue, not forced active";
+    /// <summary>Status of a check whose object is inactive on the scene host at arrival (encounter already beaten, story state): the type cannot be tested in this world state. Never a pass, not a sync bug.</summary>
+    public const string NotTestable = "not-testable";
+
+    internal static bool IsNotTestable(Check c) => c.Status == NotTestable;
+
+    /// <summary>True when something failed and every failure is "not testable in this world state" (no real failure among them).</summary>
+    internal static bool OnlyNotTestable(IEnumerable<Check> failed) { var l = failed.ToList(); return l.Count > 0 && l.All(IsNotTestable); }
+
+    /// <summary>The flag(s) that gate a boss-type entity where bosses.json knows them (defeatedFlags of the boss entry with that entity type or boss entity name); null when unknown.</summary>
+    internal static string? GateOf(string? type, string? entityName) {
+        var file = Overrides.Find("data", "bosses.json", [Path.Combine(AppContext.BaseDirectory, "data"), "data"]);
+        if (file == null) return null;
+        System.Text.Json.Nodes.JsonNode? doc;
+        try { doc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file), documentOptions: new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true }); }
+        catch (Exception e) when (e is System.Text.Json.JsonException or IOException) { return null; }
+        return GateIn(doc as JsonObject, type, entityName);
     }
 
-    internal static Check NotActiveCheck(string name, JsonObject ev) => new(name, false, NotActiveDetail(ev), Status: "not-active-on-host");
+    internal static string? GateIn(JsonObject? doc, string? type, string? entityName) {
+        string N(string? x) => System.Text.RegularExpressions.Regex.Replace(x ?? "", "[^A-Za-z0-9]", "").ToLowerInvariant();
+        var flags = new List<string>();
+        foreach (var b in (doc?["bosses"] as JsonArray ?? []).OfType<JsonObject>()) {
+            var hit = (N(type).Length > 0 && N((string?) b["entityType"]) == N(type)) || (!string.IsNullOrEmpty(entityName) && SSMPTestHarness.Shared.EntityLive.SameName((string?) b["bossEntityName"], entityName));
+            if (!hit) continue;
+            foreach (var f in (b["defeatedFlags"] as JsonArray ?? []).Select(x => x?.ToString()).Where(x => !string.IsNullOrEmpty(x))) if (!flags.Contains(f!)) flags.Add(f!);
+        }
+
+        return flags.Count == 0 ? null : string.Join(", ", flags);
+    }
+
+    internal static string NotActiveDetail(JsonObject ev, string? type = null) {
+        var gate = (string?) ev["gate"] ?? GateOf(type, (string?) ev["name"]);
+        ev["gate"] = gate;
+        var chain = string.Join(" < ", (ev["parents"] as JsonArray ?? []).OfType<JsonObject>().Take(6).Select(p => $"{p["name"]}[{((bool?) p["activeSelf"] == true ? "on" : "OFF")}]"));
+        return $"not testable in this world state (not-active-on-host): '{ev["name"]}' is present but inactive on the scene host at arrival (activeSelf={ev["activeSelf"]?.ToString() ?? "?"}, activeInHierarchy={ev["activeInHierarchy"]?.ToString() ?? "?"}"
+               + $"{(ev["inactiveAncestor"] != null ? $", inactive ancestor '{ev["inactiveAncestor"]}'" : "")}; parents: {chain}); {(gate != null ? $"gated by {gate} (the encounter is probably already beaten in this world); " : "gating flag not known; ")}save-state issue, not forced active, never counted as a pass";
+    }
+
+    internal static Check NotActiveCheck(string name, JsonObject ev, string? type = null) => new(name, false, NotActiveDetail(ev, type), Status: NotTestable);
 
     internal sealed record DamageResult(Check Check, bool Lethal, double? HpAfter, double? HpBefore);
 

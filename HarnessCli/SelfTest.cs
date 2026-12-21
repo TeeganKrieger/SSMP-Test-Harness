@@ -39,6 +39,11 @@ public static class SelfTest {
         EngageTests();
         KillJudgeTests();
         LateJoinTests();
+        LiveCopyTests();
+        NotTestableTests();
+        TimeStallTests();
+        EventTallyTests();
+        FailOnEventTests();
         NotSyncedTests();
         TypeBucketTests();
         OverrideDirs();
@@ -147,6 +152,141 @@ public static class SelfTest {
         }
     }
 
+    /// <summary>Data of the s23 flow-boss-hp-sync report (Last Judge, 052258-826): on the client the deactivated original (hp 1260, isDead) is listed BEFORE the live clone (hp 1259), both ssmpId 53108.</summary>
+    private const string LastJudgeClient = """
+        {"result":{"entities":[
+          {"instanceId":1424784,"name":"Last Judge","path":"Boss Scene/Last Judge","active":false,"hp":1260,"initHp":1260,"isDead":true,"ssmpId":53108,"ssmpRole":"host","ssmpRoot":true},
+          {"instanceId":-648898,"name":"Last Judge(Clone)","path":"Last Judge(Clone)","active":true,"hp":1259,"initHp":1260,"isDead":false,"ssmpId":53108,"ssmpRole":"client","ssmpRoot":true}],"isSceneHost":false}}
+        """;
+
+    private sealed class EventsBackend(params string[] events) : HarnessCli.Client.IHarnessBackend {
+        public string Description => "events";
+        public Task<System.Text.Json.Nodes.JsonArray> Instances() => Task.FromResult(new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["instance"] = "pc-a-4" }));
+        public Task<System.Text.Json.Nodes.JsonObject> Call(string instance, string command, System.Text.Json.Nodes.JsonObject? args, int timeoutMs) => Task.FromResult(new System.Text.Json.Nodes.JsonObject { ["ok"] = true });
+        public Task<System.Text.Json.Nodes.JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) {
+            var arr = new System.Text.Json.Nodes.JsonArray();
+            long seq = 0;
+            foreach (var e in events) { var o = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(e)!; o["seq"] = ++seq; if (seq > since) arr.Add(o); }
+            return Task.FromResult(new System.Text.Json.Nodes.JsonObject { ["events"] = arr, ["lastSeq"] = seq });
+        }
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<System.Text.Json.Nodes.JsonObject> SsmpServer(string action, System.Text.Json.Nodes.JsonObject? args) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>The corpse-mode verdict: the client logs boss_death_client_result (isDead, didFire, corpse null) instead of boss_death_follow_applied; the wait ends at once with its own verdict.</summary>
+    private static void FailOnEventTests() {
+        const string noCorpse = """{"kind":"ssmp-test","name":"boss_death_client_result","data":{"object":"Last Judge(Clone)","follow":"corpse","isDead":true,"didFire":true,"corpse":null}}""";
+        const string applied = """{"kind":"ssmp-test","name":"boss_death_follow_applied","data":{"mode":"corpse","corpse":"Corpse Last Judge(Clone)"}}""";
+        const string other = """{"kind":"ssmp-test","name":"boss_death_client_result","data":{"object":"Zap Core Enemy(Clone)","follow":"corpse","isDead":true,"didFire":true,"corpse":null}}""";
+        (string status, string message, string? verdict, long ms) Run(params string[] events) {
+            var scenario = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""
+                {"name":"t","instances":{"c":"pc-a-4"},"steps":[{"do":"waitEvent","on":"c","name":"applied","match":{"kind":"ssmp-test","name":"boss_death_follow_applied"},"timeoutMs":6000,
+                  "failOn":{"match":{"kind":"ssmp-test","name":"boss_death_client_result"},"where":[{"path":"data.follow","op":"eq","value":"corpse"},{"path":"data.isDead","op":"eq","value":true},{"path":"data.didFire","op":"eq","value":true},{"path":"data.corpse","op":"notExists"},{"path":"data.object","op":"contains","value":"Last Judge"}],
+                  "reason":"died, no corpse on the client","verdict":"died-no-corpse-on-client"}}]}
+                """)!;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var rep = new HarnessCli.Scenario.ScenarioRunner(new EventsBackend(events), scenario, "t.json", new HarnessCli.Scenario.RunOptions { Quiet = true, NoScreenshots = true }, TextWriter.Null).Run().GetAwaiter().GetResult();
+            var st = (System.Text.Json.Nodes.JsonObject) rep["steps"]!.AsArray()[0]!;
+            return ((string?) st["status"] ?? "", (string?) st["message"] ?? "", (string?) st["detail"]?["verdict"], sw.ElapsedMilliseconds);
+        }
+
+        var r1 = Run(noCorpse);
+        Check(r1.status == "failed" && r1.message.StartsWith("died, no corpse on the client") && r1.verdict == "died-no-corpse-on-client" && r1.ms < 3000, $"corpse mode: client result with isDead, didFire and no corpse ends the wait early as 'died, no corpse on the client' ({r1.ms} ms, {r1.status})");
+        var r2 = Run(applied);
+        Check(r2.status == "passed", "corpse mode: boss_death_follow_applied still passes");
+        var r3 = Run(noCorpse, applied);
+        Check(r3.status == "failed" && r3.verdict == "died-no-corpse-on-client", "corpse mode: a no-corpse result before the applied event is still the failure (never a silent pass)");
+        var r4 = Run(other);
+        Check(r4.status == "failed" && r4.verdict == null && r4.ms >= 5000, "corpse mode: another object's client result does not end the wait");
+    }
+
+    /// <summary>An entity that is inactive on the scene host at arrival (encounter beaten) is "not testable in this world state": its own verdict, never a pass, never a failure or regression, with the gating flag where bosses.json knows it.</summary>
+    /// <summary>Session 23 (Dock_09 -> Shellwood_18 stuck in EXITING_LEVEL, waitForFade true, timeScale 3.125e-7): a stalled clock is recognised, pause / cheat menu / normal speed are not.</summary>
+    /// <summary>The event tally survives ring eviction, groups errors by normalised text, stays bounded and diffs per session.</summary>
+    private static void EventTallyTests() {
+        var store = new HarnessCli.Daemon.EventStore(1000);
+        System.Text.Json.Nodes.JsonObject Ev(string name, string? level = null, string? msg = null) {
+            var o = new System.Text.Json.Nodes.JsonObject { ["kind"] = name == "log" ? "log" : "ssmp-test", ["name"] = name == "log" ? null : name };
+            if (level != null) o["level"] = level;
+            if (msg != null) o["message"] = msg;
+            return o;
+        }
+
+        for (var i = 0; i < 5; i++) store.Add("pc-a", Ev("net_stats"));
+        var before = store.Tally.Snapshot();
+        for (var i = 0; i < 3000; i++) store.Add("pc-a", Ev("net_stats"));
+        store.Add("pc-a", Ev("boss_defeat_shared"));
+        store.Add("pc-a", Ev("log", "Error", "NullReferenceException at Foo id 4711 after 12.5 s\n  at Bar"));
+        store.Add("pc-a", Ev("log", "Error", "NullReferenceException at Foo id 9 after 3 s"));
+        store.Add("pc-a", Ev("log", "Info", "an Exception word in an info log"));
+        store.Add("pc-a-2", Ev("net_stats"));
+        var after = store.Tally.Snapshot();
+        Check(store.Query(-1, 5000).Count == 1000 && store.LastSeq == 3010, "event tally: the ring buffer dropped old lines (1000 kept of 3010)");
+        var d = HarnessCli.Daemon.EventTally.Diff(before, after);
+        Check((long?) d["pc-a"]?["byName"]?["net_stats"] == 3000 && (long?) d["pc-a"]?["byName"]?["boss_defeat_shared"] == 1, "event tally: per-session counts by event name include the lines the ring already dropped");
+        var errs = d["pc-a"]?["errors"] as System.Text.Json.Nodes.JsonObject;
+        Check(errs?.Count == 2 && errs.All(kv => (long?) kv.Value == 1 || (long?) kv.Value == 2) && errs.Sum(kv => (long?) kv.Value ?? 0) == 3, "event tally: error texts are grouped with numbers normalised (2 same + 1 Exception word in a log)");
+        Check((long?) d["pc-a-2"]?["total"] == 1 && d["nobody"] == null, "event tally: per source counts, sources without new events are dropped");
+        var t2 = new HarnessCli.Daemon.EventTally();
+        for (var i = 0; i < 1000; i++) { t2.Note("s", Ev("evt" + i)); t2.Note("s", Ev("log", "Error", "err kind " + (char) ('a' + i % 26) + new string('x', i % 50) + (char) ('A' + i % 7) + i % 97)); }
+        var snap = t2.Snapshot()["sources"]!["s"]!;
+        Check(((System.Text.Json.Nodes.JsonObject) snap["byName"]!).Count <= HarnessCli.Daemon.EventTally.MaxNames + 1 && ((System.Text.Json.Nodes.JsonObject) snap["errors"]!).Count <= HarnessCli.Daemon.EventTally.MaxErrors + 1 && (long?) snap["total"] == 2000 && ((System.Text.Json.Nodes.JsonObject) snap["byName"]!).Sum(kv => (long?) kv.Value ?? 0) == 2000, "event tally: bounded number of distinct keys, overflow counted under (other), nothing lost from the total");
+        var restart = HarnessCli.Daemon.EventTally.Diff(after, before);
+        Check((long?) restart["pc-a"]?["total"] == 5, "event tally: a daemon restart between the snapshots (counts went down) counts the new values");
+        Check(HarnessCli.Daemon.EventTally.Markdown(d).Any(l => l.Contains("net_stats 3000")) && HarnessCli.Daemon.EventTally.Markdown(d).Any(l => l.Contains("error x")), "event tally: the markdown lists names and error texts");
+    }
+
+    private static void TimeStallTests() {
+        Check(SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(3.125e-7f, false, false), "time stall: the s23 timeScale 3.125e-7 is a stalled clock");
+        Check(!SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(3.125e-7f, true, false) && !SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0f, false, true), "time stall: a paused game or an open cheat menu is not a stall");
+        Check(!SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(1f, false, false) && !SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0.05f, false, false) && SSMPTestHarness.Shared.TimeStallPolicy.IsStalled(0f, false, false), "time stall: normal speed and a 0.05 slow-mo are fine, an exact 0 outside a pause is stalled");
+    }
+
+    private static void NotTestableTests() {
+        var ev = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""{"name":"Cloverstag White Boss","activeSelf":false,"activeInHierarchy":false,"inactiveAncestor":"Boss Scene","parents":[{"name":"Boss Scene","activeSelf":false}]}""")!;
+        var doc = (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse("""{"bosses":[{"id":"palestag","entityType":"Palestag","bossEntityName":"Cloverstag White Boss","defeatedFlags":["defeatedCloverstag"]},{"id":"x","entityType":"Other","bossEntityName":"Other","defeatedFlags":["nope"]}]}""")!;
+        Check(HarnessCli.Flows.EntityStep.GateIn(doc, "Palestag", null) == "defeatedCloverstag" && HarnessCli.Flows.EntityStep.GateIn(doc, "?Unknown", "Cloverstag White Boss(Clone)") == "defeatedCloverstag" && HarnessCli.Flows.EntityStep.GateIn(doc, "Bug", "Bug") == null, "not testable: the gate flag comes from bosses.json by entity type or boss name (and is unknown otherwise)");
+        ev["gate"] = "defeatedCloverstag";
+        var c = HarnessCli.Flows.EntityStep.NotActiveCheck("present", ev, "Palestag");
+        Check(c.Status == "not-testable" && !c.Pass && c.Detail.Contains("not testable in this world state") && c.Detail.Contains("gated by defeatedCloverstag") && c.Detail.Contains("never counted as a pass"), "not testable: the check says so, names the gating flag and is not a pass");
+        var real = new HarnessCli.Flows.EntityTypeCheck.Check("hp", false, "hp differs");
+        Check(HarnessCli.Flows.EntityStep.OnlyNotTestable([c]) && !HarnessCli.Flows.EntityStep.OnlyNotTestable([c, real]) && !HarnessCli.Flows.EntityStep.OnlyNotTestable([]), "not testable: only when every failure is not-testable (a real failure next to it still fails)");
+        var tmp = Path.Combine(Path.GetTempPath(), "harness-nt-" + Guid.NewGuid().ToString("N")[..8] + ".json");
+        try {
+            var prov = new HarnessCli.Flows.Provenance("abc1234", "h1", "p1", "s");
+            var ledger = HarnessCli.Flows.LedgerStore.Open(tmp);
+            ledger.Record(new HarnessCli.Flows.UnitOutcome { Id = "entity:Palestag", Name = "Palestag", Pass = true, Evidence = "ok" }, prov);
+            var reg = ledger.Record(new HarnessCli.Flows.UnitOutcome { Id = "entity:Palestag", Name = "Palestag", Pass = false, Verdict = "not-testable", Evidence = "inactive on host" }, prov);
+            var u = ledger.Get("entity:Palestag")!;
+            Check(reg == null && (string?) u["verdict"] == "not-testable" && (bool?) u["pass"] == false && u["lastPass"] != null, "not testable: no regression is raised, the ledger keeps the earlier pass and records the verdict (the unit runs again next time)");
+            Check(HarnessCli.Flows.CoverageReport.OfUnit(u).Status == "not-testable" && HarnessCli.Flows.CoverageReport.Combine([u, (System.Text.Json.Nodes.JsonObject) u.DeepClone()]).Status == "not-testable", "not testable: the coverage report shows it as its own status, not pass and not fail");
+            ledger.Record(new HarnessCli.Flows.UnitOutcome { Id = "entity:Palestag", Name = "Palestag", Pass = false, Evidence = "hp differs" }, prov);
+            Check((string?) ledger.Get("entity:Palestag")!["verdict"] == null && HarnessCli.Flows.CoverageReport.OfUnit(ledger.Get("entity:Palestag")).Status == "fail", "not testable: a later real failure is a failure again");
+        } finally { File.Delete(tmp); }
+    }
+
+    private static void LiveCopyTests() {
+        var client = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!;
+        var ents = client["result"]!["entities"]!;
+        Check(HarnessCli.Scenario.JsonPath.Select(client, "result.entities[?ssmpId=53108].hp")?.ToString() == "1259", "live copy: a first-match ssmpId lookup on a client reads the live clone (1259), not the stale original (1260), even from an older plugin without the live field");
+        var withLive = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!;
+        var arr = (System.Text.Json.Nodes.JsonArray) withLive["result"]!["entities"]!;
+        arr[0]!["live"] = false; arr[1]!["live"] = true;
+        Check(HarnessCli.Scenario.JsonPath.Select(withLive, "result.entities[?ssmpId=53108].hp")?.ToString() == "1259", "live copy: the plugin's live flag decides");
+        arr[0]!["live"] = true; arr[1]!["live"] = false; // flag beats the active heuristic
+        Check(HarnessCli.Scenario.JsonPath.Select(withLive, "result.entities[?ssmpId=53108].hp")?.ToString() == "1260", "live copy: live=true entry is taken whatever its position or state");
+        Check((string?) HarnessCli.Flows.EntityPick.BySsmpId(ents, "53108")?["name"] == "Last Judge(Clone)" && (string?) HarnessCli.Flows.EntityPick.ByName(ents, "Last Judge")?["name"] == "Last Judge(Clone)", "live copy: EntityPick finds the clone by ssmpId and by the name without (Clone)");
+        var bothActive = System.Text.Json.Nodes.JsonNode.Parse(LastJudgeClient)!["result"]!["entities"]!;
+        bothActive[0]!["active"] = true;
+        Check((string?) HarnessCli.Flows.EntityPick.BySsmpId(bothActive, "53108", false)?["name"] == "Last Judge(Clone)" && (string?) HarnessCli.Flows.EntityPick.BySsmpId(bothActive, "53108", true)?["name"] == "Last Judge" && (string?) HarnessCli.Flows.EntityPick.BySsmpId(ents, "53108", true)?["name"] == "Last Judge(Clone)", "live copy: with both active the scene host takes the original and a client the clone; a deactivated original never wins");
+        Check(HarnessCli.Flows.EntityPick.BySsmpId(ents, "1") == null && HarnessCli.Flows.EntityPick.Live([]) == null, "live copy: nothing listed = null");
+        Check(SSMPTestHarness.Shared.EntityLive.StripClone("Skull King(Clone)") == "Skull King" && SSMPTestHarness.Shared.EntityLive.StripClone("Skull King(Clone)(Clone)") == "Skull King" && SSMPTestHarness.Shared.EntityLive.StripClone(" Skull King (Clone)") == "Skull King", "entity names: (Clone) suffixes are stripped");
+        Check(SSMPTestHarness.Shared.EntityLive.SameName("Skull King(Clone)", "skull king") && !SSMPTestHarness.Shared.EntityLive.SameName("Skull King Behaviour", "Skull King"), "entity names: Skull King(Clone) is Skull King, a longer name is not");
+        Check(SSMPTestHarness.Shared.EntityLive.RemoveCloneMarkers("Boss Scene/Spawn(Clone)/Part") == "Boss Scene/Spawn/Part", "entity names: clone markers inside paths are removed for twin lookups");
+        Check(SSMPTestHarness.Shared.EntityLive.Rank(true, "client", "client") < SSMPTestHarness.Shared.EntityLive.Rank(true, "host", "client") && SSMPTestHarness.Shared.EntityLive.Rank(true, "host", "client") < SSMPTestHarness.Shared.EntityLive.Rank(false, "client", "client") && SSMPTestHarness.Shared.EntityLive.LiveRole(true) == "host" && SSMPTestHarness.Shared.EntityLive.LiveRole(false) == "client", "entity rank: live role active < other role active < inactive; scene host = original, client = clone");
+    }
+
     private static void KillJudgeTests() {
         System.Text.Json.Nodes.JsonObject E(string json) => (System.Text.Json.Nodes.JsonObject) System.Text.Json.Nodes.JsonNode.Parse(json)!;
         var ents = new[] { E("{\"name\":\"Centipede Trap\",\"path\":\"a/Trap\",\"ssmpType\":\"Garpid\",\"hp\":1500000,\"initHp\":1500000,\"active\":true,\"isDead\":false}"),
@@ -185,7 +325,7 @@ public static class SelfTest {
         Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", true, def, mp, true), "saveguard: flag says multiplayer but active dir is the default dir: refused");
         Check(!SaveGuardPolicy.IsStableMultiplayer("multiplayer", false, mp, mp, true), "saveguard: separateSaves off refused");
         Check(!SaveGuardPolicy.IsStableMultiplayer(null, null, null, null, null), "saveguard: unknown state refused");
-        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore", "tools/equip", "tools/unlock" }) {
+        foreach (var c in new[] { "save/load", "/save/load", "save.load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo", "scenedata/set", "scenedata/restore", "tools/equip", "tools/unlock", "crest/equip", "quest/set", "quest/restore" }) {
             Check(SaveGuardPolicy.IsSaveTouching(c), $"saveguard: {c} is save-touching (guarded for every via/args)");
         }
         Check(!SaveGuardPolicy.IsSaveTouching("status") && !SaveGuardPolicy.IsSaveTouching("playerdata/get"), "saveguard: reads are not guarded");
@@ -216,6 +356,9 @@ public static class SelfTest {
 
         Check(ReflectGuard.CheckMember("System.IO.File", "Exists") != null, "reflect denylist: any member of a denied type refused");
         Check(ReflectGuard.LooksReadOnly("GetComponent") && ReflectGuard.LooksReadOnly("get_health") && ReflectGuard.LooksReadOnly("IsActive"), "reflect: getter-like names are read-only");
+        Check(ReflectGuard.CheckCrestCall("ToolItemManager", "SetEquippedCrest", false) is { } cr && cr.Contains("crest/equip") && cr.Contains("allowRawCrestSet"), "reflect/call SetEquippedCrest is refused with a pointer to crest/equip and the override");
+        Check(ReflectGuard.CheckCrestCall("ToolItemManager", "SetEquippedCrest", true) == null && ReflectGuard.CheckCrestCall("ToolItemManager", "GetCrestByName", false) == null && ReflectGuard.CheckCrestCall("ToolItemManager", "SendEquippedChangedEvent", false) == null, "reflect/call crest guard: override allows it, other methods untouched");
+        Check(!SaveGuardPolicy.IsSaveTouching("crest/list") && SaveGuardPolicy.IsSaveTouching("crest/equip") && !SaveGuardPolicy.IsSaveTouching("quest/get") && !SaveGuardPolicy.IsSaveTouching("quest/snapshot"), "saveguard: crest/equip guarded, crest/list and quest reads are not");
         Check(!ReflectGuard.LooksReadOnly("SetState") && !ReflectGuard.LooksReadOnly("SendEvent") && !ReflectGuard.LooksReadOnly("Destroy"), "reflect: other methods count as mutations");
     }
 

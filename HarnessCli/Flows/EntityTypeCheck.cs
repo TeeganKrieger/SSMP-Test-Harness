@@ -35,7 +35,8 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         var line = LineOf(checks);
         var fps = last?["fps"];
         res.Evidence = $"{type} @ {scene}: {line}{(fps != null ? $" fps {fps["host"]}/{fps["client"]}" : "")}";
-        foreach (var f in failed) res.Issues.Add($"{type}: {f.Name}: {f.Detail}");
+        if (!EntityStep.OnlyNotTestable(failed)) foreach (var f in failed) res.Issues.Add($"{type}: {f.Name}: {f.Detail}");
+        else res.Evidence = "NOT TESTABLE IN THIS WORLD STATE (not a pass): " + res.Evidence;
         if (last != null) {
             res.Metrics["fps"] = fps?.DeepClone();
             res.Metrics["scene"] = scene;
@@ -43,12 +44,13 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
         }
 
         var ok = failed.Count == 0 && checks.Count > 0;
+        var notTestable = EntityStep.OnlyNotTestable(failed);
         var path = WriteReport(Host, Client, type, scene, checks, last, ok);
         res.ReportPath = path;
-        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path, Details = DetailsOf(last) });
-        output.WriteLine($"{(ok ? "PASS" : FailLabel(failed))} {res.Evidence}");
+        res.Units.Add(new UnitOutcome { Id = "entity:" + type, Name = type, Pass = ok, Verdict = notTestable ? "not-testable" : null, Evidence = res.Evidence, Checks = ChecksJson(checks), Scene = scene, ReportPath = path, Details = DetailsOf(last) });
+        output.WriteLine($"{(ok ? "PASS" : notTestable ? "NOT TESTABLE IN THIS WORLD STATE" : FailLabel(failed))} {res.Evidence}");
         foreach (var f in failed) output.WriteLine($"  - {f.Name}: {f.Detail}");
-        return ok ? 0 : 1;
+        return ok || notTestable ? 0 : 1;
     }
 
     internal static JsonObject DetailsOf(JsonObject? info) => new() { ["sceneHost"] = info?["sceneHost"]?.DeepClone(), ["preferredSceneHost"] = info?["preferredSceneHost"]?.DeepClone() };
@@ -199,7 +201,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             }
 
             // The entity root first (health managers on sub-parts share the id), then a live object, a destroyed record last.
-            var pick = byId.OrderByDescending(e => (bool?) e["ssmpRoot"] != false).ThenByDescending(e => (bool?) e["destroyed"] != true).ThenByDescending(e => (bool?) e["active"] == true).FirstOrDefault();
+            var pick = byId.OrderByDescending(e => (bool?) e["ssmpRoot"] != false).ThenByDescending(e => (bool?) e["destroyed"] != true).ThenBy(e => EntityPick.Key(e)).ThenByDescending(e => (bool?) e["active"] == true).FirstOrDefault();
             if (pick != null) return pick;
         }
 
@@ -208,9 +210,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
 
     /// <summary>Name filter that matches both objects of an entity: the original and SSMP's "(Clone)".</summary>
     internal static string BaseName(string? n) {
-        n = (n ?? "").Trim();
-        while (n.EndsWith("(Clone)", StringComparison.Ordinal)) n = n[..^7].TrimEnd();
-        return n;
+        return SSMPTestHarness.Shared.EntityLive.StripClone(n);
     }
 
     internal static bool IsDead(JsonObject? e) => e == null || (bool?) e["isDead"] == true || (bool?) e["active"] == false || (bool?) e["destroyed"] == true;
@@ -280,7 +280,7 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             if (inactive != null) {
                 info["reason"] = "entity inactive on the scene host at arrival";
                 info["notActiveOnHost"] = inactive;
-                checks.Add(EntityStep.NotActiveCheck("present", inactive));
+                checks.Add(EntityStep.NotActiveCheck("present", inactive, type));
                 return (checks, info);
             }
 

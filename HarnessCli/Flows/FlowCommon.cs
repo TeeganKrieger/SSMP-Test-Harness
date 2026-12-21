@@ -30,6 +30,32 @@ public static class FlowContext {
     public static Func<string, Task<bool>>? ForceRecover { get; set; }
 }
 
+/// <summary>
+/// Which of several listed copies of one entity is the real one (the one simulated/shown on that player). SSMP keeps the deactivated original (stale hp, isDead) next to the live
+/// "(Clone)" on a client, both with the same ssmpId; a lookup that takes the first match reads the stale one. The plugin marks the live copy with <c>live: true</c>; against an older
+/// plugin the active copy (then the copy of the live role) wins. All name comparisons ignore the "(Clone)" suffix (<see cref="SSMPTestHarness.Shared.EntityLive"/>).
+/// </summary>
+public static class EntityPick {
+    /// <summary>Sort key, lower is better: live=true first (field from the plugin), else active copies first, then the live role when the scene-host state is known.</summary>
+    public static int Key(JsonObject e, bool? isSceneHost = null) {
+        if (e["live"] is JsonValue lv && lv.TryGetValue<bool>(out var live)) return live ? 0 : 10;
+        var active = (bool?) e["active"] != false;
+        return SSMPTestHarness.Shared.EntityLive.Rank(active, isSceneHost == null ? null : (string?) e["ssmpRole"], SSMPTestHarness.Shared.EntityLive.LiveRole(isSceneHost)) + 1;
+    }
+
+    /// <summary>The live copy among <paramref name="candidates"/> (first one when equal); null for an empty list.</summary>
+    public static JsonObject? Live(IEnumerable<JsonNode?> candidates, bool? isSceneHost = null) =>
+        candidates.OfType<JsonObject>().Select((e, i) => (e, i)).OrderBy(x => Key(x.e, isSceneHost)).ThenBy(x => x.i).Select(x => x.e).FirstOrDefault();
+
+    /// <summary>The live copy of an ssmpId in an entities list; null when the id is not listed.</summary>
+    public static JsonObject? BySsmpId(JsonNode? entities, string ssmpId, bool? isSceneHost = null) =>
+        Live((entities as JsonArray ?? []).Where(e => (string?) e?["ssmpId"]?.ToString() == ssmpId), isSceneHost);
+
+    /// <summary>The live copy of an entity name ("Skull King" finds "Skull King(Clone)" too).</summary>
+    public static JsonObject? ByName(JsonNode? entities, string name, bool? isSceneHost = null) =>
+        Live((entities as JsonArray ?? []).Where(e => SSMPTestHarness.Shared.EntityLive.SameName((string?) e?["name"], name)), isSceneHost);
+}
+
 /// <summary>Small helpers shared by the builtin flows.</summary>
 public static class Hx {
     public static async Task<JsonObject> Call(IHarnessBackend b, string instance, string command, JsonObject? args, int timeoutMs) {
@@ -179,7 +205,7 @@ public static class Hx {
 
     public static string? BaseName(string? name) {
         if (name == null) return null;
-        var n = name.Replace("(Clone)", "").Trim();
+        var n = SSMPTestHarness.Shared.EntityLive.RemoveCloneMarkers(name);
         while (true) {
             var m = System.Text.RegularExpressions.Regex.Match(n, @"^(.*?)\s*\(\d+\)$");
             if (!m.Success) break;

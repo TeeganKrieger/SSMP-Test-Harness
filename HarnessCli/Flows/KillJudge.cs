@@ -98,6 +98,7 @@ internal static class TargetPicker {
         if ((bool?) e["ssmpRoot"] == true) s -= 50;
         if ((string?) e["ssmpRole"] == "host") s -= 10;
         if (e["ssmpId"] != null) s -= 5;
+        if (e["live"] is JsonValue lv && lv.TryGetValue<bool>(out var isLive)) s += isLive ? -8 : 8; // the stale twin of a synced entity is never the target
         var n = Norm(EntityCommandsName(name));
         if (n == t) s -= 30; else if (n.Length > 0 && t.Length > 0 && n.StartsWith(t)) s -= 10;
         if (preferPath != null && (string?) e["path"] == preferPath) s -= 5;
@@ -106,9 +107,7 @@ internal static class TargetPicker {
     }
 
     private static string EntityCommandsName(string n) {
-        n = n.Trim();
-        while (n.EndsWith("(Clone)", StringComparison.Ordinal)) n = n[..^7].TrimEnd();
-        return n;
+        return SSMPTestHarness.Shared.EntityLive.StripClone(n);
     }
 
     /// <summary>Best live, active entity matching the type (or <paramref name="alsoName"/>); null when none.</summary>

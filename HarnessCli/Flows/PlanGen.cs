@@ -528,6 +528,7 @@ internal static class PlanGen {
             void Skip(string why) => unplanned.Add(new JsonObject { ["id"] = id, ["name"] = (string?) b["name"], ["scene"] = scene, ["confidence"] = conf, ["reason"] = why });
             if (scene == null) { Skip("scene unknown (fill it in tools/curate_bosses.py; find it with boss-candidates / a playerdata diff)"); continue; }
             if (conf == "guess" && !a.Flag("include-guesses")) { Skip("scene is only a guess (--include-guesses to plan it)"); continue; }
+            if ((bool?) b["noArena"] == true && !a.Flag("include-no-arena")) { Skip($"no arena in {scene}: {(string?) b["noArenaNote"] ?? "the fight is not reachable by scene load"}" + ((string?) b["aliasOf"] is { Length: > 0 } al ? $" (the real fight is {al}); never counted as passed; --include-no-arena to plan it anyway" : "; --include-no-arena to plan it anyway")); continue; }
             if (unloadable.Contains(scene)) { Skip($"{scene} is an unloadable additive scene and no parent scene is recorded"); continue; }
             if (slow.TryGetValue(scene, out var why) && (bool?) b["slowVerified"] != true) { Skip($"slow scene {scene} ({why}); --include-slow to plan it"); continue; }
             if (boss.Length == 0) { Skip("no bossEntityName (hp sync / defeat need the entity name; run boss-candidates there)"); continue; }
@@ -549,6 +550,8 @@ internal static class PlanGen {
                     // One shared server: /worlddata needs the server host's admin rights; pair B's host is only a client of it.
                     ["admin"] = admin
                 };
+                var questCsv = string.Join(",", (b["questEntries"] as JsonArray ?? []).Select(q => q?.ToString()).Where(q => !string.IsNullOrEmpty(q)));
+                if (questCsv.Length > 0) start["quests"] = questCsv;
                 if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
                 if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
                 if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
@@ -573,7 +576,7 @@ internal static class PlanGen {
                 if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
                 // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
                 var dc = b["defeatCriteria"] as JsonObject;
-                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000"), ("unstickAfterMs", "10000") })
+                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000") })
                     s3["vars"]![key] = dc?[key]?.ToString() ?? def;
                 // damagePct (percent of the boss max hp per hit, multi-phase bosses: grandmothersilk, phantom): about one hit per second instead of 750 ms overkill-style hits.
                 if (dc?["damagePct"] is { } dpct && double.TryParse(dpct.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var dpv) && dpv > 0) s3["vars"]!["hitIntervalMs"] = dc?["hitIntervalMs"]?.ToString() ?? "1000";
@@ -582,6 +585,7 @@ internal static class PlanGen {
                 // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
                 var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin, ["hostSlot"] = "${hostSlot}", ["clientSlot"] = "${clientSlot}", ["port"] = "${port}" };
                 if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
+                if ((b["questEntries"] as JsonArray)?.Count > 0) restoreVars["quests"] = string.Join(",", b["questEntries"]!.AsArray().Select(q => q?.ToString()).Where(q => !string.IsNullOrEmpty(q)));
                 var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
                 // Scene host: arenas are gated by the SCENE HOST's local story flags (the pair host = scene host). preferSceneHost = instances or slots (slot:N) whose save satisfies
                 // the arena: the group then only runs on a pair with such a host; else requiredFlags (personal bools) are set on the scene host before the entry and reverted by boss-restore

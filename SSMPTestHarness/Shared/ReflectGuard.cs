@@ -76,6 +76,19 @@ public static class ReflectGuard {
         return null;
     }
 
+    /// <summary>
+    /// Methods that switch the equipped crest without telling the hero (no TOOL EQUIPS CHANGED event): the hero keeps the previous crest's
+    /// config, plays the new crest's bind clips with the old config and the game process dies natively. crest/equip does it right.
+    /// </summary>
+    private static readonly string[] CrestSwitchMethods = ["SetEquippedCrest"];
+
+    /// <summary>Refusal text when a reflect/call would switch the crest the raw way, else null. <paramref name="allowRaw"/> = the caller's explicit override.</summary>
+    public static string? CheckCrestCall(string? declaringType, string method, bool allowRaw) {
+        if (allowRaw || Array.IndexOf(CrestSwitchMethods, method) < 0) return null;
+        return $"{declaringType}.{method} changes the crest without refreshing the hero's config (binding afterwards crashes the game process): " +
+               "use the crest/equip command {name} (SetEquippedCrest + SendEquippedChangedEvent + verification); pass allowRawCrestSet=true to call it anyway";
+    }
+
     /// <summary>True when a method name looks like a pure query (allowed in the default save folder; everything else is a mutation).</summary>
     public static bool LooksReadOnly(string method) => ReadOnlyMethod.IsMatch(method);
 }

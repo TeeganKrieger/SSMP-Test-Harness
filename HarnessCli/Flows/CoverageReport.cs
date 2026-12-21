@@ -21,7 +21,8 @@ internal static class CoverageReport {
         var pass = (bool?) u["pass"] == true;
         var allSkipped = pass && checks.Count > 0 && checks.All(c => (bool?) c!["skipped"] == true);
         var lp = u["lastPass"] as JsonObject;
-        return new Result(!pass ? "fail" : allSkipped ? "skip" : "pass", (string?) u["ssmp"], (string?) u["at"], (string?) u["harness"] ?? (string?) lp?["harness"]);
+        var notTestable = !pass && (string?) u["verdict"] == "not-testable";
+        return new Result(notTestable ? "not-testable" : !pass ? "fail" : allSkipped ? "skip" : "pass", (string?) u["ssmp"], (string?) u["at"], (string?) u["harness"] ?? (string?) lp?["harness"]);
     }
 
     /// <summary>Several units (a boss's nonhost/scenehost runs): any fail = fail, any never = the weakest, else pass/skip; version of the newest.</summary>
@@ -29,7 +30,7 @@ internal static class CoverageReport {
         var rs = units.Select(OfUnit).ToList();
         if (rs.Count == 0) return Result.Never;
         var newest = rs.Where(r => r.At != null).OrderByDescending(r => r.At, StringComparer.Ordinal).FirstOrDefault() ?? rs[0];
-        var status = rs.Any(r => r.Status == "fail") ? "fail" : rs.All(r => r.Status == "skip") ? "skip" : rs.Any(r => r.Status == "pass") ? "pass" : "never-run";
+        var status = rs.Any(r => r.Status == "fail") ? "fail" : rs.Any(r => r.Status == "not-testable") ? "not-testable" : rs.All(r => r.Status == "skip") ? "skip" : rs.Any(r => r.Status == "pass") ? "pass" : "never-run";
         return new Result(status, newest.Ssmp, newest.At, newest.Harness);
     }
 
@@ -82,7 +83,7 @@ internal static class CoverageReport {
     private static JsonObject Build(JsonNode doc, string census, string ledgerPath, string? latest, List<(TypeClass c, Result r)> rows, List<(string id, string name, string kind, Result r, string detail)> bossRows, JsonObject worldJson) {
         JsonObject Counts(IEnumerable<Result> rs) {
             var l = rs.ToList();
-            return new JsonObject { ["total"] = l.Count, ["pass"] = l.Count(x => x.Status == "pass"), ["fail"] = l.Count(x => x.Status == "fail"), ["skip"] = l.Count(x => x.Status == "skip"), ["neverRun"] = l.Count(x => x.Status == "never-run"), ["notApplicable"] = l.Count(x => x.Status == "n/a"), ["passOnLatestSsmp"] = l.Count(x => x.Status == "pass" && x.Ssmp == latest) };
+            return new JsonObject { ["total"] = l.Count, ["pass"] = l.Count(x => x.Status == "pass"), ["fail"] = l.Count(x => x.Status == "fail"), ["skip"] = l.Count(x => x.Status == "skip"), ["notTestable"] = l.Count(x => x.Status == "not-testable"), ["neverRun"] = l.Count(x => x.Status == "never-run"), ["notApplicable"] = l.Count(x => x.Status == "n/a"), ["passOnLatestSsmp"] = l.Count(x => x.Status == "pass" && x.Ssmp == latest) };
         }
 
         var o = new JsonObject { ["census"] = census, ["ledger"] = ledgerPath, ["latestSsmp"] = latest, ["censusTypes"] = rows.Count };

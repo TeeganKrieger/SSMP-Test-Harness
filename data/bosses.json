@@ -211,11 +211,36 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "additive arena; parent Bone_East_08 loads. | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. s19 matrix: not engaged with host pc-a (same prefab/flag as savagebeastfly); not yet re-run with a slot 3/4 host. | s20 analysis (slot 3 host): Bone_East_08 loads the GOLEM arena (Boss Scene with Lava Plats/Song Golem Floor FSMs, GOLEM DEATH events) and no \"Bone Flyer Giant\" entity exists, i.e. the conditional additive loader (SceneAdditiveLoadConditional: PlayerDataTest + door white/black list on the ENTRY GATE) picked the alt/golem scene, not Bone_East_08_boss_beastfly (which is unloadable by name). Entry gate left1 may be the cause (doorWhiteList/doorBlackList); try other Bone_East_08 gates, or treat this arena as Fourth Chorus (fourthchorus/boneflyergiant-golemscene).",
+   "notes": "additive arena; parent Bone_East_08 loads. | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. s19 matrix: not engaged with host pc-a (same prefab/flag as savagebeastfly); not yet re-run with a slot 3/4 host. | s20 analysis (slot 3 host): Bone_East_08 loads the GOLEM arena (Boss Scene with Lava Plats/Song Golem Floor FSMs, GOLEM DEATH events) and no \"Bone Flyer Giant\" entity exists, i.e. the conditional additive loader (SceneAdditiveLoadConditional: PlayerDataTest + door white/black list on the ENTRY GATE) picked the alt/golem scene, not Bone_East_08_boss_beastfly (which is unloadable by name). Entry gate left1 may be the cause (doorWhiteList/doorBlackList); try other Bone_East_08 gates, or treat this arena as Fourth Chorus (fourthchorus/boneflyergiant-golemscene). | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. s23 X3: the 'Boss Scene' of Bone_East_08 is the SONG GOLEM arena (not a HealthManager); the beastfly arena is the additive Bone_East_08_boss_beastfly, see trigger.",
    "preferSceneHost": [
     "slot:3",
     "slot:4"
-   ]
+   ],
+   "questEntries": [
+    "Beastfly Hunt"
+   ],
+   "trigger": {
+    "entity": "Bone Flyer Giant",
+    "entityHp": 650,
+    "quest": {
+     "name": "Beastfly Hunt",
+     "IsAccepted": true,
+     "IsCompletable": false,
+     "IsCompleted": false
+    },
+    "flags": {
+     "defeatedBoneFlyerGiantGolemScene": false
+    },
+    "sceneReload": true,
+    "heroAt": [
+     82,
+     17.6
+    ],
+    "recipe": "savagebeastfly-marrow (override dir, committed separately)",
+    "why": "'Boss Beastfly Loader' (SceneAdditiveLoadConditional, questTests) loads the arena only while quest 'Beastfly Hunt' is accepted and neither completable nor completed; 'Beastfly States' (TestGameObjectActivator) activates child 'Active' (Bone Flyer Giant) only while defeatedBoneFlyerGiantGolemScene == false. The quest gate is decided at scene load.",
+    "restore": "the recipe changes the quest log by reflect/call (no undo): boss-start snapshots 'Beastfly Hunt' (quests), boss-restore restores it (quest/restore)."
+   },
+   "triggerStatus": "solved"
   },
   {
    "id": "churchrhino",
@@ -977,7 +1002,10 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "\"Ant Queen\" = Hunter Queen (registry entity \"Hunter Queen Boss\"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host. | s20 analysis: on slots 1-4 (CompletedRedMemory=true, defeatedAntQueenAfterRedMemory=true) resetting only defeatedAntQueen leaves the arena empty; use karmelita-redmemory there (see its notes)."
+   "notes": "\"Ant Queen\" = Hunter Queen (registry entity \"Hunter Queen Boss\"); Memory_Ant_Queen is the memory variant (excluded). Not in census entities (defeated on the census save). | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host. | s20 analysis: on slots 1-4 (CompletedRedMemory=true, defeatedAntQueenAfterRedMemory=true) resetting only defeatedAntQueen leaves the arena empty; use karmelita-redmemory there (see its notes).",
+   "noArena": true,
+   "aliasOf": "karmelita-memory",
+   "noArenaNote": "s23 X3 (INFERRED, not proven): Ant_Queen has no arena objects on the test saves; the Hunter Queen fight exists only in Memory_Ant_Queen (reached through the BG NPC / memory thread; hero/act interact on 'Ant Queen BG NPC' was NOT tried), so karmelita-memory is the real fight."
   },
   {
    "id": "karmelita-redmemory",
@@ -1025,7 +1053,10 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "rematch flag; scene assumed to be the same arena. | s20 analysis: slots 1-4 all have CompletedRedMemory=true, defeatedAntQueen=true AND defeatedAntQueenAfterRedMemory=true. The plain karmelita entry resets only defeatedAntQueen, Ant_Queen then loads with NO Boss Scene/Battle Scene objects and no \"Hunter Queen Boss\" entity (s20 bB2). Working hypothesis: with CompletedRedMemory the arena is keyed on defeatedAntQueenAfterRedMemory, so this entry is the one that can be started on these saves. Promoted from guess to inferred so gen-plan plans it; unverified."
+   "notes": "rematch flag; scene assumed to be the same arena. | s20 analysis: slots 1-4 all have CompletedRedMemory=true, defeatedAntQueen=true AND defeatedAntQueenAfterRedMemory=true. The plain karmelita entry resets only defeatedAntQueen, Ant_Queen then loads with NO Boss Scene/Battle Scene objects and no \"Hunter Queen Boss\" entity (s20 bB2). Working hypothesis: with CompletedRedMemory the arena is keyed on defeatedAntQueenAfterRedMemory, so this entry is the one that can be started on these saves. Promoted from guess to inferred so gen-plan plans it; unverified.",
+   "noArena": true,
+   "aliasOf": "karmelita-memory",
+   "noArenaNote": "s23 X3 (INFERRED, not proven): same scene Ant_Queen, no arena objects either; see karmelita."
   },
   {
    "id": "karmelita-memory",
@@ -1942,7 +1973,7 @@
    "sharedDefeatEvent": false,
    "actGate": false,
    "storyBundle": false,
-   "worldVariant": "normal",
+   "worldVariant": "blackthread",
    "prerequisites": [],
    "cutsceneWaitMs": 60000,
    "entityType": "PlasmifiedZango",
@@ -1961,11 +1992,20 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "no defeated flag (BlueAssistantEnemyEncountered only). | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage.",
+   "notes": "no defeated flag (BlueAssistantEnemyEncountered only). | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. | s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. s23 X3: needs the black-thread world (blackThreadWorld=true + scene reload); worldVariant=blackthread makes boss-start set it.",
    "preferSceneHost": [
     "slot:3",
     "slot:4"
-   ]
+   ],
+   "trigger": {
+    "flags": {
+     "blackThreadWorld": true
+    },
+    "sceneReload": true,
+    "why": "Crawl_10 'Area_States' (TestGameObjectActivator): PlayerData.blackThreadWorld == true activates child 'Infected' (holds 'Blue Assistant' hp 1000) and deactivates 'Uninfected'; with the normal world the entity stays inactive (the old 'present=FAIL').",
+    "afterEngage": "Control sits in 'Rest' (WAKE / TOOK DAMAGE -> Wake); it woke by itself when the hero walked to x=10 (entity at x=16.8)."
+   },
+   "triggerStatus": "solved"
   },
   {
    "id": "groal",
@@ -2133,8 +2173,8 @@
    "dataScene": null,
    "altScenes": [],
    "gate": "left1",
-   "enterX": null,
-   "enterY": null,
+   "enterX": 75,
+   "enterY": 14,
    "enterWalk": null,
    "defeatedFlags": [],
    "defeatedFlagType": null,
@@ -2163,13 +2203,24 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "no defeated flag (garmondLibraryDefeatedHornet means Garmond won). The fight runs without a flag check. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host. | s20 analysis: Library_09 loads with the whole chain \"Black Thread States/Normal World/Scene Control/Garmond Scene/Garmond Fighter\" (+ Victory/Defeated/Citadel Library NPC) INACTIVE; no Battle/Boss Scene objects. The garmondLibrary* quest flags are personal and all false on slots 1-4 (garmondInLibrary only true on slot 1). requiredFlags sets garmondInLibrary/Seen/Met/Offered=true on the scene host (reverted by boss-restore); INFERRED from the flag names, unverified. The fight may also need the Offered dialogue accepted at the NPC (hero/act interact) instead of a walk-in.",
+   "notes": "no defeated flag (garmondLibraryDefeatedHornet means Garmond won). The fight runs without a flag check. | s19 matrix: \"fight not engaged\" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host. | s20 analysis: Library_09 loads with the whole chain \"Black Thread States/Normal World/Scene Control/Garmond Scene/Garmond Fighter\" (+ Victory/Defeated/Citadel Library NPC) INACTIVE; no Battle/Boss Scene objects. The garmondLibrary* quest flags are personal and all false on slots 1-4 (garmondInLibrary only true on slot 1). requiredFlags sets garmondInLibrary/Seen/Met/Offered=true on the scene host (reverted by boss-restore); INFERRED from the flag names, unverified. The fight may also need the Offered dialogue accepted at the NPC (hero/act interact) instead of a walk-in. | s23 X3: PARTIAL trigger (garmondInLibrary + position); the fight itself is not reached.",
    "requiredFlags": {
-    "garmondInLibrary": true,
-    "garmondLibrarySeen": true,
-    "garmondLibraryMet": true,
-    "garmondLibraryOffered": true
-   }
+    "garmondInLibrary": true
+   },
+   "trigger": {
+    "flags": {
+     "garmondInLibrary": true
+    },
+    "heroAt": [
+     75,
+     14
+    ],
+    "entity": "Garmond Fighter",
+    "entityHp": 460,
+    "why": "s23 X3 (observed, NOT solved): Library_09 'Garmond Scene' is inactive until garmondInLibrary=true; with it set and the hero at (75,14) (Start Range centre x 75.05) the Control goes to 'Start Garmond' and 'Garmond Fighter' is active (fightActive) but its Control FSM sits in 'Cit NPC' (Citadel NPC dialogue state), never the fight. garmondLibrarySeen=true selects the Citadel REMEET path (so Seen/Met/Offered are no longer required). blackThreadWorld=true + garmondFinalQuestReady=false spawned no Garmond at all.",
+    "open": "what makes the Fighter leave 'Cit NPC' (maybe the dialogue: hero/act interact on 'Citadel Library NPC', not tried). Dumps: dumps/garmond-*.json of s23."
+   },
+   "triggerStatus": "partial"
   },
   {
    "id": "tormentedtrobbio",
@@ -2221,7 +2272,17 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "second fight in the same scene (Act 3)."
+   "notes": "second fight in the same scene (Act 3). | s23 X3: engages alone when defeatedTrobbio is true; both bosses engage when it is false.",
+   "trigger": {
+    "flags": {
+     "defeatedTormentedTrobbio": false
+    },
+    "entities": [
+     "Tormented Trobbio"
+    ],
+    "why": "s23 X3: with defeatedTrobbio/defeatedTormentedTrobbio true (slot 3) scene/load engages Tormented Trobbio alone (hp 950, 'Trobbio Rise'); with both false both bosses engage (see trobbio)."
+   },
+   "triggerStatus": "solved"
   },
   {
    "id": "trobbio",
@@ -2271,11 +2332,24 @@
    "slowVerified": false,
    "blockers": [],
    "ssmpGaps": [],
-   "notes": "s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. Trobbio depends on variant flags of the scene host save (exact flags not isolated). | s20 analysis (slot 3 host, bB2): Library_13 loaded with \"Grand Stage Scene/Boss Scene Trobbio\" and all its FSM objects INACTIVE and only \"Boss Scene TormentedTrobbio\" active (Tormented Trobbio already in Trobbio Rise/Fly, i.e. the other variant is fighting by itself); the entity named Trobbio is inactive (Control \"Trobbio Ready 2\"). At 17:06 (pair A, pc-a) both subtrees were active and the walk engaged it. The activation test of Boss Scene Trobbio is not readable offline; locally defeatedTrobbio was already false before the reset on pair B, so the test is not that flag alone (candidates: defeatedTormentedTrobbio/encounteredTormentedTrobbio on the host, or the server world value OR-merged back). Cheap check: `reflect/get` the components of the inactive Boss Scene Trobbio root and its parent. Workaround to try: also reset defeatedTormentedTrobbio (run with --reset-encountered after adding it to encounteredFlags) or run trobbio on the pair-A host (slot 1/2) where it engaged.",
-   "preferSceneHost": [
-    "slot:3",
-    "slot:4"
-   ]
+   "notes": "s19: arena is gated by the SCENE HOST's local story flags: pc-a (slot 1 = 100% save copy) as scene host leaves it inactive (\"fight not engaged\"), slot 3/4 hosts engage. Trobbio depends on variant flags of the scene host save (exact flags not isolated). | s20 analysis (slot 3 host, bB2): Library_13 loaded with \"Grand Stage Scene/Boss Scene Trobbio\" and all its FSM objects INACTIVE and only \"Boss Scene TormentedTrobbio\" active (Tormented Trobbio already in Trobbio Rise/Fly, i.e. the other variant is fighting by itself); the entity named Trobbio is inactive (Control \"Trobbio Ready 2\"). At 17:06 (pair A, pc-a) both subtrees were active and the walk engaged it. The activation test of Boss Scene Trobbio is not readable offline; locally defeatedTrobbio was already false before the reset on pair B, so the test is not that flag alone (candidates: defeatedTormentedTrobbio/encounteredTormentedTrobbio on the host, or the server world value OR-merged back). Cheap check: `reflect/get` the components of the inactive Boss Scene Trobbio root and its parent. Workaround to try: also reset defeatedTormentedTrobbio (run with --reset-encountered after adding it to encounteredFlags) or run trobbio on the pair-A host (slot 1/2) where it engaged. | s23 X3: SOLVED, no recipe change: both defeated flags must be false at the scene load (requiredFlags).",
+   "preferSceneHost": [],
+   "requiredFlags": {
+    "defeatedTrobbio": false,
+    "defeatedTormentedTrobbio": false
+   },
+   "trigger": {
+    "flags": {
+     "defeatedTrobbio": false,
+     "defeatedTormentedTrobbio": false
+    },
+    "entities": [
+     "Trobbio",
+     "Tormented Trobbio"
+    ],
+    "why": "s23 X3 (observed): with both defeated flags true scene/load engages only 'Tormented Trobbio'; with both false the existing recipes engage BOTH ('Trobbio' hp 700 invincible 'Tornado', 'Tormented Trobbio' hp 950 'Trobbio Rise'). The earlier 'not engaged' was this flag state, so the flags are requiredFlags (set on the scene host, reverted by boss-restore) and the scene-host preference is dropped (it bypassed them)."
+   },
+   "triggerStatus": "solved"
   },
   {
    "id": "cogworkdancers",

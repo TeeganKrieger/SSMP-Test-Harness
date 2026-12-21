@@ -7,6 +7,11 @@ Keys per boss id:
   defeat   -> merged into defeatCriteria (noDeathEvent = the boss never gets boss_death_follow (it ends in an FSM state, isDead stays false): only that event check is skipped, end-state checks stay; controlStates = FSM end states that count as defeated, hpZeroOnOther = hp<=0 on the clone counts on the non-scene-host; damagePct = percent of max hp per hit, ~1 hit/s)
   partners -> other bodies of the same fight that must also be killed (second boss entity name; boss-defeat-shared partnerName)
   notes    -> appended to notes
+  world    -> worldVariant ('blackthread': boss-start sets PlayerData.blackThreadWorld before the load)
+  no_arena -> {aliasOf, note}: noArena=true; gen-plan lists the boss as unplanned (never counted as passed) unless --include-no-arena
+  quests   -> questEntries: quest log entries the arena/recipe changes; boss-start snapshots them (quest/snapshot), boss-restore puts them back (quest/restore)
+  trigger  -> trigger: how the fight is started (documentation + the flags/quest/position involved); triggerStatus = solved | partial | unsolved
+  enter    -> enterX / enterY: hero position after the scene load
 """
 import json, os, sys
 
@@ -14,12 +19,9 @@ SCENE_HOST_NOTE = ('s19: arena is gated by the SCENE HOST\'s local story flags: 
                    'slot 3/4 hosts engage.')
 
 PATCH = {
-    'plasmifiedzango': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE),
     'savagebeastfly': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE),
-    'savagebeastfly-marrow': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE + ' s19 matrix: not engaged with host pc-a (same prefab/flag as savagebeastfly); not yet re-run with a slot 3/4 host.'),
     'firstsinner': dict(prefer=['slot:3', 'slot:4'], req={'hasSilkBomb': False},
                         notes=SCENE_HOST_NOTE + ' Gating flag is hasSilkBomb (the 100% save has it); requiredFlags hasSilkBomb=false is the INFERRED fallback (direction not verified in game).'),
-    'trobbio': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE + ' Trobbio depends on variant flags of the scene host save (exact flags not isolated).'),
     'lace1': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); likely the same scene-host-flag gating, not isolated (not yet re-run with a slot 3/4 host).'),
     'forebrothers': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save). An enterX=29.2/enterY=26 override (Battle Scene trigger box centre) did NOT help, so it is not used; '
                                'cause open (scene-host save flags or a different trigger/arena scene: Dock_03c is the other Battle Scene owner).',
@@ -32,8 +34,32 @@ PATCH = {
                              'note': 's22: remote kill left Lost Lace Boss invincible in a FSM-guarded phase: percent-of-max hits so scripted phases are not skipped; hits never land while invincible.'}),
     'widow': dict(defeat={'hpZeroOnOther': True,
                           'note': 's22: the client copy deliberately stays for the bind with hp<=0 and dying=true; on the player that is not the scene host hp<=0 counts as dead.'}),
-    'garmondzaza': dict(req={'garmondInLibrary': True, 'garmondLibrarySeen': True, 'garmondLibraryMet': True, 'garmondLibraryOffered': True}, notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (likely story flags of the scene host save; no defeated flag to reset). Not yet re-run with a slot 3/4 host.'),
-    'karmelita': dict(notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host.'),
+    # --- s23 X3 findings (s23/findings.txt) ---
+    'plasmifiedzango': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE + " s23 X3: needs the black-thread world (blackThreadWorld=true + scene reload); worldVariant=blackthread makes boss-start set it.", world='blackthread', trigger_status='solved',
+                            trigger={'flags': {'blackThreadWorld': True}, 'sceneReload': True,
+                                     'why': "Crawl_10 'Area_States' (TestGameObjectActivator): PlayerData.blackThreadWorld == true activates child 'Infected' (holds 'Blue Assistant' hp 1000) and deactivates 'Uninfected'; with the normal world the entity stays inactive (the old 'present=FAIL').",
+                                     'afterEngage': "Control sits in 'Rest' (WAKE / TOOK DAMAGE -> Wake); it woke by itself when the hero walked to x=10 (entity at x=16.8)."}),
+    'karmelita': dict(no_arena=dict(aliasOf='karmelita-memory', note="s23 X3 (INFERRED, not proven): Ant_Queen has no arena objects on the test saves; the Hunter Queen fight exists only in Memory_Ant_Queen (reached through the BG NPC / memory thread; hero/act interact on 'Ant Queen BG NPC' was NOT tried), so karmelita-memory is the real fight."),
+                      notes='s19 matrix: "fight not engaged" with scene host pc-a (100% save); not isolated (defeatedAntQueen is already set in a 100% save; the memory variant karmelita-memory passes). Not yet re-run with a slot 3/4 host.'),
+    'karmelita-redmemory': dict(no_arena=dict(aliasOf='karmelita-memory', note="s23 X3 (INFERRED, not proven): same scene Ant_Queen, no arena objects either; see karmelita.")),
+    'savagebeastfly-marrow': dict(prefer=['slot:3', 'slot:4'], notes=SCENE_HOST_NOTE + " s23 X3: the 'Boss Scene' of Bone_East_08 is the SONG GOLEM arena (not a HealthManager); the beastfly arena is the additive Bone_East_08_boss_beastfly, see trigger.",
+                                  quests=['Beastfly Hunt'], trigger_status='solved',
+                                  trigger={'entity': 'Bone Flyer Giant', 'entityHp': 650, 'quest': {'name': 'Beastfly Hunt', 'IsAccepted': True, 'IsCompletable': False, 'IsCompleted': False}, 'flags': {'defeatedBoneFlyerGiantGolemScene': False},
+                                           'sceneReload': True, 'heroAt': [82, 17.6], 'recipe': 'savagebeastfly-marrow (override dir, committed separately)',
+                                           'why': "'Boss Beastfly Loader' (SceneAdditiveLoadConditional, questTests) loads the arena only while quest 'Beastfly Hunt' is accepted and neither completable nor completed; 'Beastfly States' (TestGameObjectActivator) activates child 'Active' (Bone Flyer Giant) only while defeatedBoneFlyerGiantGolemScene == false. The quest gate is decided at scene load.",
+                                           'restore': "the recipe changes the quest log by reflect/call (no undo): boss-start snapshots 'Beastfly Hunt' (quests), boss-restore restores it (quest/restore)."}),
+    'trobbio': dict(prefer=[], req={'defeatedTrobbio': False, 'defeatedTormentedTrobbio': False}, trigger_status='solved',
+                    trigger={'flags': {'defeatedTrobbio': False, 'defeatedTormentedTrobbio': False}, 'entities': ['Trobbio', 'Tormented Trobbio'],
+                             'why': "s23 X3 (observed): with both defeated flags true scene/load engages only 'Tormented Trobbio'; with both false the existing recipes engage BOTH ('Trobbio' hp 700 invincible 'Tornado', 'Tormented Trobbio' hp 950 'Trobbio Rise'). The earlier 'not engaged' was this flag state, so the flags are requiredFlags (set on the scene host, reverted by boss-restore) and the scene-host preference is dropped (it bypassed them)."},
+                    notes="s23 X3: SOLVED, no recipe change: both defeated flags must be false at the scene load (requiredFlags)."),
+    'tormentedtrobbio': dict(trigger_status='solved', trigger={'flags': {'defeatedTormentedTrobbio': False}, 'entities': ['Tormented Trobbio'],
+                                                               'why': "s23 X3: with defeatedTrobbio/defeatedTormentedTrobbio true (slot 3) scene/load engages Tormented Trobbio alone (hp 950, 'Trobbio Rise'); with both false both bosses engage (see trobbio)."},
+                             notes="s23 X3: engages alone when defeatedTrobbio is true; both bosses engage when it is false."),
+    'garmondzaza': dict(req={'garmondInLibrary': True}, enter=(75, 14), trigger_status='partial',
+                        trigger={'flags': {'garmondInLibrary': True}, 'heroAt': [75, 14], 'entity': 'Garmond Fighter', 'entityHp': 460,
+                                 'why': "s23 X3 (observed, NOT solved): Library_09 'Garmond Scene' is inactive until garmondInLibrary=true; with it set and the hero at (75,14) (Start Range centre x 75.05) the Control goes to 'Start Garmond' and 'Garmond Fighter' is active (fightActive) but its Control FSM sits in 'Cit NPC' (Citadel NPC dialogue state), never the fight. garmondLibrarySeen=true selects the Citadel REMEET path (so Seen/Met/Offered are no longer required). blackThreadWorld=true + garmondFinalQuestReady=false spawned no Garmond at all.",
+                                 'open': "what makes the Fighter leave 'Cit NPC' (maybe the dialogue: hero/act interact on 'Citadel Library NPC', not tried). Dumps: dumps/garmond-*.json of s23."},
+                        notes="s23 X3: PARTIAL trigger (garmondInLibrary + position); the fight itself is not reached."),
     # damagePct: percent of the boss max hp per hit (+1), ~1 hit/s, instead of 200-damage hits (multi-phase bosses: many small hits keep their phase logic running).
     'grandmothersilk': dict(defeat={'damagePct': 5, 'hits': 80, 'timeoutMs': 120000,
                                     'note': 'multi-phase: hit for 5% of max hp about once a second instead of an overkill hit.'}),
@@ -57,6 +83,15 @@ def apply_to_entry(b, p):
         dc.update({k: v for k, v in p['defeat'].items() if k != 'note'})
         if note: dc['note'] = note
         b['defeatCriteria'] = dc
+    if 'world' in p: b['worldVariant'] = p['world']
+    if 'quests' in p: b['questEntries'] = p['quests']
+    if 'trigger' in p: b['trigger'] = p['trigger']
+    if 'trigger_status' in p: b['triggerStatus'] = p['trigger_status']
+    if 'enter' in p: b['enterX'], b['enterY'] = p['enter']
+    if 'no_arena' in p:
+        b['noArena'] = True
+        b['aliasOf'] = p['no_arena']['aliasOf']
+        b['noArenaNote'] = p['no_arena']['note']
     if 'notes' in p:
         cur = b.get('notes') or ''
         if p['notes'] not in cur: b['notes'] = (cur + ' | ' if cur else '') + p['notes']

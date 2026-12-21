@@ -169,6 +169,8 @@ internal sealed class Session {
         _state["restores"] ??= new JsonArray();
 
         _state["units"] ??= new JsonObject();
+        // Cumulative event counts at the start (kept across --resume); the report shows the difference to the counts at the end.
+        if (_state["eventTallyStart"] == null && await SafeTally() is { } tallyStart) _state["eventTallyStart"] = tallyStart;
         _total = steps.Count;
         _planName = name;
         var sw = Stopwatch.StartNew();
@@ -193,6 +195,7 @@ internal sealed class Session {
 
         if ((bool?) _plan["defaults"]?["finalCheckpoint"] != false && !_abort && (steps.Any(s => (string?) s["checkpoint"] != null) || _checkpointEvery > 0) && !(steps[^1]["checkpoint"] != null && ((string?) steps[^1]["mode"] ?? "verify") == "verify")) await Checkpoint("final");
         _state["finishedAt"] = DateTime.UtcNow.ToString("o");
+        if (await SafeTally() is { } tallyEnd) _state["eventTallyEnd"] = tallyEnd;
         Save();
         WriteReports(sw.Elapsed);
         var counts = Counts();
@@ -778,6 +781,12 @@ internal sealed class Session {
 
             var n = _recoveries[i] = _recoveries.GetValueOrDefault(i) + 1;
             if (n > MaxRecoveriesPerInstance) { NoteHang(i, scene, gameState, h, stepId, $"dead (recovery #{n})"); MarkDead(i, $"needed {n} recoveries in this session: unstable, not recovering again"); continue; }
+            // A stalled clock (leaked TimeManager time control, timeScale ~3e-7) keeps the transition's fade timer from ever elapsing; /unstick does not touch it. No-op when the clock is fine.
+            if (gameState is "EXITING_LEVEL" or "LOADING" or "ENTERING_LEVEL" && await ReleaseStalledTime(i)) {
+                await Task.Delay(4000);
+                if (await Health(i) == null) { _out.WriteLine($"       recover {i}: released the stalled game clock, transition finished"); NoteHang(i, scene, gameState, h, stepId, "fixed by time/release (stalled game clock)"); anyFixed = true; continue; }
+            }
+
             await Hx.Call(_backend, i, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 10000);
             await Task.Delay(6000);
             if (await Health(i) == null) { _out.WriteLine($"       recover {i}: /unstick fixed it"); NoteHang(i, scene, gameState, h, stepId, "fixed by /unstick"); anyFixed = true; continue; }
@@ -787,6 +796,15 @@ internal sealed class Session {
         }
 
         return anyFixed;
+    }
+
+    /// <summary>time/release on the instance: true when it released a stalled game clock (Time.timeScale below 0.01 while a transition hangs).</summary>
+    private async Task<bool> ReleaseStalledTime(string i) {
+        var r = await Hx.Call(_backend, i, "time/release", null, 10000);
+        if (!Hx.Ok(r)) return false;
+        var released = (bool?) Hx.R(r)?["released"] == true;
+        if (released) _out.WriteLine($"       recover {i}: game clock was stalled (timeScale {Hx.R(r)?["timeScaleBefore"]}), released the leaked time controls: {string.Join("; ", (Hx.R(r)?["steps"] as JsonArray ?? []).Select(x => x?.ToString()))}");
+        return released;
     }
 
     /// <summary>Hang/recovery record for the report (scene it hung in, state, reason, step, outcome).</summary>
@@ -935,9 +953,9 @@ internal sealed class Session {
             var rows = new JsonArray();
             foreach (var u in units ?? []) {
                 if (u.RowId == null) continue;
-                rows.Add(new JsonObject { ["id"] = u.RowId, ["unit"] = u.Id, ["name"] = u.Name, ["status"] = u.Pass ? "pass" : "fail", ["durationMs"] = u.DurationMs, ["evidence"] = u.Evidence,
+                rows.Add(new JsonObject { ["id"] = u.RowId, ["unit"] = u.Id, ["name"] = u.Name, ["status"] = u.Pass ? "pass" : u.Verdict == "not-testable" ? "not-testable" : "fail", ["durationMs"] = u.DurationMs, ["evidence"] = u.Evidence,
                     ["issues"] = new JsonArray(u.Issues.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["report"] = u.ReportPath, ["scene"] = u.Scene, ["details"] = u.Details?.DeepClone() });
-                _out.WriteLine($"           {(u.Pass ? "PASS" : "FAIL")} {Hx.Trunc(u.Evidence, 130)}");
+                _out.WriteLine($"           {(u.Pass ? "PASS" : u.Verdict == "not-testable" ? "N/T " : "FAIL")} {Hx.Trunc(u.Evidence, 130)}");
                 if (!u.Pass) foreach (var iss in u.Issues.Take(2)) _out.WriteLine($"             ! {Hx.Trunc(iss, 150)}");
             }
 
@@ -951,7 +969,7 @@ internal sealed class Session {
 
     /// <summary>A unit finished (call under _lock): remember it in the state and append it to the ledger.</summary>
     private void NoteUnit(string unitId, bool pass, long ms, UnitOutcome? outcome, JsonObject raw) {
-        ((JsonObject) _state["units"]!)[unitId] = new JsonObject { ["pass"] = pass, ["durationMs"] = ms };
+        ((JsonObject) _state["units"]!)[unitId] = new JsonObject { ["pass"] = pass, ["durationMs"] = ms, ["verdict"] = outcome?.Verdict };
         if (_ledger == null) return;
         try {
             var reg = _ledger.Record(outcome ?? new UnitOutcome { Id = unitId, Name = unitId, Pass = pass, DurationMs = ms }, _prov);
@@ -988,9 +1006,9 @@ internal sealed class Session {
     }
 
     private string UnitsSummary() {
-        var units = (_state["units"] as JsonObject)?.Select(kv => (kv.Key, pass: (bool?) kv.Value?["pass"] == true)).ToList() ?? [];
+        var units = (_state["units"] as JsonObject)?.Select(kv => (kv.Key, pass: (bool?) kv.Value?["pass"] == true, nt: (string?) kv.Value?["verdict"] == "not-testable")).ToList() ?? [];
         if (units.Count == 0 && _plan["tier"] == null) return "";
-        var line = $"units: {units.Count} run, {units.Count(u => u.pass)} passed, {units.Count(u => !u.pass)} failed";
+        var line = $"units: {units.Count} run, {units.Count(u => u.pass)} passed, {units.Count(u => !u.pass && !u.nt)} failed" + (units.Any(u => u.nt) ? $", {units.Count(u => u.nt)} not testable in this world state (not passes)" : "");
         if (_plan["tier"] is JsonObject tm) line += $"; tier {tm["name"]}: {tm["skipped"]} skipped (up to date), saves about {tm["skippedMinutes"]} min of about {tm["fullEstimateMinutes"]} min for a full run";
         return line;
     }
@@ -1028,6 +1046,16 @@ internal sealed class Session {
         public void Dispose() { try { File.Delete(_path); } catch (IOException) { /* ignore */ } }
     }
 
+    /// <summary>The daemon's cumulative event tally (null when the backend has none or fails: the report just leaves the section out).</summary>
+    private async Task<JsonObject?> SafeTally() {
+        try {
+            var t = await _backend.EventTally();
+            return t["sources"] is JsonObject { Count: > 0 } ? t : null;
+        } catch (Exception e) when (e is HttpRequestException or HubException or CliError or TaskCanceledException) {
+            return null;
+        }
+    }
+
     private void WriteReports(TimeSpan elapsed) {
         List<(string id, JsonObject st)> steps;
         lock (_lock) steps = ((JsonObject) _state["steps"]!).Select(kv => (id: kv.Key, st: (JsonObject) kv.Value!.DeepClone())).ToList();
@@ -1053,6 +1081,8 @@ internal sealed class Session {
         json["unitsSummary"] = UnitsSummary();
         json["regressions"] = _state["regressions"]?.DeepClone() ?? new JsonArray();
         json["hangs"] = _state["hangs"]?.DeepClone() ?? new JsonArray();
+        var tallyDiff = _state["eventTallyEnd"] is JsonObject te ? HarnessCli.Daemon.EventTally.Diff(_state["eventTallyStart"] as JsonObject, te) : new JsonObject();
+        json["eventCounts"] = tallyDiff;
         var gaps = ComputeRestoreGaps();
         json["restoreGaps"] = gaps.DeepClone();
         json["units"] = _state["units"]?.DeepClone();
@@ -1084,6 +1114,15 @@ internal sealed class Session {
             sb.AppendLine("## Hangs and recoveries");
             sb.AppendLine();
             foreach (var h in hangs.OfType<JsonObject>()) sb.AppendLine($"- `{h["instance"]}` {h["reason"]} in scene **{h["scene"]}** (state {h["gameState"]}) during `{h["step"]}`: {h["outcome"]}");
+            sb.AppendLine();
+        }
+
+        if (tallyDiff.Count > 0) {
+            sb.AppendLine("## Events and errors seen in this session");
+            sb.AppendLine();
+            sb.AppendLine("Counts from the daemon (every event, also those the ring buffer has already dropped), by event name and by Error/Exception text (numbers normalised).");
+            sb.AppendLine();
+            foreach (var l in HarnessCli.Daemon.EventTally.Markdown(tallyDiff)) sb.AppendLine(l);
             sb.AppendLine();
         }
 

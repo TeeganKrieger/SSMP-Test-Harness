@@ -11,9 +11,16 @@ public sealed class EventStore {
     private readonly JsonObject?[] _buffer;
     private long _nextSeq = 1;
 
-    public EventStore(int capacity = 200_000) {
+    /// <summary>Counts by event name / Error text per source since the daemon started: survives ring eviction, bounded size.</summary>
+    public EventTally Tally { get; } = new();
+
+    public EventStore(int capacity = 0) {
+        // HARNESS_EVENT_CAPACITY overrides the default (memory is about 1 KB per event).
+        if (capacity <= 0) capacity = int.TryParse(Environment.GetEnvironmentVariable("HARNESS_EVENT_CAPACITY"), out var env) && env >= 1000 ? env : 200_000;
         _buffer = new JsonObject?[capacity];
     }
+
+    public int Capacity => _buffer.Length;
 
     public long LastSeq {
         get {
@@ -44,6 +51,7 @@ public sealed class EventStore {
             evt["source"] = source;
             if (processId != null) evt["processId"] = processId;
             evt["receivedAt"] = DateTime.UtcNow.ToString("o");
+            Tally.Note(source, evt);
             _buffer[_nextSeq % _buffer.Length] = evt;
             _nextSeq++;
         }

@@ -66,7 +66,8 @@ internal sealed class ReflectCommands {
         d.RegisterSync("reflect/set", "Set a field/property (nested path; struct members are written back). " + target + "Args: member, value (JSON; enums by name, Vector2/3/Color as {x,y,z}/{r,g,b,a}, GameObject by path string). " +
                                       "Refused in the default save folder; logged for reflect/undo; emits reflect_set.", Set);
         d.RegisterSync("reflect/call", "Call a method (overload picked by args count / argTypes). " + target + "Args: member (method name, may be a path ending in the method), args=[..], argTypes=[..]?, run=false (true: run a returned IEnumerator as a coroutine). " +
-                                       "Refused in the default save folder unless the name looks like a getter (Get*/Is*/Has*/Can*/Find*/To*); emits reflect_call (not undoable).", Call);
+                                       "Refused in the default save folder unless the name looks like a getter (Get*/Is*/Has*/Can*/Find*/To*); emits reflect_call (not undoable). " +
+                                       "ToolItemManager.SetEquippedCrest is refused (use crest/equip; override: allowRawCrestSet=true).", Call);
         d.RegisterSync("reflect/undo", "Revert reflect/set, go/set-active, component/enable, fsm/set-state, fsm/set-var changes (newest first). Args: mark=NAME (since undo/mark NAME) | count=N | all=true; dryRun=false. Without those it lists the log.", Undo);
         d.RegisterSync("reflect/denylist", "Show what reflect/* refuses (types, namespaces, member name patterns).", _ => new JObject {
             ["types"] = "System.IO.*, System.Diagnostics.*, System.Reflection.*, System.Runtime.*, System.Net.*, System.Security.*, System.Type/Activator/AppDomain/Environment/Delegate/GC/Console, " +
@@ -586,6 +587,7 @@ internal sealed class ReflectCommands {
         var method = ParseSegment(segs[^1]).name;
         Deny(ReflectGuard.CheckMember(type.FullName, method));
         if (!ReflectGuard.LooksReadOnly(method)) RequireMutation(_plugin, req);
+        if (ReflectGuard.CheckCrestCall(type.FullName, method, req.Bool("allowRawCrestSet") ?? false) is { } crestRefusal) throw new HarnessException("use_crest_equip", crestRefusal);
         var (target, ttype, _) = Walk(start, type, segs, segs.Length - 1);
         var actualType = target?.GetType() ?? ttype;
         var args = a["args"] as JArray ?? new JArray();
