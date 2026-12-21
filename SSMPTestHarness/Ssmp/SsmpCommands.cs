@@ -1,8 +1,10 @@
+using System;
 using System.Collections;
 using GlobalEnums;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
 using SSMPTestHarness.Game;
+using SSMPTestHarness.Shared;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -88,6 +90,16 @@ internal sealed class SsmpCommands {
         return gm != null && gm.GameState == GameState.MAIN_MENU;
     }
 
+    /// <summary>Number of files of the slot in SSMP's active (multiplayer) save folder; -1 = unknown.</summary>
+    private int ActiveSlotFileCount(int slot) {
+        try {
+            var mp = (string?) Ssmp.SaveInfo()["multiplayerSaveDir"];
+            return string.IsNullOrWhiteSpace(mp) ? -1 : SlotFileOps.ListSlotFiles(mp!, slot).Count;
+        } catch (Exception) {
+            return -1;
+        }
+    }
+
     private static bool SaveProfilesShown() {
         var ui = UIManager._instance;
         return ui != null && ui.menuState == MainMenuState.SAVE_PROFILES;
@@ -152,6 +164,26 @@ internal sealed class SsmpCommands {
                 var state = button != null ? button.saveFileState : SaveSlotButton.SaveFileStates.LoadedStats;
                 if (newGame) {
                     // Only an empty slot starts a new game; a slot with a save is never overwritten.
+                    if (state != SaveSlotButton.SaveFileStates.Empty) {
+                        // the button may show a save that is no longer there (cached preview): the files decide
+                        var files = ActiveSlotFileCount(slot);
+                        if (SlotStatePolicy.CacheIsStale(state == SaveSlotButton.SaveFileStates.Empty, files)) {
+                            _plugin.Log.LogWarning($"Slot {slot} button says {state} but the active folder holds no file of it: rescanning the slots");
+                            SaveSnapshotCommands.ClearSlotCaches();
+                            var rescan = Time.realtimeSinceStartup;
+                            do {
+                                yield return null;
+                            } while (button != null && !req.Cancelled && Time.realtimeSinceStartup - rescan < 5f &&
+                                     button.saveFileState is SaveSlotButton.SaveFileStates.NotStarted or SaveSlotButton.SaveFileStates.OperationInProgress);
+                            yield return new WaitForSecondsRealtime(0.3f);
+                            state = button != null ? button.saveFileState : SaveSlotButton.SaveFileStates.Empty;
+                            if (state != SaveSlotButton.SaveFileStates.Empty) {
+                                _plugin.Log.LogWarning($"Slot {slot} button still says {state} after the rescan; no files on disk, so it is treated as empty");
+                                state = SaveSlotButton.SaveFileStates.Empty;
+                            }
+                        }
+                    }
+
                     if (state != SaveSlotButton.SaveFileStates.Empty) {
                         Ssmp.SaveMenuBack();
                         throw new HarnessException("slot_not_empty",

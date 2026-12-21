@@ -197,7 +197,7 @@ internal sealed class TrailFollower : IWaypointProvider {
     private bool _teleportRequested;
     private string? _teleportReason;
     private long _teleportSeg;
-    private float _tpX, _tpY;
+    private float _tpX, _tpY, _lastX, _lastY;
 
     public long ProgressCount { get; private set; }
     public int FailedSegments { get; private set; }
@@ -235,7 +235,7 @@ internal sealed class TrailFollower : IWaypointProvider {
         if (_phase != Phase.Walk) return;
         var seg = _cur + 1;
         if (_trail.TryGet(seg, out var p)) Fail(seg, p.X, p.Y, "stuck walking to trail point", false);
-        else Fail(_cur, 0, 0, "stuck", false);
+        else Fail(_cur, _lastX, _lastY, "stuck (no trail point, direct walk)", false); // the hero's own position: where it is stuck
         _cur = -1;
     }
 
@@ -247,6 +247,7 @@ internal sealed class TrailFollower : IWaypointProvider {
     }
 
     public Waypoint Next(in FollowObs o) {
+        _lastX = o.X; _lastY = o.Y;
         if (_teleportRequested) return TeleportWp();
         if (_phase == Phase.Walk && o.DirectClear && Math.Abs(o.HostY - o.Y) < 2f) {
             _cur = -1;

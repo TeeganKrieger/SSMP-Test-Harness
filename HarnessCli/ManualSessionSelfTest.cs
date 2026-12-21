@@ -152,6 +152,10 @@ public static class ManualSessionSelfTest {
         Check(ManualSession.Validate("pc-a", "pc-a", 3, 4, false) != null && ManualSession.Validate("pc-a", "pc-a-2", 3, 3, false) != null, "manual-session: same instance / same slot refused");
         Check(ManualSession.Validate("pc-a", "pc-a-2", 1, 4, false) is { } s1 && s1.Contains("allowSlot1") && ManualSession.Validate("pc-a", "pc-a-2", 3, 1, false) != null && ManualSession.Validate("pc-a", "pc-a-2", 1, 4, true) == null, "manual-session: slot 1 only with allowSlot1");
         Check(ManualSession.Validate("pc-a", "pc-a-2", 0, 4, true) != null && ManualSession.Validate("pc-a", "pc-a-2", 3, 5, true) != null, "manual-session: slot 0 and slot 5 refused");
+        var failedState = new System.Text.Json.Nodes.JsonObject { ["startedUtc"] = "x", ["endedUtc"] = null, ["phase"] = "slots emptied" };
+        ManualSession.MarkFailed(failedState, "host slot_not_empty");
+        Check(failedState["endedUtc"] != null && (string?) failedState["phase"] == "failed" && (string?) failedState["failure"] == "host slot_not_empty", "manual-session: a failed run ends its record (the next start needs no force)");
+        Check(SlotStatePolicy.CacheIsStale(false, 0) && !SlotStatePolicy.CacheIsStale(false, 3) && !SlotStatePolicy.CacheIsStale(true, 0) && !SlotStatePolicy.CacheIsStale(false, -1), "slot cache: a button showing a save while the folder holds no file of it is stale; unknown file count believes the cache");
         var up = ManualSession.UpVars("pc-a", "pc-a-2", 3, 4, "26960", "", "", false);
         Check(up["hostNewGame"] == "true" && up["joinNewGame"] == "true" && up["hostSkipCutscene"] == "true" && up["hostSlot"] == "3" && up["clientSlot"] == "4", "manual-session: up vars = new game on both sides, host opening skipped by default");
         Check(ManualSession.UpVars("a", "b", 3, 4, "1", "", "", true)["hostSkipCutscene"] == "false", "manual-session: hostOpening=play keeps the host's cutscene for the person");

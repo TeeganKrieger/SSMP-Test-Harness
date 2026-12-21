@@ -90,6 +90,7 @@ internal sealed class WatchEvents(WatchConfig cfg, FindingBook book, string host
                 if (together) Pair("effect", $"{d["kind"]}|{d["action"]}|{d["state"]}", 'B', t, inst, $"{d["kind"]} {d["action"]} in {d["fsm"]}/{d["state"]} ({d["object"]}) outcome {outcome}", scene); else IgnoredApart++;
                 break;
             case "camera_shake_started":
+                if (IsOwnShake(S(d, "profile"))) { OwnShakesSkipped++; break; }
                 if (together) Pair("shake", $"{d["profile"]}", inst == hostName ? 'A' : 'B', t, inst, $"profile {d["profile"]} source {d["source"]} ({d["sourceType"]}){((bool?) d["replayed"] == true ? " replayed" : "")}", scene); else IgnoredApart++;
                 break;
             case "boss_title_shown":
@@ -136,6 +137,11 @@ internal sealed class WatchEvents(WatchConfig cfg, FindingBook book, string host
     }
 
     private static string TypeOf(JsonObject d) => S(d, "type") ?? (d["object"] != null ? SSMPTestHarness.Shared.EntityLive.StripClone(S(d, "object")) : "?");
+
+    /// <summary>Camera shakes a player causes for itself only (taking damage): never sent to the other player, so they are not pair candidates.</summary>
+    internal static bool IsOwnShake(string? profile) => profile != null && profile.Trim().Equals("Hero Damage Shake", StringComparison.OrdinalIgnoreCase);
+
+    public int OwnShakesSkipped;
 
     private void Pair(string category, string key, char role, double t, string src, string example, string scene) =>
         Pairs.Add($"{category}:{key}", role, t, src, example, scene, WindowOf($"{category}:"));

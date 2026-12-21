@@ -2,7 +2,7 @@ using System;
 
 namespace SSMPTestHarness.Shared;
 
-internal enum CState : byte { Idle, Follow, Wander, Engage, Attack, Evade, Heal, Recover, ChangeScene, Dead }
+internal enum CState : byte { Idle, Follow, Wander, Engage, Attack, Evade, Heal, Recover, ChangeScene, Dead, AwaitInput }
 
 internal enum TeleportKind : byte { None, SameScene, CrossScene }
 
@@ -23,9 +23,11 @@ internal sealed class CompanionParams {
     public float TeleportDist = 38f, TeleportAfter = 6f, StuckSeconds = 2.2f;
     public float ReactMin = 0.12f, ReactMax = 0.32f;
     public float NailReachX = 3.0f, NailReachY = 3.0f, SideReachY = 1.3f;
-    public float ExitDelay = 2.0f, UnknownExitSeconds = 9f, ExitWalkTimeout = 10f;
+    public float ExitDelay = 2.0f, UnknownExitSeconds = 9f, ExitWalkTimeout = 18f;
     public float MinDwell = 1.0f;
     public float LeashSeconds = 4f;
+    /// <summary>An enemy that could not be reached (no progress) is ignored for this long; a fight that was just given up is not restarted sooner.</summary>
+    public float UnreachableIgnore = 8f;
 
     public float FightLeash => Leash > 0 ? Leash : 14f + 16f * Aggressiveness;
 }
@@ -43,6 +45,11 @@ internal struct CObs {
     public float HostX, HostY;
     public bool WallLeft, WallRight, GapLeft, GapRight;
     public bool InteractNear;
+    // the game waits for a player input: hero in a locked state (control relinquished / not accepting input) while the game runs (PLAYING or CUTSCENE),
+    // not paused, not transitioning, not dead. SilkForBind = enough silk for a bind; StartScene = the first level of a new game.
+    public bool Locked, SilkForBind, StartScene;
+    // direction (-1/+1) that leaves the zone of a gate the hero stands in, 0 = not near a gate
+    public int GateEscapeDir;
     // target (a living enemy) ---------------------------------------------------------------------------
     public bool HasTarget, TargetIsBoss;
     public float TX, TY, TGapX, TGapY;
@@ -82,6 +89,32 @@ internal sealed class TapButton {
 
     public void Release() { _until = 0f; }
     public bool Ready(float now) => now >= _lockUntil;
+}
+
+/// <summary>
+/// Waiting for a specific player input after a lock: after a death + respawn (or at the start of a new game) the tutorial scene holds the hero (control relinquished) until
+/// Bind is pressed. Returns true once per attempt when the lock has lasted a human-like 2..4 s; retries after a pause, at most <see cref="MaxAttempts"/> per lock.
+/// It only ever asks for Bind (Cast): never Submit/Jump, so no dialog, shop or menu is confirmed.
+/// </summary>
+internal sealed class AwaitInputGate {
+    public const int MaxAttempts = 6;
+    public const float HoldSeconds = 1.5f;
+    private float _lockedSince = -1f, _nextAt;
+    private int _attempts;
+    public int Presses;
+    public float LockedFor(float now) => _lockedSince < 0 ? 0f : now - _lockedSince;
+    public void Reset() { _lockedSince = -1f; _attempts = 0; }
+
+    /// <param name="wantsBind">the situation is one where Bind is the way out (low health, silk for a bind, after a respawn or on the start scene, nothing to interact with)</param>
+    public bool Update(float now, bool locked, bool wantsBind, Random rng) {
+        if (!locked) { Reset(); return false; }
+        if (_lockedSince < 0) { _lockedSince = now; _nextAt = now + 2f + (float) rng.NextDouble() * 2f; }
+        if (!wantsBind || _attempts >= MaxAttempts || now < _nextAt) return false;
+        _attempts++;
+        Presses++;
+        _nextAt = now + HoldSeconds + 3f + (float) rng.NextDouble() * 2f;
+        return true;
+    }
 }
 
 /// <summary>Picks a random safe spot near the host for wandering (the plugin checks floor, hazards, exits, interactables).</summary>
@@ -173,14 +206,19 @@ internal sealed class CompanionBrain {
 
     private CState _pending = CState.Idle;
     private float _pendingAt = -1f, _since, _settleUntil;
-    private readonly TapButton _jump = new(), _dash = new(), _attack = new(), _getUp = new();
+    private readonly TapButton _jump = new(), _dash = new(), _attack = new(), _getUp = new(), _bind = new();
+    public readonly AwaitInputGate Await = new();
+    private bool _afterDeath;
+    private float _controllableSince = -1f, _benchSince = -1f, _benchDelay;
     private int _moveDir;
     private float _followStart, _followStop;
     // hit tracking
     private int _lastHealth = -1, _lastTHp = -1;
     private float _lastHit = -100f, _backoffUntil, _healUntil, _healCool, _healStartHealth;
     // threat / evade
-    private float _threatSince = -1f, _evadeUntil;
+    private float _threatSince = -1f, _evadeUntil, _evadeCool, _lastIgnoreAt = -100f;
+    private int _ignoreStreak;
+    public int Ignores;
     // combat
     private float _nextSwing, _reposUntil, _targetIgnoreUntil, _firstSwingAt = -1f, _leashOutSince = -1f;
     private int _swingsSinceRepos, _swingsBeforeRepos = 3, _reposDir;
@@ -234,6 +272,7 @@ internal sealed class CompanionBrain {
 
     /// <summary>The plugin moved the hero (teleport): forget routes and settle for a moment.</summary>
     public void NotifyTeleported(float now) {
+        _arrivalUntil = now + 8f;
         _wp.Reset();
         _settleUntil = now + Rand(0.6f, 1.2f);
         _farSince = -1f;
@@ -244,6 +283,7 @@ internal sealed class CompanionBrain {
 
     /// <summary>The scene changed (loaded): everything about the old room is void.</summary>
     public void NotifySceneChanged(float now) {
+        _arrivalUntil = now + 8f;
         _wp.Reset();
         Motion.Reset();
         _hostGoneAt = -1f;
@@ -260,12 +300,36 @@ internal sealed class CompanionBrain {
         TrackHealth(o, now);
         if (o.Dead) {
             if (State != CState.Dead) { Deaths++; Enter(CState.Dead, "hero died", now); }
+            _afterDeath = true;
+            Await.Reset();
             ReleaseAll();
             return;
         }
 
+        if (!o.AtBench) _benchSince = -1f;
+        if (o.Controllable) {
+            if (_controllableSince < 0) _controllableSince = now;
+            if (now - _controllableSince > 1.5f) _afterDeath = false;
+        } else _controllableSince = -1f;
+
+        if (o.Locked && !o.AtBench && !o.Transitioning && !o.Paused) {
+            // the game waits for Bind (death respawn in the tutorial, start of a new game): press it after a human-like pause
+            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && o.SilkForBind && !o.InteractNear;
+            ReleaseAll(keepBind: true);
+            if (Await.Update(now, true, wants, _rng)) _bind.Tap(now, AwaitInputGate.HoldSeconds, 0f);
+            i.Cast = _bind.Held(now);
+            if (wants) {
+                Enter(CState.AwaitInput, "waiting for Bind (hero locked)", now);
+                return;
+            }
+        } else {
+            Await.Reset();
+            _bind.Release();
+            if (State == CState.AwaitInput) { _settleUntil = now + Rand(0.5f, 1.0f); Enter(CState.Idle, "input accepted", now); }
+        }
+
         if (State == CState.Dead) {
-            if (o.Transitioning || !o.Controllable) { ReleaseAll(); return; }
+            if (o.Transitioning || !o.Controllable) { ReleaseAll(keepBind: i.Cast); return; }
             _settleUntil = now + Rand(0.8f, 1.6f);
             Enter(CState.Idle, "respawned", now);
         }
@@ -285,6 +349,8 @@ internal sealed class CompanionBrain {
 
         if (o.AtBench) {
             ReleaseAll();
+            if (_benchSince < 0) { _benchSince = now; _benchDelay = Rand(0.7f, 1.8f); }
+            if (now - _benchSince < _benchDelay) { i.Reason = "sitting on a bench"; return; }
             if (_getUp.Tap(now, 0.25f, 1f)) _moveDir = _rng.Next(2) == 0 ? -1 : 1;
             if (_getUp.Held(now)) { if (_moveDir < 0) i.Left = true; else i.Right = true; }
             i.Reason = "standing up from a bench";
@@ -297,12 +363,20 @@ internal sealed class CompanionBrain {
             return;
         }
 
+        if (o.GateEscapeDir != 0 && now < _arrivalUntil && o.OnGround) {
+            // arrived (teleport, scene change) inside a gate's trigger: walk out of it before the game takes the gate back to the previous room
+            ReleaseAll();
+            if (o.GateEscapeDir > 0) i.Right = true; else i.Left = true;
+            i.Reason = "leaving a gate zone";
+            return;
+        }
+
         if (now < _settleUntil) {
             ReleaseAll();
             return;
         }
 
-        if (State == CState.ChangeScene) Enter(CState.Idle, "settled", now);
+        if (State == CState.ChangeScene && o.HostPresent) Enter(CState.Idle, "settled", now);
 
         // air bookkeeping
         if (o.OnGround) { _airSince = -1f; _doubleUsed = false; }
@@ -355,8 +429,11 @@ internal sealed class CompanionBrain {
         if (o.ThreatNear) {
             if (_threatSince < 0) _threatSince = now;
         } else _threatSince = -1f;
+        if (State == CState.Evade && now >= _evadeUntil && _evadeCool < _evadeUntil) _evadeCool = now + Rand(1.5f, 2.5f);
         if (State == CState.Evade && now < _evadeUntil) { DesireReason = "evading"; return CState.Evade; }
-        if (o.ThreatNear && _threatSince >= 0 && now - _threatSince >= 0.05f && State != CState.Heal) {
+        // after an evade the next one waits a moment (the boss' body or a long attack is "near" for seconds: flipping Evade/Engage twice a second looked like a twitch), unless the threat is on top of us
+        var imminent = Math.Abs(o.ThreatDx) < 1.3f && Math.Abs(o.ThreatDy) < 1.5f;
+        if (o.ThreatNear && _threatSince >= 0 && now - _threatSince >= 0.05f && State != CState.Heal && (now >= _evadeCool || imminent)) {
             _evadeUntil = now + Rand(0.35f, 0.6f);
             DesireReason = "incoming attack";
             return CState.Evade;
@@ -468,9 +545,15 @@ internal sealed class CompanionBrain {
         if (_hostGoneAt < 0) { _hostGoneAt = now; _exitWalkStart = -1f; }
         var gone = now - _hostGoneAt;
         if (o.ExitKnown && gone >= _p.ExitDelay) {
+            if (State == CState.Recover && now < _recoverUntil) { ActRecover(o, i, now); return; }
             Enter(CState.ChangeScene, "host left, taking its exit", now);
             if (_exitWalkStart < 0) { _exitWalkStart = now; ExitsTaken++; _bestMeasure = float.MaxValue; _lastProgress = now; }
-            WalkTo(o, i, o.ExitX, o.ExitY, 0.5f, true, true);
+            // first follow the host's recorded path to where it vanished (ledges, jumps), then walk straight through the gate
+            var hdx = o.HostX - o.X;
+            var hdy = o.HostY - o.Y;
+            var atGate = Math.Abs(o.ExitX - o.X) < 5f && Math.Abs(o.ExitY - o.Y) < 3.5f;
+            if (!atGate && (Math.Abs(hdx) > 2.5f || Math.Abs(hdy) > 2.5f)) ActFollow(o, i, (float) Math.Sqrt(hdx * hdx + hdy * hdy), now);
+            else WalkTo(o, i, o.ExitX, o.ExitY, 0.5f, true, true);
             if (now - _exitWalkStart > _p.ExitWalkTimeout) {
                 i.LoadExit = true;
                 ExitLoads++;
@@ -652,7 +735,19 @@ internal sealed class CompanionBrain {
         var tx = o.TY - o.Y > 2f ? o.TX : stand;
         WalkTo(o, i, tx, o.TY, 0.7f, true, true);
         Progress(o, Math.Abs(tx - o.X) + Math.Abs(o.TY - o.Y), now);
-        if (now - _lastProgress > _p.StuckSeconds + 1f && o.OnGround) { _targetIgnoreUntil = now + 3f; _lastProgress = now; }
+        if (now - _lastProgress > _p.StuckSeconds + 1f) {
+            // no way to the enemy (ledge, wall, other floor): ignore it for a while, longer each time, so Engage/Wander do not flip every few seconds
+            IgnoreTarget(now);
+            _lastProgress = now;
+        }
+    }
+
+    private void IgnoreTarget(float now) {
+        if (now - _lastIgnoreAt > 40f) _ignoreStreak = 0;
+        _targetIgnoreUntil = now + _p.UnreachableIgnore * (1f + Math.Min(_ignoreStreak, 2));
+        _ignoreStreak++;
+        _lastIgnoreAt = now;
+        Ignores++;
     }
 
     private void BackOff(in CObs o, CompanionIntent i) {
@@ -732,8 +827,9 @@ internal sealed class CompanionBrain {
         else if (dx < -0.4f) i.Left = true;
     }
 
-    private void ReleaseAll() {
+    private void ReleaseAll(bool keepBind = false) {
         _jump.Release(); _dash.Release(); _attack.Release();
+        if (!keepBind) _bind.Release();
         _moveDir = 0;
     }
 
@@ -748,4 +844,5 @@ internal sealed class CompanionBrain {
     }
 
     private float _now;
+    private float _arrivalUntil;
 }

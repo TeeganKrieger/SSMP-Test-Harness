@@ -102,6 +102,34 @@ internal sealed class GameCommands {
 
     public static JObject Vec(Vector3 v) => new() { ["x"] = Math.Round(v.x, 3), ["y"] = Math.Round(v.y, 3) };
 
+    /// <summary>The screen fader (colour/alpha), the HUD and the main camera, so a black window can be told apart from a black render. Null on error.</summary>
+    internal static JObject? FaderInfo() {
+        try {
+            var o = new JObject();
+            if (GameManager.UnsafeInstance != null) {
+                var c = ScreenFaderUtils.GetColour();
+                o["r"] = Math.Round(c.r, 2); o["g"] = Math.Round(c.g, 2); o["b"] = Math.Round(c.b, 2); o["alpha"] = Math.Round(c.a, 3);
+            }
+
+            var gc = GameCameras.SilentInstance;
+            if (gc != null) {
+                o["hudVisible"] = gc.IsHudVisible;
+                o["hudCameraActive"] = gc.hudCamera != null && gc.hudCamera.gameObject.activeSelf;
+                var cam = gc.mainCamera;
+                o["mainCameraEnabled"] = cam != null && cam.enabled && cam.gameObject.activeInHierarchy;
+                o["inCinematic"] = gc.IsInCinematic;
+            }
+
+            return o;
+        } catch (Exception e) {
+            return new JObject { ["error"] = e.Message };
+        }
+    }
+
+    internal static bool FaderBlack() {
+        try { return GameManager.UnsafeInstance != null && ScreenFaderUtils.IsInBlack; } catch (Exception) { return false; }
+    }
+
     public static string CurrentScene() {
         var gm = GM.UnsafeInstance;
         if (gm != null && !string.IsNullOrEmpty(gm.sceneName)) return gm.sceneName;
@@ -158,6 +186,7 @@ internal sealed class GameCommands {
                 ["timeScale"] = Time.timeScale,
                 ["debugTimeScale"] = Try(() => TimeManager.DebugTimeScale),
                 ["focused"] = Application.isFocused,
+                ["fader"] = FaderInfo(),
                 ["frame"] = Time.frameCount,
                 ["realtime"] = Math.Round(Time.realtimeSinceStartup, 3)
             },
