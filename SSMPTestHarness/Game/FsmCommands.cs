@@ -70,6 +70,11 @@ internal sealed class FsmCommands {
                     ["states"] = new JArray(fsms.Select(f => new JObject { ["path"] = EntityCommands.PathOf(f.transform), ["fsm"] = f.FsmName, ["state"] = f.ActiveStateName, ["active"] = f.gameObject.activeInHierarchy }))
                 };
             });
+        d.RegisterSync("fsm/dump",
+            "Dump the structure of FSMs: per state its transitions and actions (type full name, enabled, public field values: FsmVar/variable names and values, " +
+            "GameObjects, floats, enums) plus the FSM's variables. " + target + " Args: fsm? (name filter), states? ([state names] or one name), " +
+            "includeInactive=true. Bounded: at most 2000 actions over all FSMs (truncated=true), long strings cut at 120 chars.",
+            Dump);
         d.RegisterSync("fsm/vars",
             "FSM variables (bool/int/float/string) of the targeted FSMs. " + target + " Args: fsm?.",
             Vars);
@@ -210,6 +215,31 @@ internal sealed class FsmCommands {
     }
 
     private readonly Dictionary<string, Dictionary<string, string?>> _snapshots = new();
+
+    private JToken Dump(CommandRequest req) {
+        var fsms = Select(req, out var selection);
+        HashSet<string>? stateFilter = null;
+        var statesArg = req.Args["states"];
+        if (statesArg is JArray arr) stateFilter = new HashSet<string>(arr.Select(t => (string?) t ?? ""));
+        else if (statesArg is { Type: JTokenType.String }) stateFilter = new HashSet<string> { (string) statesArg! };
+
+        var budget = FsmDump.MaxActions;
+        var dumped = new JArray();
+        var skipped = 0;
+        foreach (var f in fsms) {
+            if (budget <= 0) {
+                skipped++;
+                continue;
+            }
+
+            dumped.Add(FsmDump.Dump(f, stateFilter, ref budget));
+        }
+
+        var result = new JObject { ["selection"] = selection, ["count"] = fsms.Count, ["fsms"] = dumped };
+        if (skipped > 0) result["skippedFsms"] = skipped;
+        if (budget <= 0) result["truncated"] = true;
+        return result;
+    }
 
     /// <summary>Active state names of the FSMs a target selects (used by wait/until).</summary>
     internal List<string> CurrentStates(CommandRequest req) => Select(req, out _).Select(f => f.ActiveStateName ?? "").ToList();
