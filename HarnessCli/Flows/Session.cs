@@ -163,8 +163,10 @@ internal sealed class Session {
             _out.WriteLine($"resuming {name}: {((JsonObject) _state["steps"]!).Count(kv => Terminal.Contains((string?) kv.Value?["status"] ?? ""))} step(s) already finished; dead instances: {(_dead.Count == 0 ? "none" : string.Join(",", _dead))}");
         } else {
             if (File.Exists(_statePath)) File.Move(_statePath, _statePath + ".bak", true);
-            _state = new JsonObject { ["plan"] = name, ["planHash"] = hash, ["startedAt"] = DateTime.UtcNow.ToString("o"), ["vars"] = JsonSerializeVars(), ["dead"] = new JsonArray(), ["steps"] = new JsonObject(), ["units"] = new JsonObject() };
+            _state = new JsonObject { ["plan"] = name, ["planHash"] = hash, ["startedAt"] = DateTime.UtcNow.ToString("o"), ["vars"] = JsonSerializeVars(), ["dead"] = new JsonArray(), ["restores"] = new JsonArray(), ["steps"] = new JsonObject(), ["units"] = new JsonObject() };
         }
+
+        _state["restores"] ??= new JsonArray();
 
         _state["units"] ??= new JsonObject();
         _total = steps.Count;
@@ -195,6 +197,9 @@ internal sealed class Session {
         WriteReports(sw.Elapsed);
         var counts = Counts();
         _out.WriteLine($"session {name}: {counts}{(UnitsSummary() is { Length: > 0 } us2 ? "; " + us2 : "")}; report {_uniqueReportBase}.md (latest copy: {_reportBase}.md)");
+        var gapsEnd = ComputeRestoreGaps();
+        if (gapsEnd.Count > 0) _out.WriteLine($"RESTORES NOT DONE: {gapsEnd.Count} always-step(s) did not fully run: " + string.Join("; ", gapsEnd.OfType<JsonObject>().Select(g => $"{g["step"]} [{g["status"]}] not restored on {string.Join(",", (g["notRestoredOn"] as JsonArray ?? []).Select(x => (string?) x))}")) + $" (see {_uniqueReportBase}.md)");
+        else _out.WriteLine("restores: all cleanup steps of started groups ran");
         OverlayLabel.Set(_backend, null, new JsonObject {
             ["title"] = name, ["phase"] = $"Session finished: {counts}", ["description"] = null, ["eta"] = null,
             ["progress"] = $"{_total}/{_total}", ["toast"] = $"Session {name} finished: {counts}", ["toastSeconds"] = 20
@@ -363,21 +368,30 @@ internal sealed class Session {
                 var failedEarlier = false;
                 var infra = false;
                 foreach (var step in item.steps) {
+                    // The unit lost an instance: the rest of the group is not run, but its "always" (restore) steps still run on the live instances.
+                    if (infra && (bool?) step["always"] != true) continue;
                     if (failedEarlier && (bool?) step["always"] != true) {
                         Finish(step, u, "skipped-group", 0, "an earlier step of its group failed", [], null, null);
                         continue;
                     }
 
-                    infra = await RunOne(step, u, ct);
+                    var lost = await RunOne(step, u, ct);
+                    infra |= lost;
                     string? stt;
                     lock (_lock) stt = (string?) StepState((string) step["id"]!)["status"];
                     if (stt is "fail" or "timeout" or "error") failedEarlier = true;
-                    if (infra) break;
                 }
 
                 if (infra && item.attempt < 2) {
                     // The unit lost an instance while running this group: another unit may still be able to do it.
-                    foreach (var step in item.steps) { var ss = StepState((string) step["id"]!); lock (_lock) ss["status"] = "requeued"; }
+                    foreach (var step in item.steps) {
+                        var ss = StepState((string) step["id"]!);
+                        lock (_lock) {
+                            // a restore step that already ran (on the live instances) keeps its result; it runs again on the unit that retries the group
+                            if ((bool?) step["always"] == true && (string?) ss["status"] == "pass") _forceAlways.Add((string) step["id"]!);
+                            else ss["status"] = "requeued";
+                        }
+                    }
                     lock (_lock) queue.Add((item.steps, item.attempt + 1));
                 }
                 } finally {
@@ -410,22 +424,43 @@ internal sealed class Session {
     /// <summary>Runs one step; true when the step failed because the unit died (the caller may requeue it).</summary>
     private async Task<bool> RunOne(JsonObject raw, Unit? unit, CancellationToken ct) {
         var id = (string) raw["id"]!;
-        if (!_forceAlways.Contains(id) && (Done(id) || (_only != null && !_only.Contains(id)))) return false;
+        bool forced;
+        lock (_lock) forced = _forceAlways.Contains(id);
+        if (!forced && (Done(id) || (_only != null && !_only.Contains(id)))) return false;
         var local = unit?.Vars ?? new Dictionary<string, string>();
         var step = (JsonObject) Interp(raw, local)!;
         var instances = InstancesOf(step, unit);
-        var deadIns = instances.Where(_dead.Contains).ToList();
-        if (deadIns.Count > 0) {
+        var always = (bool?) raw["always"] == true;
+        var partialLost = new List<string>();
+        if (always) {
+            // A restore step is judged by its OWN instances, not by the unit's: it runs on whichever of them are still alive.
+            var own = OwnInstances(step);
+            if (own.Any(_dead.Contains)) {
+                var (re, ranOn, lost) = ReshapeAlways(step, _dead.Contains);
+                if (re == null) {
+                    Finish(raw, unit, "skipped-dead", 0, $"instance(s) dead: {string.Join(",", lost)}", [], null, null);
+                    NoteRestore(raw, unit, "skipped-dead", [], lost, $"{string.Join(",", lost)} dead");
+                    return false;
+                }
+
+                step = re;
+                partialLost = lost;
+                _out.WriteLine($"       {id}: restore reshaped to the live instance(s) {string.Join(",", ranOn)} ({string.Join(",", lost)} dead)");
+            }
+
+            instances = InstancesOf(step, unit).Where(x => !_dead.Contains(x)).ToList();
+        } else if (instances.Where(_dead.Contains).ToList() is { Count: > 0 } deadIns) {
             Finish(raw, unit, "skipped-dead", 0, $"instance(s) dead: {string.Join(",", deadIns)}", [], null, null);
             return false;
         }
 
         var timeoutMs = (int?) step["timeoutMs"] ?? _defaultTimeoutMs;
-        var recover = (bool?) step["recover"] ?? _recoverDefault;
+        var recover = partialLost.Count > 0 ? false : (bool?) step["recover"] ?? _recoverDefault;
         var sw = Stopwatch.StartNew();
         if ((bool?) step["skipIfUp"] == true && !_noSkipUp && await AlreadyUp(step) is { } upNote) {
             // Reuse the joined session: no main-menu round trip, no re-join (--no-skip-up forces the bring-up).
             Finish(raw, unit, "pass", sw.ElapsedMilliseconds, upNote, [], null, null);
+            AfterAlways(raw, unit, step, partialLost);
             lock (_lock) _executed++;
             return false;
         }
@@ -443,6 +478,7 @@ internal sealed class Session {
             var (status, fr) = await Execute(step, local, timeoutMs, ct);
             if (status == "pass" || !recover || instances.Count == 0) {
                 Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt, fr.Units);
+                AfterAlways(raw, unit, step, partialLost);
                 lock (_lock) _executed++;
                 return false;
             }
@@ -452,12 +488,14 @@ internal sealed class Session {
             if (nowDead.Count > 0) {
                 fr.Issues.Add($"recovery: instance(s) {string.Join(",", nowDead)} marked dead");
                 Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt, fr.Units);
+                AfterAlways(raw, unit, step, partialLost);
                 lock (_lock) _executed++;
                 return true;
             }
 
             if (attempt >= ((int?) step["retries"] ?? 1) || !rec) {
                 Finish(raw, unit, status, sw.ElapsedMilliseconds, fr.Evidence, fr.Issues, fr.ReportPath, fr.Metrics, attempt, fr.Units);
+                AfterAlways(raw, unit, step, partialLost);
                 lock (_lock) _executed++;
                 return false;
             }
@@ -500,6 +538,123 @@ internal sealed class Session {
         } catch {
             // overlay is best effort
         }
+    }
+
+    // --- restore ("always") steps on a unit that lost an instance ----------------------------------------------------
+
+    /// <summary>The instances a step names itself (instance, instances, call.instance, flow vars hostInstance/clientInstance/thirdInstance/otherInstance); not the unit's.</summary>
+    internal static List<string> OwnInstances(JsonObject step) {
+        var r = new List<string>();
+        if (step["instance"] is { } i) r.Add(Str(i));
+        if (step["instances"] is JsonObject m) r.AddRange(m.Select(kv => Str(kv.Value)));
+        if (step["call"] is JsonObject c && c["instance"] != null) r.Add(Str(c["instance"]));
+        if (step["flow"] != null && step["vars"] is JsonObject v) {
+            foreach (var (k, x) in v) if (k is "hostInstance" or "clientInstance" or "thirdInstance" or "otherInstance") r.Add(Str(x));
+        }
+
+        return r.Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static readonly string[] OtherInstanceVars = ["otherInstance", "clientInstance", "thirdInstance", "hostInstance"];
+
+    /// <summary>
+    /// Reshapes an (interpolated) restore step so it runs on the instances that are still alive. Returns step null when nothing can be run
+    /// (all own instances dead, or a call/other step on a dead instance); lost = the dead own instances; ranOn = the live ones the reshaped step uses.
+    /// Flow step: a dead `instance` is replaced by the first live other instance (that var is blanked when it is otherInstance), dead
+    /// host/client/third/other vars are blanked, a dead `vars.admin` becomes the (new) `instance`.
+    /// </summary>
+    internal static (JsonObject? step, List<string> ranOn, List<string> lost) ReshapeAlways(JsonObject step, Func<string, bool> dead) {
+        var own = OwnInstances(step);
+        var lost = own.Where(dead).ToList();
+        var alive = own.Where(x => !dead(x)).ToList();
+        if (lost.Count == 0) return ((JsonObject) step.DeepClone(), own, lost);
+        if (alive.Count == 0 || step["flow"] == null || step["vars"] is not JsonObject) return (null, [], lost);
+        var copy = (JsonObject) step.DeepClone();
+        var vars = (JsonObject) copy["vars"]!;
+        var inst = copy["instance"] is { } ci ? Str(ci) : "";
+        if (inst.Length > 0 && dead(inst)) {
+            string? moved = null;
+            foreach (var k in OtherInstanceVars) {
+                var cand = vars[k] is { } cv ? Str(cv) : "";
+                if (cand.Length == 0 || dead(cand) || string.Equals(cand, inst, StringComparison.OrdinalIgnoreCase)) continue;
+                moved = cand;
+                if (k == "otherInstance") vars[k] = "";
+                break;
+            }
+
+            if (moved == null) return (null, [], lost);
+            copy["instance"] = moved;
+            inst = moved;
+        }
+
+        foreach (var k in OtherInstanceVars) if (vars[k] is { } v && Str(v) is { Length: > 0 } sv && dead(sv)) vars[k] = "";
+        if (vars["admin"] is { } av && Str(av) is { Length: > 0 } sa && dead(sa)) vars["admin"] = inst;
+        return (copy, OwnInstances(copy), lost);
+    }
+
+    private void AfterAlways(JsonObject raw, Unit? unit, JsonObject step, List<string> lost) {
+        if ((bool?) raw["always"] != true) return;
+        if (lost.Count > 0) NoteRestore(raw, unit, "pass-partial", OwnInstances(step), lost, $"{string.Join(",", lost)} dead; ran on the live instance(s) only");
+        else lock (_lock) { if (_state["restores"] is JsonArray a) for (var i = a.Count - 1; i >= 0; i--) if ((string?) a[i]?["step"] == (string?) raw["id"]) a.RemoveAt(i); Save(); }
+    }
+
+    private void NoteRestore(JsonObject raw, Unit? unit, string status, List<string> ranOn, List<string> notRestored, string reason) {
+        lock (_lock) {
+            var a = _state["restores"] as JsonArray ?? new JsonArray();
+            _state["restores"] = a;
+            for (var i = a.Count - 1; i >= 0; i--) if ((string?) a[i]?["step"] == (string?) raw["id"]) a.RemoveAt(i);
+            a.Add(RestoreEntry((string) raw["id"]!, (string?) raw["group"], unit?.Name, status, ranOn, notRestored, reason));
+        }
+
+        Save();
+    }
+
+    internal static JsonObject RestoreEntry(string step, string? group, string? unit, string status, IEnumerable<string> ranOn, IEnumerable<string> notRestored, string reason) => new() {
+        ["step"] = step, ["group"] = group, ["unit"] = unit, ["status"] = status,
+        ["ranOn"] = new JsonArray(ranOn.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()),
+        ["notRestoredOn"] = new JsonArray(notRestored.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()),
+        ["reason"] = reason, ["time"] = DateTime.UtcNow.ToString("o")
+    };
+
+    /// <summary>Restores that did not (fully) happen: the persisted entries plus every "always" step of a started group whose final status is not pass.</summary>
+    internal static JsonArray RestoreGaps(JsonArray planSteps, JsonObject stateSteps, JsonArray? restores) {
+        var gaps = new JsonArray();
+        var seen = new HashSet<string>();
+        foreach (var r in restores?.OfType<JsonObject>() ?? []) {
+            gaps.Add(r.DeepClone());
+            seen.Add((string?) r["step"] ?? "");
+        }
+
+        bool Started(JsonObject o) {
+            var status = (string?) o["status"] ?? "";
+            if (status is "" or "pending") return false;
+            // skipped without ever having run (no live unit left, earlier abort) = the group never started
+            return !(status is "skipped-dead" or "skipped-abort" or "skipped-group") || o["startedAt"] != null;
+        }
+
+        var started = new HashSet<string>();
+        foreach (var ps in planSteps.OfType<JsonObject>()) {
+            if ((bool?) ps["always"] == true || ps["group"] is not { } g) continue;
+            if (stateSteps[(string) ps["id"]!] is JsonObject so && Started(so)) started.Add(Str(g));
+        }
+
+        foreach (var ps in planSteps.OfType<JsonObject>()) {
+            if ((bool?) ps["always"] != true || ps["group"] is not { } g || !started.Contains(Str(g))) continue;
+            var id = (string) ps["id"]!;
+            if (seen.Contains(id)) continue;
+            var so = stateSteps[id] as JsonObject;
+            var status = (string?) so?["status"] ?? "";
+            if (status == "pass") continue;
+            if (status is "" or "pending") status = "not-run";
+            var ev = (string?) so?["evidence"];
+            gaps.Add(RestoreEntry(id, Str(g), (string?) so?["unit"], status, [], [], status == "not-run" ? "never ran" : ev is { Length: > 0 } ? Hx.Trunc(ev, 160) : status));
+        }
+
+        return gaps;
+    }
+
+    private JsonArray ComputeRestoreGaps() {
+        lock (_lock) return RestoreGaps(_plan["steps"] as JsonArray ?? [], (JsonObject) _state["steps"]!, _state["restores"] as JsonArray);
     }
 
     private List<string> InstancesOf(JsonObject step, Unit? unit) {
@@ -898,6 +1053,8 @@ internal sealed class Session {
         json["unitsSummary"] = UnitsSummary();
         json["regressions"] = _state["regressions"]?.DeepClone() ?? new JsonArray();
         json["hangs"] = _state["hangs"]?.DeepClone() ?? new JsonArray();
+        var gaps = ComputeRestoreGaps();
+        json["restoreGaps"] = gaps.DeepClone();
         json["units"] = _state["units"]?.DeepClone();
         if (_plan["tier"] is JsonObject tm0) {
             var t2 = (JsonObject) tm0.DeepClone();
@@ -930,6 +1087,17 @@ internal sealed class Session {
             sb.AppendLine();
         }
 
+        sb.AppendLine("## Restores that did not happen");
+        sb.AppendLine();
+        if (gaps.Count == 0) sb.AppendLine("None.");
+        else {
+            sb.AppendLine("Cleanup (always) steps of started groups that did not fully run: the listed instances may still be in the state the test left them in (god mode, flags, boss state).");
+            sb.AppendLine();
+            foreach (var g in gaps.OfType<JsonObject>())
+                sb.AppendLine($"- `{g["step"]}` (group {g["group"]}, unit {g["unit"]}): **{g["status"]}**, ran on [{string.Join(", ", (g["ranOn"] as JsonArray ?? []).Select(x => (string?) x))}], NOT restored on [{string.Join(", ", (g["notRestoredOn"] as JsonArray ?? []).Select(x => (string?) x))}]: {Hx.Md((string?) g["reason"])}");
+        }
+
+        sb.AppendLine();
         sb.AppendLine($"{_state["startedAt"]} - {_state["finishedAt"]} ({elapsed:hh\\:mm\\:ss}). Result: **{Counts()}**. Dead instances: {(_dead.Count == 0 ? "none" : string.Join(", ", _dead))}.");
         if (fpsJson.Count > 0) {
             sb.AppendLine();

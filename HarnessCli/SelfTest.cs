@@ -45,6 +45,7 @@ public static class SelfTest {
         OverlayLabels();
         PlanSchedulingTests();
         _failures += ValidationSelfTest.Run();
+        _failures += SessionRestoreSelfTest.Run();
         _failures += TierSelfTest.Run();
         _failures += LauncherSelfTest.Run();
         _failures += PluginLogicSelfTest.Run();
