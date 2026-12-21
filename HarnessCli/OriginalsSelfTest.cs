@@ -69,6 +69,13 @@ internal static class OriginalsSelfTest {
             File.WriteAllText(Path.Combine(rdir, "zzboss.json"), "{\"boss\":\"zzboss\",\"auto\":true,\"steps\":[]}");
             var wr = Engage.WriteRecipe("zzboss", newRecipe);
             Check(wr.Contains("recipe written") && Directory.GetFiles(rdir, "zzboss.json.prev-*").Length == 1, "recipes: an older auto recipe is replaced but kept as .prev");
+            // corpse counting per kill
+            var before = new List<Corpses.Obj> { new(1, "Corpse Old(Clone)", 5, 5) };
+            var after = new List<Corpses.Obj> { new(1, "Corpse Old(Clone)", 5, 5), new(2, "Corpse Mossgrub(Clone)", 10, 3), new(3, "Corpse Far(Clone)", 200, 3) };
+            var near = Corpses.NewNear(before, after, 10, 3);
+            Check(near.Count == 1 && near[0].Id == 2, "corpses: only the new corpse near the killed entity counts");
+            Check(Corpses.Judge(1, 1, "h", "c") is (true, _, false) && Corpses.Judge(1, 0, "h", "c") is (false, _, false) && Corpses.Judge(1, 2, "h", "c") is (false, _, false), "corpses: host 1 -> client must have exactly 1");
+            Check(Corpses.Judge(0, 0, "h", "c") is (true, _, true) && Corpses.Judge(0, 1, "h", "c") is (true, _, true), "corpses: host leaves none -> informational, not a result");
             Check(Originals.SameValue(JsonValue.Create(1), JsonValue.Create(1.0)) && !Originals.SameValue(JsonValue.Create(true), JsonValue.Create(false)), "originals: value comparison");
         } catch (Exception e) {
             Check(false, "originals selftest threw " + e);

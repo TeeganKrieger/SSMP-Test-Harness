@@ -445,6 +445,10 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
             var dmg = await EntityStep.Damage(backend, Client, id, hp0, async () => (Hx.Num(Find(await Ents(Host, bn), id, path, hRole)?["hp"]), Hx.Num(Find(await Ents(Client, bn), id, path, cRole)?["hp"])), 400, FlowContext.Ct);
             checks.Add(dmg.Check);
 
+            // Corpse baseline on both players (the kill's corpses are the new ones near the entity).
+            var corpsePos = (Hx.Num(hostNow?["position"]?["x"]) ?? 0, Hx.Num(hostNow?["position"]?["y"]) ?? 0);
+            var corpsesBeforeH = await Corpses.Snapshot(backend, Host);
+            var corpsesBeforeC = await Corpses.Snapshot(backend, Client);
             // Kill by the client: dead on both. A lethal damage hit already was the kill (no second hit on the dead clone).
             var kill = dmg.Lethal ? new JsonObject { ["result"] = new JsonObject { ["hpBefore"] = dmg.HpBefore, ["hpAfter"] = dmg.HpAfter } } : await Hx.Call(backend, Client, "entities/damage", new JsonObject { ["ssmpId"] = id, ["amount"] = 100000, ["ignoreInvulnerable"] = true }, 15000);
             if (!dmg.Lethal && !Hx.Ok(kill)) checks.Add(new Check("kill", false, "client kill hit failed: " + Hx.Err(kill)));
@@ -454,6 +458,14 @@ internal sealed class EntityTypeCheck(IHarnessBackend backend, IReadOnlyDictiona
                 var outc = await KillJudge.Await(async () => (Find(await Ents(Host, bn), id, path, hRole), Find(await Ents(Client, bn), id, path, cRole)), Hx.Num(Hx.R(kill)?["hpBefore"]) ?? hp0, hpAfterKill, killWait, 400, FlowContext.Ct);
                 var killCheck = KillJudge.KillCheck(outc, Client);
                 checks.Add(killCheck);
+                // Corpses per kill on both players: a result only where the host itself leaves one.
+                await Task.Delay(1500, FlowContext.Ct);
+                var cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpsePos.Item1, corpsePos.Item2);
+                if (cH.Count == 0) { await Task.Delay(2500, FlowContext.Ct); cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpsePos.Item1, corpsePos.Item2); }
+                var cC = Corpses.NewNear(corpsesBeforeC, await Corpses.Snapshot(backend, Client), corpsePos.Item1, corpsePos.Item2);
+                var (cPass, cDetail, cInfo) = Corpses.Judge(cH.Count, cC.Count, Host, Client);
+                checks.Add(new Check("corpses", cPass, cDetail + (cH.Count + cC.Count > 0 ? $" [host: {string.Join(", ", cH.Select(o => o.Path))}; client: {string.Join(", ", cC.Select(o => o.Path))}]" : ""), cInfo));
+                info["corpses"] = new JsonObject { ["host"] = cH.Count, ["client"] = cC.Count };
                 // No repeated death / revival.
                 await Task.Delay(3000, FlowContext.Ct);
                 var repeats = 0;

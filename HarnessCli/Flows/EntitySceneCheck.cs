@@ -368,6 +368,9 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
                 continue;
             }
 
+            var corpseX = Hx.Num(now?["position"]?["x"]) ?? 0; var corpseY = Hx.Num(now?["position"]?["y"]) ?? 0;
+            var corpsesBeforeH = await Corpses.Snapshot(backend, Host);
+            var corpsesBeforeC = await Corpses.Snapshot(backend, Client);
             var dmg = await EntityStep.Damage(backend, Client, t.Id, hp0, async () => {
                 var l = await Task.WhenAll(new[] { Host, Client }.Select(ListAll));
                 return (Hx.Num(EntityTypeCheck.Find(l[0], t.Id, t.Path, HRole)?["hp"]), Hx.Num(EntityTypeCheck.Find(l[1], t.Id, t.Path, CRole)?["hp"]));
@@ -390,7 +393,15 @@ internal sealed class EntitySceneCheck(IHarnessBackend backend, IReadOnlyDiction
             }
 
             // Spawns right after the kill (death effects, summons) belong to this type's window.
-            if (t.Killed) await Task.Delay(postKillMs, FlowContext.Ct);
+            if (t.Killed) {
+                await Task.Delay(postKillMs, FlowContext.Ct);
+                // Corpses per kill on both players (a result only where the host itself leaves one); a corpse can appear a little after the death, so look again once when the host has none yet.
+                var cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpseX, corpseY);
+                if (cH.Count == 0) { await Task.Delay(2500, FlowContext.Ct); cH = Corpses.NewNear(corpsesBeforeH, await Corpses.Snapshot(backend, Host), corpseX, corpseY); }
+                var cC = Corpses.NewNear(corpsesBeforeC, await Corpses.Snapshot(backend, Client), corpseX, corpseY);
+                var (cPass, cDetail, cInfo) = Corpses.Judge(cH.Count, cC.Count, Host, Client);
+                t.Checks.Add(new Check("corpses", cPass, cDetail + (cH.Count + cC.Count > 0 ? $" [host: {string.Join(", ", cH.Select(o => o.Path))}; client: {string.Join(", ", cC.Select(o => o.Path))}]" : ""), cInfo));
+            }
             if (parity != null) t.Parity = await parity.Stop(Host, Client);
             // Did anything leave the scene (a kill can trigger a transition)? Then the remaining types are re-checked on their own.
             foreach (var i in new[] { Host, Client }) {
