@@ -17,10 +17,10 @@
   "params": { "on": "game", "admin": "${admin}", "snapshot": "${snapshot}", "otherInstance": "${otherInstance}", "serverScene": "${serverScene}", "serverId": "${serverId}",
               "serverValue": "${serverValue}", "defeatedFlag": "${defeatedFlag}", "defeatedValue": "${defeatedValue}", "restoreFromSnapshot": "${restoreFromSnapshot}",
               "save": "${save}", "hostSlot": "${hostSlot}", "hostUsername": "${hostUsername}", "clientSlot": "${clientSlot}", "clientUsername": "${clientUsername}",
-              "port": "${port}", "godAfter": "${godAfter}" },
+              "port": "${port}", "godAfter": "${godAfter}", "quests": "${quests}" },
   "vars": { "admin": "", "snapshot": "boss-start", "otherInstance": "", "serverScene": "", "serverId": "Battle Scene", "serverValue": "", "restoreFromSnapshot": "true",
             "defeatedFlag": "", "defeatedValue": "",
-            "save": "false", "hostSlot": 1, "hostUsername": "", "clientSlot": 2, "clientUsername": "", "port": 26960, "godAfter": "true" },
+            "save": "false", "hostSlot": 1, "hostUsername": "", "clientSlot": 2, "clientUsername": "", "port": 26960, "godAfter": "true", "quests": "" },
   "steps": [
     // Server-admin instance: /worlddata and other server commands need the server's admin (the instance that HOSTS the server). With one shared server and pooled pairs
     // {on} is the pair's host, which is a plain client for pair B: pass {admin}=<server host instance>. Default: {on}.
@@ -46,6 +46,11 @@
       "if": { "left": "${param.restoreFromSnapshot}", "value": "true" }, "args": { "snapshot": "${param.snapshot}", "scene": "*" }, "print": "result.lines", "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "scenedata/restore", "name": "${param.otherInstance}: SceneData (all scenes) back to the '${param.snapshot}' snapshot values",
       "if": [ { "left": "${param.restoreFromSnapshot}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "snapshot": "${param.snapshot}", "scene": "*" }, "print": "result.lines", "optional": true },
+    // Quest log entries recorded by boss-start (quests=...): the Beastfly Hunt entry the savagebeastfly-marrow recipe accepts is put back whatever changed it.
+    { "do": "call", "on": "${param.on}", "command": "quest/restore", "name": "${param.on}: quest entries (${param.quests}) back to the '${param.snapshot}' snapshot",
+      "if": "${param.quests}", "args": { "snapshot": "${param.snapshot}" }, "print": "result.restored", "optional": true },
+    { "do": "call", "on": "${param.otherInstance}", "command": "quest/restore", "name": "${param.otherInstance}: quest entries (${param.quests}) back to the '${param.snapshot}' snapshot",
+      "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "left": "${param.quests}", "op": "truthy" } ], "args": { "snapshot": "${param.snapshot}" }, "print": "result.restored", "optional": true },
     { "do": "call", "on": "${param.on}", "command": "scenedata/get", "name": "${param.on}: original ${param.serverScene}|${param.serverId} from the snapshot",
       "if": [ { "left": "${param.serverScene}", "op": "truthy" }, { "left": "${param.restoreFromSnapshot}", "value": "true" } ],
       "args": { "diff": "values", "snapshot": "${param.snapshot}", "scene": "${param.serverScene}", "match": "^${param.serverId}$", "type": "bool" }, "saveAs": "${param._}osd", "optional": true },

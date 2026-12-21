@@ -52,6 +52,9 @@ internal sealed class PersistenceCommands {
     /// <summary>Logs a crest/equip change (Old = {crest, previousCrest, temp} before, New = {crest}); playerdata/undo equips the old crest again.</summary>
     internal static void RecordCrestChange(string crestId, JToken oldData, JToken newData) => LogUndo("crest", "", crestId, oldData, false, newData);
 
+    /// <summary>Logs a quest entry change (quest/set, quest/restore); playerdata/undo writes the old entry back.</summary>
+    internal static void RecordQuestChange(string questName, JToken oldData, JToken newData) => LogUndo("quest", "", questName, oldData, false, newData);
+
     private readonly HarnessPlugin _plugin;
 
     public PersistenceCommands(HarnessPlugin plugin) {
@@ -445,6 +448,9 @@ internal sealed class PersistenceCommands {
                 case "tool" when pd != null && e.Old != null:
                     ToolCommands.RestoreToolData(e.Name, e.Old);
                     break;
+                case "quest" when pd != null && e.Old != null:
+                    QuestCommands.Write(e.Name, e.Old);
+                    break;
                 case "crest" when pd != null && e.Old != null:
                     ToolCommands.RestoreCrest(e.Old);
                     break;
@@ -470,6 +476,8 @@ internal sealed class PersistenceCommands {
     private static string Describe(UndoEntry e) =>
         e.Kind == "pd"
             ? $"#{e.Index} PlayerData.{e.Name}: {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> {e.Old?.ToString(Newtonsoft.Json.Formatting.None)}"
+            : e.Kind == "quest"
+                ? $"#{e.Index} Quest {e.Name}: {e.New?.ToString(Newtonsoft.Json.Formatting.None)} -> {e.Old?.ToString(Newtonsoft.Json.Formatting.None)}"
             : e.Kind == "crest"
                 ? $"#{e.Index} Crest: {e.New?["crest"]} -> {e.Old?["crest"]}"
             : e.Kind == "tool"

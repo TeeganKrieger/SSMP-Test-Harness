@@ -319,6 +319,12 @@ internal static class TierSelfTest {
         return found.SelectMany(kv => Program.UnusedFlowVars(kv.Key, kv.Value).Select(v => $"{kv.Key}: {v}")).ToList();
     }
 
+    private static bool Flows_NoArenaIncluded(string tmp, string bosses, TextWriter stdout) {
+        var o = Path.Combine(tmp, "noarena.json");
+        try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", o, "--bosses", bosses, "--bosses-only", "karmelita", "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--include-no-arena", "--include-slow"])); } finally { Console.SetOut(stdout); }
+        return (JsonNode.Parse(File.ReadAllText(o))!["steps"] as JsonArray ?? []).OfType<JsonObject>().Any(x => ((string?) x["id"] ?? "").StartsWith("boss-karmelita-", StringComparison.Ordinal));
+    }
+
     private static void Killers(string tmp) {
         var bosses = DataFile("bosses.json");
         if (!File.Exists(bosses)) return;
@@ -329,6 +335,17 @@ internal static class TierSelfTest {
         var defeats = (JsonNode.Parse(File.ReadAllText(outp))!["steps"] as JsonArray)!.OfType<JsonObject>().Where(x => (string?) x["flow"] == "boss-defeat-shared").ToList();
         Check(defeats.Select(x => (string?) x["vars"]!["killer"]).OrderBy(x => x).SequenceEqual(["client", "host", "nonhost", "scenehost"]) && defeats.All(x => ((string) x["id"]!).Contains("-" + (string) x["vars"]!["killer"]! + "-")),
             "gen-plan boss-matrix --killers host,client,nonhost,scenehost: each killer is passed as it is (host and client are not turned into nonhost)");
+        var s23Out = Path.Combine(tmp, "s23-data.json");
+        try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", s23Out, "--bosses", bosses, "--bosses-only", "karmelita,karmelita-redmemory,savagebeastfly-marrow,plasmifiedzango,trobbio", "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--include-slow"])); } finally { Console.SetOut(stdout); }
+        var s23 = JsonNode.Parse(File.ReadAllText(s23Out))!;
+        var unp = (s23["unplanned"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        Check(new[] { "karmelita", "karmelita-redmemory" }.All(i => unp.Any(u => (string?) u["id"] == i && ((string?) u["reason"] ?? "").Contains("karmelita-memory") && ((string?) u["reason"] ?? "").Contains("never counted as passed"))), "boss data: karmelita and karmelita-redmemory (no arena in Ant_Queen) are unplanned with the alias caveat, never planned as a pass");
+        var steps = (s23["steps"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        JsonObject? Step(string id, string kind) => steps.FirstOrDefault(x => (string?) x["id"] == $"boss-{id}-nonhost-{kind}");
+        Check((string?) Step("savagebeastfly-marrow", "start")?["vars"]?["quests"] == "Beastfly Hunt" && (string?) Step("savagebeastfly-marrow", "restore")?["vars"]?["quests"] == "Beastfly Hunt" && (string?) Step("savagebeastfly-marrow", "start")?["vars"]?["bossName"] == "Bone Flyer Giant", "boss data: the marrow arena start snapshots and the restore puts back the 'Beastfly Hunt' quest entry (entity Bone Flyer Giant)");
+        Check((string?) Step("plasmifiedzango", "start")?["vars"]?["world"] == "blackthread", "boss data: plasmifiedzango starts in the black-thread world");
+        Check((string?) Step("trobbio", "start")?["vars"]?["reqFalse1"] == "defeatedTrobbio" && (string?) Step("trobbio", "start")?["vars"]?["reqFalse2"] == "defeatedTormentedTrobbio", "boss data: trobbio resets both defeated flags before the load (required flags)");
+        Check(Flows_NoArenaIncluded(tmp, bosses, stdout), "boss data: --include-no-arena plans the no-arena entries anyway");
         var allOut = Path.Combine(tmp, "killers-all.json");
         try { Console.SetOut(TextWriter.Null); PlanGen.Command(new Args(["boss-matrix", "--out", allOut, "--bosses", bosses, "--no-bringup", "--tier", "full", "--ledger", Path.Combine(tmp, "k-ledger.json"), "--killers", "host,client,nonhost,scenehost"])); } finally { Console.SetOut(stdout); }
         var rej = FlowVarsRejected(JsonNode.Parse(File.ReadAllText(allOut)));
