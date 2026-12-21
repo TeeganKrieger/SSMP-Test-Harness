@@ -10,7 +10,7 @@ namespace HarnessCli.Flows;
 /// "summoners" table knows the prefab (e.g. "Bellhart -> Bell Hatchling via SpawnObjectFromGlobalPool").
 /// </summary>
 internal sealed class SpawnParity {
-    private sealed record Seen(string Name, double AtS, string Path);
+    private sealed record Seen(string Name, double AtS, string Path, bool Woken = false);
     private readonly IHarnessBackend _backend;
     private readonly List<string> _instances;
     private readonly Dictionary<string, Dictionary<long, bool>> _state = new();
@@ -18,6 +18,10 @@ internal sealed class SpawnParity {
     // Activations that were over again ~0.25 s later (single-frame transients, e.g. a pooled object switched on and straight off): evidence, not a spawn.
     private readonly Dictionary<string, List<Seen>> _transient = new();
     internal const int TransientMs = 250;
+    // Woken (pre-existing, previously inactive) objects that have a counterpart on another instance: a synced activation, not a spawn (evidence only).
+    private readonly Dictionary<string, List<Seen>> _wokenSynced = new();
+    // Every entity ever listed per instance: (ssmpId, path without "(Clone)", name without "(Clone)") for counterpart lookups.
+    private readonly Dictionary<string, HashSet<(string? Id, string Path, string Name)>> _everSeen = new();
     private readonly int _pollMs;
     private readonly System.Diagnostics.Stopwatch _sw = new();
     private CancellationTokenSource? _cts;
@@ -31,7 +35,7 @@ internal sealed class SpawnParity {
         _pollMs = Math.Max(250, pollMs);
         _censusPath = censusPath;
         _ignore = new HashSet<string>(ignoreNames ?? [], StringComparer.OrdinalIgnoreCase);
-        foreach (var i in _instances) { _state[i] = new(); _appeared[i] = new(); _transient[i] = new(); }
+        foreach (var i in _instances) { _state[i] = new(); _appeared[i] = new(); _transient[i] = new(); _wokenSynced[i] = new(); _everSeen[i] = new(); }
     }
 
     private async Task<List<JsonObject>> List(string instance) {
@@ -39,11 +43,20 @@ internal sealed class SpawnParity {
         return Hx.Ok(r) ? (Hx.R(r)?["entities"] as JsonArray ?? []).OfType<JsonObject>().ToList() : [];
     }
 
+    private static string NoClone(string? x) => (x ?? "").Replace("(Clone)", "").Trim();
+
     private async Task Poll(bool baseline) {
-        var pending = new List<(string inst, long id, Seen seen)>();
+        var pending = new List<(string inst, long id, Seen seen, string? ssmpId)>();
+        var lists = new Dictionary<string, List<JsonObject>>();
+        foreach (var i in _instances) lists[i] = await List(i);
+        // counterpart table first (all instances, all states), so a woken object finds its twin whichever instance is polled first
+        foreach (var i in _instances)
+            foreach (var e in lists[i]) _everSeen[i].Add(((string?) e["ssmpId"]?.ToString(), NoClone((string?) e["path"]), NoClone((string?) e["name"])));
+        bool HasCounterpart(string inst, string? ssmpId, string path, string name) =>
+            _instances.Where(o => o != inst).Any(o => _everSeen[o].Any(t => (ssmpId != null && t.Id == ssmpId) || (path.Length > 0 && t.Path == path) || (name.Length > 0 && t.Name == name)));
         foreach (var i in _instances) {
             var seen = _state[i];
-            foreach (var e in await List(i)) {
+            foreach (var e in lists[i]) {
                 var id = Hx.Long(e["instanceId"]);
                 if (id == null) continue;
                 var active = (bool?) e["active"] != false && (bool?) e["isDead"] != true;
@@ -51,8 +64,13 @@ internal sealed class SpawnParity {
                 seen[id.Value] = active;
                 if (baseline || !active) continue;
                 if (!known || !was) {
-                    if (known && !was && (string?) e["name"] is { } nm && !nm.Contains("(Clone)", StringComparison.Ordinal)) continue; // a scripted enemy waking up is not a spawn
-                    pending.Add((i, id.Value, new Seen(Hx.BaseName((string?) e["name"]) ?? "?", _sw.Elapsed.TotalSeconds, (string?) e["path"] ?? "")));
+                    var woken = known && !was;
+                    if (woken && (string?) e["name"] is { } nm && !nm.Contains("(Clone)", StringComparison.Ordinal)) continue; // a scripted enemy waking up is not a spawn
+                    var sn = new Seen(Hx.BaseName((string?) e["name"]) ?? "?", _sw.Elapsed.TotalSeconds, (string?) e["path"] ?? "", woken);
+                    var ssmp = e["ssmpId"]?.ToString();
+                    // A (Clone) copy that merely switches on through synced activation: its twin exists on another instance, so it is not a newly created object.
+                    if (woken && HasCounterpart(i, ssmp, NoClone((string?) e["path"]), NoClone((string?) e["name"]))) { _wokenSynced[i].Add(sn); continue; }
+                    pending.Add((i, id.Value, sn, ssmp));
                 }
             }
         }
@@ -96,7 +114,8 @@ internal sealed class SpawnParity {
             var hs = h.Where(s => s.Name == n).OrderBy(s => s.AtS).ToList();
             var cs = c.Where(s => s.Name == n).OrderBy(s => s.AtS).ToList();
             var by = Spawner(summoners, n);
-            var row = new JsonObject { ["name"] = n, ["host"] = hs.Count, ["client"] = cs.Count, ["spawnedBy"] = by };
+            var row = new JsonObject { ["name"] = n, ["host"] = hs.Count, ["client"] = cs.Count, ["spawnedBy"] = by,
+                ["hostObjects"] = Objs(hs), ["clientObjects"] = Objs(cs) };
             if (hs.Count > 0) row["hostFirstS"] = Math.Round(hs[0].AtS, 1);
             if (cs.Count > 0) row["clientFirstS"] = Math.Round(cs[0].AtS, 1);
             var k = Math.Min(hs.Count, cs.Count);
@@ -108,8 +127,15 @@ internal sealed class SpawnParity {
 
         return new JsonObject {
             ["ok"] = hostOnly.Count == 0 && clientOnly.Count == 0, ["windowS"] = Math.Round(_sw.Elapsed.TotalSeconds, 1), ["host"] = host, ["client"] = client,
-            ["hostSpawns"] = h.Count, ["clientSpawns"] = c.Count, ["transients"] = Transients(host, client), ["hostOnly"] = hostOnly, ["clientOnly"] = clientOnly, ["matched"] = matched
+            ["hostSpawns"] = h.Count, ["clientSpawns"] = c.Count, ["transients"] = Transients(host, client), ["wokenSynced"] = WokenSynced(), ["hostOnly"] = hostOnly, ["clientOnly"] = clientOnly, ["matched"] = matched
         };
+    }
+
+    private static JsonArray Objs(List<Seen> l) => new(l.Select(x => (JsonNode) new JsonObject { ["path"] = x.Path, ["kind"] = x.Woken ? "woken" : "new", ["atS"] = Math.Round(x.AtS, 1) }).ToArray());
+
+    private JsonObject WokenSynced() {
+        JsonArray Of(string i) => new(_wokenSynced[i].Where(s => !_ignore.Contains(s.Name)).Select(s => (JsonNode) new JsonObject { ["name"] = s.Name, ["atS"] = Math.Round(s.AtS, 1), ["path"] = s.Path, ["kind"] = "woken" }).ToArray());
+        return new JsonObject { ["byInstance"] = new JsonObject(_instances.Select(i => new KeyValuePair<string, JsonNode?>(i, Of(i)))), ["note"] = "previously inactive objects that were switched on and have a counterpart on another instance (synced activation): not counted as spawns" };
     }
 
     private JsonObject Transients(string host, string client) {
