@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "unstick", "dyingPhase", "parry", "originals"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "arena", "unstick", "dyingPhase", "parry", "originals"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -545,6 +545,8 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             // engage: on, bossName, [boss=id for the recipe name], [battleScene], [waitMs=60000], [writeRecipe=true], [walk=true], [events=true]. Starts a boss fight that did not
             // start by itself (walk into the triggers, then send start-like FSM events that exist in the FSMs' current states) and verifies it; see Flows/Engage.cs.
             "engage" => await EngageStep(step),
+            // arena: on (+ otherInstance), bossName, [phase=start], [arenaMinX arenaMaxX arenaX arenaY], [arenaRef=boss|arena], [place=true], [waitMs=15000], [settleMs=800]. Both heroes into the arena, boss in view; never fails (warnings), see Flows/Arena.cs.
+            "arena" => await ArenaStep(step),
             // unstick: on, bossName, [graceMs=10000], [maxEvents=12], [endStates=[...]]. A boss that stays alive after graceMs (lost ZERO HP event): sends the non-denied transition events
             // of its own Control FSM once each (evidence logged); never fails (the following death wait is the verdict); see Flows/Unstick.cs.
             "unstick" => await UnstickStep(step),
@@ -968,6 +970,18 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
 
         var summary = string.Join("; ", results.OfType<JsonObject>().Select(r => $"engaged={r["engaged"]} ({r["method"]})"));
         return failed.Count == 0 ? StepOutcome.Pass(results, null, summary) : StepOutcome.Fail($"fight not engaged ({string.Join("; ", failed)}); evidence above", null, results);
+    }
+
+    private async Task<StepOutcome> ArenaStep(JsonObject step) {
+        var name = (string?) step["bossName"] ?? throw new ScenarioException("arena needs bossName");
+        double? D(string k) => step[k]?.ToString() is { Length: > 0 } t && double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
+        var insts = Targets(step).Select(ResolveInstance).ToList();
+        if (step["otherInstance"]?.ToString() is { Length: > 0 } oi && ResolveInstance(oi) is var o && !insts.Contains(o)) insts.Add(o);
+        var r = await Flows.Arena.Run(backend, insts, name, (string?) step["phase"] ?? "start", new Flows.Arena.Data(D("arenaMinX"), D("arenaMaxX"), D("arenaX"), D("arenaY")),
+            step["arenaRef"]?.ToString() == "arena", step["place"]?.ToString() is not ("false" or "0"), IntOf(step["waitMs"], 15000), IntOf(step["settleMs"], 800), _ct);
+        foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > arena {l}");
+        // Never a failure: a hero that cannot be placed is a warning in the message (the boss verdict is separate).
+        return StepOutcome.Pass(r, null, (string?) r["summary"]);
     }
 
     private static int IntOf(JsonNode? n, int def) => n != null && int.TryParse(n.ToString(), out var v) ? v : def;

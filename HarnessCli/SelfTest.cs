@@ -57,6 +57,7 @@ public static class SelfTest {
         _failures += SaveSnapshotSelfTest.Run();
         _failures += OriginalsSelfTest.Run();
         _failures += EngageSelfTest.Run();
+        _failures += ArenaSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }

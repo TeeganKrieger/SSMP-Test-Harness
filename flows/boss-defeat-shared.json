@@ -38,9 +38,11 @@
   "params": { "host": "${hostInstance}", "client": "${clientInstance}", "scene": "${scene}", "bossName": "${bossName}",
               "defeatedFlag": "${defeatedFlag}", "killer": "${killer}", "damage": "${damage}", "damagePct": "${damagePct}", "hitIntervalMs": "${hitIntervalMs}", "dyingHits": "${dyingHits}", "dyingWaitMs": "${dyingWaitMs}", "dyingGapMs": "${dyingGapMs}", "hits": "${hits}", "probeEveryMs": "${probeEveryMs}", "finisher": "${finisher}", "defeatFsmKey": "${defeatFsmKey}", "defeatFsmKey2": "${defeatFsmKey2}", "defeatFsmState": "${defeatFsmState}", "endFsmMatch": "${endFsmMatch}", "endFsmState": "${endFsmState}", "timeoutMs": "${timeoutMs}", "deathWaitMs": "${deathWaitMs}", "eventWaitMs": "${eventWaitMs}", "flagWaitMs": "${flagWaitMs}",
               "restoreAfter": "${restoreAfter}", "restoreSnapshot": "${restoreSnapshot}", "spawnParity": "${spawnParity}", "spawnParityReport": "${spawnParityReport}", "expectEvent": "${expectEvent}", "deathOnOther": "${deathOnOther}", "defeatState": "${defeatState}", "defeatState2": "${defeatState2}", "defeatState3": "${defeatState3}", "hpZeroOnOther": "${hpZeroOnOther}", "flagRequired": "${flagRequired}", "deathEvents": "${deathEvents}", "partnerName": "${partnerName}", "partnerName2": "${partnerName2}", "partnerName3": "${partnerName3}",
+              "arenaMinX": "${arenaMinX}", "arenaMaxX": "${arenaMaxX}", "arenaX": "${arenaX}", "arenaY": "${arenaY}", "arenaRef": "${arenaRef}", "arenaCheck": "${arenaCheck}",
               "parryState": "${parryState}", "parryAction": "${parryAction}", "parryNudgeHits": "${parryNudgeHits}", "parryTimeoutMs": "${parryTimeoutMs}" },
   "vars": { "hostInstance": "pc-a", "clientInstance": "pc-a-2", "scene": "Tut_03", "bossName": "", "defeatedFlag": "", "killer": "scenehost",
             "damage": "200", "damagePct": "0", "hitIntervalMs": "750", "dyingHits": "3", "dyingWaitMs": "20000", "dyingGapMs": "10000", "hits": "40", "probeEveryMs": "1500", "finisher": "false", "defeatFsmKey": "__none__", "defeatFsmKey2": "__none__", "defeatFsmState": "__none__", "endFsmMatch": "", "endFsmState": "", "timeoutMs": "30000", "deathWaitMs": "120000", "eventWaitMs": "120000", "flagWaitMs": "120000", "restoreAfter": "true", "restoreSnapshot": "boss-start", "spawnParity": "true", "spawnParityReport": "false", "expectEvent": "true", "flagRequired": "false", "deathOnOther": "true", "defeatState": "__none__", "defeatState2": "__none__", "defeatState3": "__none__", "hpZeroOnOther": "__none__", "deathEvents": "true", "partnerName": "", "partnerName2": "", "partnerName3": "",
+            "arenaMinX": "", "arenaMaxX": "", "arenaX": "", "arenaY": "", "arenaRef": "", "arenaCheck": "true",
             "parryState": "__none__", "parryAction": "QuickCast", "parryNudgeHits": "6", "parryTimeoutMs": "120000" },
   "steps": [
     { "do": "assert", "name": "bossName and defeatedFlag given",
@@ -63,6 +65,11 @@
     { "do": "set", "saveAs": "${param._}k", "value": "${param.host}", "if": { "left": "${param.killer}", "value": "host" } },
     { "do": "set", "saveAs": "${param._}k", "value": "${param.client}", "if": { "left": "${param.killer}", "value": "client" } },
     { "do": "log", "message": "scene host: ${param.host}=${${param._}sh.${param.host}.result.isSceneHost}, ${param.client}=${${param._}sh.${param.client}.result.isSceneHost}; killer (${param.killer}) = ${${param._}k}" },
+    // Both players in the arena with the boss in view when the kill loop starts (heroes get knocked back / respawn elsewhere after a death; see Flows/Arena.cs). Moves only a hero that is
+    // out (and controllable), never fails: a hero that cannot be placed is a warning in this step's result.
+    { "do": "arena", "on": [ "${param.host}", "${param.client}" ], "bossName": "${param.bossName}", "phase": "kill loop", "arenaMinX": "${param.arenaMinX}", "arenaMaxX": "${param.arenaMaxX}", "arenaX": "${param.arenaX}", "arenaY": "${param.arenaY}", "arenaRef": "${param.arenaRef}",
+      "place": "true", "waitMs": 10000, "name": "ARENA (kill loop start): both heroes in the arena, boss in view",
+      "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.arenaCheck}", "op": "ne", "value": "false" } ] },
     // Spawn parity window (summons/adds): HealthManager objects that appear on the host vs the client until the boss is dead.
     { "do": "spawnParity", "action": "start", "on": [ "${param.host}", "${param.client}" ], "key": "${param._}sp", "name": "spawn parity: start", "if": { "left": "${param.spawnParity}", "op": "ne", "value": "false" } },
     { "id": "${param._}kill", "do": "call", "on": "${${param._}k}", "command": "entities", "name": "boss before", "saveAs": "${param._}b0", "args": { "name": "${param.bossName}", "includeInactive": false },

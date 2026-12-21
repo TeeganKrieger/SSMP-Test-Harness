@@ -35,11 +35,11 @@
   "params": { "on": "game", "admin": "${admin}", "scene": "${scene}", "gate": "${gate}", "bossName": "${bossName}", "battleScene": "${battleScene}",
               "world": "${world}", "god": "${god}", "enterX": "${enterX}", "enterY": "${enterY}", "enterWalk": "${enterWalk}",
               "waitMs": "${waitMs}", "otherInstance": "${otherInstance}", "serverReset": "${serverReset}", "resetId": "${resetId}",
-              "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}", "arenaX": "${arenaX}", "arenaY": "${arenaY}", "arenaMinX": "${arenaMinX}", "arenaMaxX": "${arenaMaxX}",
+              "defeatedFlag": "${defeatedFlag}", "encounteredFlag": "${encounteredFlag}", "dataScene": "${dataScene}", "controllableTimeoutMs": "${controllableTimeoutMs}", "restore": "${restore}", "restoreFsmMatch": "${restoreFsmMatch}", "stagingScene": "${stagingScene}", "stagingGate": "${stagingGate}", "arenaX": "${arenaX}", "arenaY": "${arenaY}", "arenaMinX": "${arenaMinX}", "arenaMaxX": "${arenaMaxX}", "arenaRef": "${arenaRef}", "arenaCheck": "${arenaCheck}",
               "bossId": "${bossId}", "reqTrue1": "${reqTrue1}", "reqTrue2": "${reqTrue2}", "reqTrue3": "${reqTrue3}", "reqTrue4": "${reqTrue4}", "reqFalse1": "${reqFalse1}", "reqFalse2": "${reqFalse2}", "reqFalse3": "${reqFalse3}", "sceneHostApproach": "${sceneHostApproach}", "engage": "${engage}", "engageMs": "${engageMs}", "resetEntities": "${resetEntities}", "quests": "${quests}" },
   "vars": { "admin": "", "scene": "Tut_03", "gate": "left1", "bossName": "", "battleScene": "Battle Scene|Boss Scene", "world": "", "god": "true",
             "enterX": "", "enterY": "", "enterWalk": "-3", "waitMs": "8000", "otherInstance": "",
-            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1", "arenaX": "", "arenaY": "", "arenaMinX": "", "arenaMaxX": "",
+            "restore": "true", "restoreFsmMatch": "Battle Scene|Boss Scene|Re-Encounter|Gate|Door|Boss|Encounter", "serverReset": "false", "resetId": "Battle Scene", "defeatedFlag": "", "encounteredFlag": "", "dataScene": "", "controllableTimeoutMs": "60000", "stagingScene": "Bay_01", "stagingGate": "left1", "arenaX": "", "arenaY": "", "arenaMinX": "", "arenaMaxX": "", "arenaRef": "", "arenaCheck": "true",
             "bossId": "", "reqTrue1": "", "reqTrue2": "", "reqTrue3": "", "reqTrue4": "", "reqFalse1": "", "reqFalse2": "", "reqFalse3": "", "sceneHostApproach": "default", "engage": "true", "engageMs": "60000", "resetEntities": "true", "quests": "" },
   "steps": [
     // Server-admin instance: /worlddata and other server commands need the server's admin (the instance that HOSTS the server). With one shared server and pooled pairs
@@ -261,6 +261,16 @@
       "if": { "left": "${param.god}", "value": "true" }, "args": { "on": true }, "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode (re-asserted before the fight)",
       "if": [ { "left": "${param.god}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "on": true }, "optional": true },
+    // GENERIC arena placement (Flows/Arena.cs, no per-boss data needed), BEFORE the recipe's remote event: both heroes are put on floor spots inside the arena near the boss
+    // (camera lock area / data arenaMinX..arenaMaxX / around the boss), on different sides, like a player walking in (a trigger collider of the fight then fires by itself; the recipe's
+    // remote event below stays the fallback). Bosses WITH explicit arenaX are only checked here (the explicit placement above already ran; place=false keeps working recipes untouched).
+    // Heroes in an intro/cutscene (not controllable) are never moved. Never fails: warnings in the step result (a hero that cannot be placed is not the boss's verdict).
+    { "do": "arena", "on": "${param.on}", "otherInstance": "${param.otherInstance}", "bossName": "${param.bossName}", "phase": "before the start trigger", "arenaMinX": "${param.arenaMinX}", "arenaMaxX": "${param.arenaMaxX}", "arenaX": "${param.arenaX}", "arenaY": "${param.arenaY}", "arenaRef": "${param.arenaRef}",
+      "place": "true", "waitMs": 5000, "name": "ARENA (before the start): both heroes in the arena, boss in view",
+      "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.arenaCheck}", "op": "ne", "value": "false" }, { "left": "${param.arenaX}", "op": "falsy" } ] },
+    { "do": "arena", "on": "${param.on}", "otherInstance": "${param.otherInstance}", "bossName": "${param.bossName}", "phase": "before the start trigger (explicit arenaX: check only)", "arenaMinX": "${param.arenaMinX}", "arenaMaxX": "${param.arenaMaxX}", "arenaX": "${param.arenaX}", "arenaY": "${param.arenaY}", "arenaRef": "${param.arenaRef}",
+      "place": "false", "waitMs": 2000, "name": "ARENA (before the start, explicit arenaX): positions of both heroes and the boss",
+      "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.arenaCheck}", "op": "ne", "value": "false" }, { "left": "${param.arenaX}", "op": "truthy" } ] },
     { "do": "recipe", "on": "${param.on}", "boss": "${param.bossId}", "if": "${param.bossId}", "optional": true },
     { "do": "recipe", "on": "${param.on}", "boss": "${param.bossName}", "if": "${param.bossName}", "skip": "${param.bossId}", "optional": true },
     // Engage: loading the arena does not always start the fight (boss stays invincible, fightActive=false). The engage step (Flows/Engage.cs) checks
@@ -269,6 +279,11 @@
     // engage=false skips it (and the fight-started check below then reports what happened without help).
     { "do": "engage", "on": "${param.on}", "otherInstance": "${param.otherInstance}", "bossName": "${param.bossName}", "boss": "${param.bossId}", "battleScene": "${param.battleScene}", "waitMs": "${param.engageMs}",
       "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.engage}", "value": "true" } ] },
+    // After the start (boss active; an intro that makes the heroes uncontrollable is waited out first, never interrupted): both heroes in the arena and the boss in each camera view, else
+    // moved (also fixes the remote-event fallback, where the heroes were still far away). Reports where both heroes and the boss are.
+    { "do": "arena", "on": "${param.on}", "otherInstance": "${param.otherInstance}", "bossName": "${param.bossName}", "phase": "fight started", "arenaMinX": "${param.arenaMinX}", "arenaMaxX": "${param.arenaMaxX}", "arenaX": "${param.arenaX}", "arenaY": "${param.arenaY}", "arenaRef": "${param.arenaRef}",
+      "place": "true", "waitMs": 30000, "name": "ARENA (fight started): both heroes in the arena, boss in view",
+      "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.arenaCheck}", "op": "ne", "value": "false" } ] },
     // Fight started? Poll until a battle-scene or boss FSM left its state at entry (up to waitMs).
     { "do": "waitFor", "on": "${param.on}", "command": "fsm/list", "name": "${param.on}: battle-scene FSMs react (up to ${param.waitMs} ms)",
       "args": { "match": "${param.battleScene}", "compareTo": "boss-enter" }, "until": [ { "path": "result.changedCount", "op": "gt", "value": 0 } ],
