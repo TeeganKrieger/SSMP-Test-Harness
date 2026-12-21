@@ -91,6 +91,65 @@ internal static class EngageSelfTest {
         return Corpses.Judge(obs, "h", "c");
     }
 
+    /// <summary>Boss whose entities[].invincible is always true. flagOnly: hits that do not ignore invulnerability still apply (Skull King); else they apply 0 (a real immunity).</summary>
+    private sealed class FlagBoss(bool flagOnly) : IHarnessBackend {
+        public int Hp = 788;
+        public readonly List<(bool IgnoreInv, double Applied)> Hits = [];
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var res = new JsonObject();
+            if (command == "entities") res["entities"] = new JsonArray(new JsonObject { ["name"] = "Skull King", ["isDead"] = Hp <= -999, ["dying"] = Hp <= 0, ["hp"] = Hp, ["initHp"] = 788, ["invincible"] = true, ["controlState"] = "Stomp Antic" });
+            else if (command == "entities/damage") {
+                var ign = args?["ignoreInvulnerable"]?.GetValue<bool>() == true;
+                double applied = flagOnly || ign ? 200 : 0;
+                Hits.Add((ign, applied));
+                res["hpBefore"] = Hp; Hp -= (int) applied; res["hpAfter"] = Hp; res["appliedDamage"] = applied;
+            }
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = res });
+        }
+    }
+
+    private static (string Status, string Message, FlagBoss Game) ProbeRun(bool flagOnly, int timeoutMs) {
+        var g = new FlagBoss(flagOnly);
+        var scenario = JsonNode.Parse("""
+            { "name": "probe", "instances": { "game": "pc-a" }, "steps": [
+              { "do": "waitFor", "on": "game", "command": "entities", "name": "hit until dying", "args": { "name": "Skull King" }, "intervalMs": 100,
+                "until": [ { "path": "result.entities[?dying=true]", "op": "exists" } ],
+                "meanwhile": [
+                  { "when": [ { "path": "result.entities[?dying=true]", "op": "notExists" }, { "path": "result.entities[?invincible=true]", "op": "notExists" } ], "command": "entities/damage", "args": { "name": "Skull King", "amount": 200, "ignoreInvulnerable": true, "ignoreBlock": true } },
+                  { "probe": true, "every": 400, "when": [ { "path": "result.entities[?dying=true]", "op": "notExists" } ], "command": "entities/damage", "args": { "name": "Skull King", "amount": 200, "ignoreInvulnerable": false, "ignoreBlock": false } } ],
+                "timeoutMs": %TO% } ] }
+            """.Replace("%TO%", timeoutMs.ToString()))!.AsObject();
+        var runner = new HarnessCli.Scenario.ScenarioRunner(g, scenario, "probe.json", new HarnessCli.Scenario.RunOptions { Quiet = true, NoScreenshots = true }, TextWriter.Null);
+        var report = runner.Run().GetAwaiter().GetResult();
+        var step = ((JsonArray) report["steps"]!).OfType<JsonObject>().First(x => (string?) x["do"] == "waitFor");
+        return ((string?) step["status"] ?? "?", (string?) step["message"] ?? "", g);
+    }
+
+    private static void ProbeChecks() {
+        var (st, msg, g) = ProbeRun(true, 6000);
+        Check(st == "passed" && g.Hits.Count > 0 && g.Hits.All(h => !h.IgnoreInv) && msg.Contains("probe hit(s)") && msg.Contains("the invincible flag did not block"),
+            $"probe: a boss that only LOOKS invincible is killed by probe hits (no ignoreInvulnerable), every one applied, reported apart: {st} {msg}");
+        var (st2, msg2, g2) = ProbeRun(false, 2500);
+        Check(st2 == "failed" && g2.Hits.Count is >= 2 and <= 8 && g2.Hits.All(h => !h.IgnoreInv && h.Applied == 0) && g2.Hp == 788 && msg2.Contains("0 applied damage"),
+            $"probe: a really immune boss gets only throttled probes (every 400 ms, never an ignoreInvulnerable hit), hp unchanged, the step still fails: {st2} {g2.Hits.Count} probes; {msg2}");
+        Check(HarnessCli.Scenario.ScenarioRunner.ProbeApplied(JsonNode.Parse("{\"hpBefore\":10,\"hpAfter\":4}")) == 6 && HarnessCli.Scenario.ScenarioRunner.ProbeApplied(JsonNode.Parse("{}")) == null, "probe: applied damage from appliedDamage or hpBefore-hpAfter");
+        var flow = Program.LoadScenario(Path.Combine(AppContext.BaseDirectory, "flows", "boss-defeat-shared.json"));
+        var loops = FindMeanwhile(flow).ToList();
+        Check(loops.Count >= 4 && loops.All(m => m.Count == 2 && (bool?) m[1]!["probe"] == true && (m[1]!["args"]!["ignoreInvulnerable"]!.ToString() == "False" || m[1]!["args"]!["ignoreInvulnerable"]!.ToString() == "false") && !m[1]!.ToJsonString().Contains("invincible=true")),
+            $"flow boss-defeat-shared: every hit loop (boss + 3 parts) has a throttled probe entry without ignoreInvulnerable and without the invincible gate ({loops.Count} loops)");
+    }
+
+    private static IEnumerable<JsonArray> FindMeanwhile(JsonNode? n) {
+        if (n is JsonObject o) { foreach (var (k, v) in o) { if (k == "meanwhile" && v is JsonArray a) yield return a; foreach (var x in FindMeanwhile(v)) yield return x; } }
+        else if (n is JsonArray arr) foreach (var v in arr) foreach (var x in FindMeanwhile(v)) yield return x;
+    }
+
     private static void CorpseChecks() {
         var landed = CorpseRun((i, n) => i == "h" ? (10.0, 5.0) : (10.4 + n * 0.4, 5.0)); // 0.4 .. 1.2 units apart (s26 control: 0..1.7)
         Check(landed.Any(c => c.Name == "corpses" && c.Pass) && landed.Any(c => c.Name == "corpse displaced" && c.Pass), "corpses: a corpse that lands near the host's (0.4..1.2 units, looks at 0.3/0.8/1.5 s) passes both checks");
@@ -109,6 +168,7 @@ internal static class EngageSelfTest {
 
     private static void DyingChecks() {
         CorpseChecks();
+        ProbeChecks();
         var death = new HashSet<string> { "Death Air", "Faked Death" };
         var vuln = new DyingPhase.Look(false, true, false, "Throw", -176);
         Check(DyingPhase.Decide(vuln, "Faked Death", false, 40000, null, 0, 3, 20000, 10000, death, 0) == "hit-resumed", "dying phase: dying, vulnerable, in a state outside the invincible death sequence -> hit again (multi-stage)");
