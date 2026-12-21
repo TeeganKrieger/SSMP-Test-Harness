@@ -440,6 +440,13 @@ internal sealed class ReflectCommands {
     internal static object? FromJson(JToken? t, Type target) {
         if (t == null || t.Type == JTokenType.Null) return target.IsValueType ? Activator.CreateInstance(target) : null;
         var nt = Nullable.GetUnderlyingType(target) ?? target;
+        // Object reference by name: {"$tool": "Curve Claws"} (ToolItem lookup through ToolItemManager / tools/list names).
+        if (t is JObject refObj && refObj["$tool"] is { Type: JTokenType.String } toolName) {
+            var tool = ToolCommands.Find((string) toolName!) ?? throw new HarnessException("not_found", $"no tool named '{(string) toolName!}'");
+            if (!nt.IsInstanceOfType(tool)) throw new HarnessException("bad_args", $"$tool '{tool.name}' is a ToolItem, parameter is {nt.Name}");
+            return tool;
+        }
+
         if (nt == typeof(object)) return t.Type == JTokenType.Integer ? (object) t.Value<int>() : ((JValue) t).Value;
         if (nt.IsEnum) return t.Type == JTokenType.String ? Enum.Parse(nt, (string) t!, true) : Enum.ToObject(nt, t.Value<long>());
         if (nt == typeof(Vector2)) return t is JArray a2 ? new Vector2(F(a2[0]), F(a2[1])) : new Vector2(F(t["x"]), F(t["y"]));

@@ -88,6 +88,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new SceneListCommands(this).Register(dispatcher);
             new SessionCommands(this).Register(dispatcher);
             new ActCommands().Register(dispatcher);
+            new ToolCommands().Register(dispatcher);
             Perf.Attach(Events);
             FpsCap.Start(Events, Settings.FpsCap.Value);
             dispatcher.RegisterSync("hero/godmode",

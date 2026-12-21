@@ -16,7 +16,7 @@ public static class SaveGuardPolicy {
     /// <summary>Commands that can load/start/write/overwrite a save slot when run (or whose args can request it).</summary>
     private static readonly string[] SaveTouching = [
         "save/load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo",
-        "scenedata/set", "scenedata/restore"
+        "scenedata/set", "scenedata/restore", "tools/equip"
     ];
 
     // ui/click targets that start/load/clear/overwrite a slot from the menus.
