@@ -422,6 +422,22 @@ internal sealed class CompanionController : ISpotPicker {
         }
     }
 
+    /// <summary>
+    /// Walking into a gate trigger takes the gate. Only the state that follows the host out may do that; wandering, fighting, evading or
+    /// following inside the room must stop at the edge of the zone (s30 re-check: it wandered back through the gate it had arrived by).
+    /// </summary>
+    private void KeepOutOfGates(HeroController hc, CompanionIntent i) {
+        if (_brain == null || _brain.State == CState.ChangeScene || i.LoadExit || (!i.Left && !i.Right)) return;
+        var p = hc.transform.position;
+        RefreshGateRects(false);
+        var escape = GateZone.EscapeDir(p.x, p.y, _gateRects, _gateRectCount, 2.5f);
+        if (escape == 0) return;
+        // escape = the direction away from the gate; input the other way walks into it
+        if (escape > 0 && i.Left) i.Left = false;
+        if (escape < 0 && i.Right) i.Right = false;
+        if (i.Dash) i.Dash = false;
+    }
+
     private string? _tpScene;
     private float _guardStartedAt;
     private bool _gateMoved, _gateLogged;
@@ -446,8 +462,11 @@ internal sealed class CompanionController : ISpotPicker {
     private float _blackAt;
     private readonly ScreenBlackWatch _black = new();
 
+    private float _deadSince = -1f, _sceneChangedAt = -100f;
+
     private void OnSceneChanged(string scene, float now) {
         _scene = scene;
+        _sceneChangedAt = now;
         _trail.Clear();
         _follower?.Reset();
         _brain?.NotifySceneChanged(now);
@@ -467,12 +486,17 @@ internal sealed class CompanionController : ISpotPicker {
         o.InGame = playing;
         o.Paused = paused;
         o.Transitioning = transitioning;
-        o.Dead = hc.cState.dead;
+        // The tutorial's locked respawn keeps cState.dead true until Bind is pressed (s30 re-check: 'Dead' for 52 s, Bind freed it). A death plus the
+        // respawn transition takes a few seconds; dead for longer than that, settled in a scene and not transitioning = the game waits for input.
+        if (!hc.cState.dead) _deadSince = -1f;
+        else if (_deadSince < 0f) _deadSince = now;
+        var waitsAfterDeath = hc.cState.dead && _deadSince >= 0f && now - _deadSince > 8f && now - _sceneChangedAt > 3f && !transitioning && !paused;
+        o.Dead = hc.cState.dead && !waitsAfterDeath;
         o.AtBench = pd.atBench;
         var gs = gm.GameState;
         o.GateEscapeDir = _gateEscape;
-        o.Locked = _ssmpConnected && (gs == GameState.PLAYING || gs == GameState.CUTSCENE) && !paused && !transitioning && !hc.cState.dead &&
-                   (hc.controlReqlinquished || !hc.acceptingInput);
+        o.Locked = _ssmpConnected && (gs == GameState.PLAYING || gs == GameState.CUTSCENE) && !paused && !transitioning &&
+                   (waitsAfterDeath || (!hc.cState.dead && (hc.controlReqlinquished || !hc.acceptingInput)));
         o.SilkForBind = pd.silk >= BindCost();
         o.StartScene = _scene == "Tut_01";
         o.Controllable = hc.acceptingInput && !hc.controlReqlinquished && !hc.cState.dead && !transitioning;
@@ -690,6 +714,7 @@ internal sealed class CompanionController : ISpotPicker {
 
     private void ApplyIntent(HeroController hc, GM gm) {
         var i = _intent;
+        KeepOutOfGates(hc, i);
         InputInjector.SetOwned(_aLeft!, i.Left);
         InputInjector.SetOwned(_aRight!, i.Right);
         InputInjector.SetOwned(_aUp!, i.Up);
