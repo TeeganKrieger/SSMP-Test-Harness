@@ -20,6 +20,8 @@ internal static class VisualSelfTest {
         Gates();
         Images();
         Noise();
+        Levels();
+        Accepted();
         Files();
         return _failures;
     }
@@ -225,6 +227,74 @@ internal static class VisualSelfTest {
         r = Cmp(_ => { }, s => { Board(s); if (Sec(s) < 10) s.items.RemoveAll(i => i.key == "town/post/Board/Plink"); });
         VisualCompare.Group(r.Findings, cfg);
         Check(r.Findings.Any(f => f.Key == "town/post/Board/Plink" && f.Count == 0 && !f.Whole), "visual: what starts at another time is a finding of its own: " + Show(r));
+    }
+
+    private static void Levels() {
+        var cfg = new VisualConfig();
+        // the same fault on the same object, once marked as scenery
+        VisualResult With(string? role, Action<VisualItem> fault, string key = "Lantern") =>
+            Pair(l => { var i = l.First(i => i.key == key); i.role = role; fault(i); }, hostEdit: l => l.First(i => i.key == key).role = role);
+        void Both(string what, Action<VisualItem> fault, bool scenery) {
+            var strict = With(null, fault);
+            var lax = With("scenery", fault);
+            Check(strict.Findings is [{ Scenery: false }] && (scenery ? lax.Findings is [{ Scenery: true }] : lax.Findings.Count == 0),
+                $"visual: {what}: reported for gameplay, {(scenery ? "also" : "not")} for scenery: {Show(strict)} / {Show(lax)}");
+        }
+
+        Both("alpha 0.3", i => i.a = 0.3, false);
+        Both("another still picture", i => i.sprite = "broken", false);
+        Both("flipped", i => i.sx = -1, false);
+        Both("1.5 units aside", i => { i.x += 1.5; i.cx += 1.5; }, false);
+        Both("3 units aside", i => { i.x += 3; i.cx += 3; }, true);
+        Both("z + 15", i => i.z += 15, true);
+        Both("0.7 units too high (water height)", i => { i.y += 0.7; i.cy += 0.7; }, true);
+        Check(With(null, i => i.y += 0.3).Findings.Count == 0, "visual: a height difference of 0.3 is within the delay");
+        // a sea that rises and falls by one unit: in step (0.06 s apart) nothing, 0.7 too high reported in one piece
+        VisualResult Sea(double raise) {
+            Action<VisualSample> Add(double up) => s => {
+                var y = 3 + up + 0.5 * Math.Sin((s.t - 1_000_000) / 1000.0 * 1.5);
+                s.items.Add(new VisualItem { key = "Sea", x = 50, y = y, cx = 50, cy = y });
+            };
+            return VisualCompare.Run(Side(true, secs: 30, all: Add(0)), Side(false, offset: 0.06, secs: 30, all: Add(raise)), cfg);
+        }
+
+        var sea = Sea(0);
+        var high = Sea(0.7);
+        Check(sea.Findings.Count == 0 && high.Findings is [{ Kind: "elsewhere", Key: "Sea", Whole: true }], "visual: a moving sea in step is fine, 0.7 too high is reported: " + Show(high));
+        var r = Pair(l => l.RemoveAll(i => i.key == "Lantern"), hostEdit: l => l.First(i => i.key == "Lantern").role = "scenery");
+        Check(r.Findings is [{ Kind: "missing", Scenery: true }], "visual: missing scenery is reported in its own level: " + Show(r));
+        var id = VisualKey.ForEntity(3, "Mossgrub", "");
+        Check(!VisualCompare.IsScenery(new VisualItem { key = id, role = "scenery" }), "visual: a synced entity is always gameplay");
+
+        // a scenery animation stops for 3 s (not reported) or for good (reported)
+        VisualResult Stop(string? role, double from, double to) {
+            var a = Side(true, secs: 30, all: s => s.items.First(i => i.key == "Banner").role = role);
+            var b = Side(false, offset: 0.06, secs: 30, all: s => {
+                var i = s.items.First(i => i.key == "Banner");
+                i.role = role;
+                if ((s.seq - 1) * 0.5 >= from && (s.seq - 1) * 0.5 < to) i.sprite = "banner0";
+            });
+            return VisualCompare.Run(a, b, cfg);
+        }
+
+        r = Stop("scenery", 10, 13.5);
+        Check(r.Findings.Count == 0 && Stop(null, 10, 13.5).Findings is [{ Kind: "frozen" }], "visual: a 3 s standstill counts for gameplay only: " + Show(r));
+        r = Stop("scenery", 10, 99);
+        Check(r.Findings is [{ Kind: "frozen", Scenery: true }], "visual: scenery that stands for good is reported: " + Show(r));
+    }
+
+    private static void Accepted() {
+        // the shipped list
+        var list = VisualCheck.ReadAccepted(null);
+        const string badge = "town/post/Quest_Board Bay Variant/wishwall/Sign Left/Quest Badge (3)";
+        static VisualFinding F(string kind, string key) => new() { Kind = kind, Key = key, Scene = "Bay_01" };
+        var r = new VisualResult { Findings = [F("extra", badge), F("missing", badge + "/Text"), F("elsewhere", badge), F("z", badge), F("extra", "town/post/Bay Gull Smeebug Variant"), F("missing", "town/post/Quest_Board Bay Variant")] };
+        VisualCompare.ApplyAccepted(r, list);
+        Check(r.Ignored.Count == 2 && r.Ignored.All(f => f.Ignored!.Contains("quests are personal") && f.Ignored.Contains("2026-12-22")), "visual: accepted quest board notices go to the ignored section with the reason");
+        Check(r.Findings.Select(f => f.Kind).SequenceEqual(["elsewhere", "z", "extra", "missing"]), "visual: another kind, the gull and the board itself are still reported");
+        r = new VisualResult { Findings = [F("extra", badge)] };
+        VisualCompare.ApplyAccepted(r, [new VisualAccepted { scene = "Other_*", @object = "*", kinds = ["extra"] }]);
+        Check(r.Findings.Count == 1, "visual: an entry for another scene accepts nothing");
     }
 
     private static void Files() {

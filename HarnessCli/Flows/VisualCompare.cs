@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Text.RegularExpressions;
 using SSMPTestHarness.Shared;
 
 namespace HarnessCli.Flows;
@@ -23,6 +24,10 @@ internal sealed class VisualConfig {
     /// <summary>A tile differs when the mean difference of its cells (luminance 0..255) is above this.</summary>
     public double TileTol = 18;
     public double HeroRadius = 2.5;
+    /// <summary>Vertical limit for slow things, all levels: water height is synced and moves only about one unit.</summary>
+    public double HeightTol = 0.5;
+    /// <summary>Scenery: only clearly elsewhere, and only standing for at least this long counts as frozen.</summary>
+    public double SceneryPosTol = 2, SceneryStillSec = 5;
     /// <summary>Frozen: one picture held longer than this times the longest hold of the side that runs (at least <see cref="AnimSec"/>).</summary>
     public double HoldFactor = 2;
     /// <summary>Moving water and the like: a tile must differ more than it changes by itself, or in its average, within this many seconds around the pair.</summary>
@@ -43,12 +48,20 @@ internal sealed class VisualFinding {
     public int PairA = -1, PairB = -1;
     public List<int> Tiles = new();
     public string? Ignored;
+    /// <summary>Every object of this difference is marked as scenery.</summary>
+    public bool Scenery;
     public string? Picture;
     /// <summary>Objects in a grouped finding (0 = not grouped).</summary>
     public int Count;
     /// <summary>Seen from the first to the last compared pair: likely there before the recording (personal state).</summary>
     public bool Whole;
     public double Seconds => (LastMs - FirstMs) / 1000.0;
+}
+
+/// <summary>One entry of data/visual-accepted.json: a difference somebody decided to live with. Only these kinds on this object.</summary>
+internal sealed class VisualAccepted {
+    public string scene = "*", @object = "", reason = "", by = "", date = "";
+    public string[] kinds = [];
 }
 
 internal sealed class VisualResult {
@@ -62,7 +75,7 @@ internal sealed class VisualResult {
 internal static class VisualCompare {
     internal const int ImgW = 320, ImgH = 180, TilesX = 16, TilesY = 9, Cell = 4;
 
-    private sealed record State(double Speed, long FirstSeen, long? LastChange, int Track);
+    private sealed record State(double Speed, double Rise, long FirstSeen, long? LastChange, int Track);
 
     /// <summary>One object of one side over time, and its unchanged stretches.</summary>
     private sealed class Anim {
@@ -73,7 +86,9 @@ internal static class VisualCompare {
 
     private sealed record Matched(int A, int B, VisualItem ItemA, VisualItem ItemB, int TrackA, int TrackB);
 
-    private sealed record Diff(string Kind, string Key, double X, double Y, string Detail);
+    private sealed record Diff(string Kind, string Key, double X, double Y, string Detail, bool Scenery = false);
+
+    internal static bool IsScenery(VisualItem i) => i.role == "scenery" && !i.key.StartsWith("entity:", StringComparison.Ordinal);
 
     private sealed class Track {
         public required Diff Last;
@@ -172,7 +187,7 @@ internal static class VisualCompare {
             var mid = t.Pairs[t.Pairs.Count / 2];
             res.Findings.Add(new VisualFinding {
                 Kind = t.Last.Kind, Key = t.Last.Key, Scene = a[mid.a].scene, Detail = t.Last.Detail, X = t.Last.X, Y = t.Last.Y,
-                FirstMs = t.FirstMs, LastMs = t.LastMs, Samples = t.Pairs.Count, PairA = mid.a, PairB = mid.b
+                FirstMs = t.FirstMs, LastMs = t.LastMs, Samples = t.Pairs.Count, PairA = mid.a, PairB = mid.b, Scenery = t.Last.Scenery
             });
         }
 
@@ -190,6 +205,18 @@ internal static class VisualCompare {
                 (f.Kind == "tiles" ? g.Tiles.Intersect(f.Tiles).Count() * 2 >= f.Tiles.Count : Math.Sqrt(Sq(g.X - f.X) + Sq(g.Y - f.Y)) <= cfg.TrackDist));
             if (!hit) continue;
             f.Ignored = "also in the baseline " + name;
+            res.Findings.Remove(f);
+            res.Ignored.Add(f);
+        }
+    }
+
+    /// <summary>Moves accepted differences into the ignored section, with the reason. Call before <see cref="Group"/>.</summary>
+    public static void ApplyAccepted(VisualResult res, IReadOnlyList<VisualAccepted> accepted) {
+        static bool Wild(string pattern, string text) => Regex.IsMatch(text, "^" + Regex.Escape(pattern).Replace("\\*", ".*") + "$");
+        foreach (var f in res.Findings.ToList()) {
+            var hit = accepted.FirstOrDefault(e => e.kinds.Contains(f.Kind) && Wild(e.scene, f.Scene) && Wild(e.@object, f.Key));
+            if (hit == null) continue;
+            f.Ignored = $"accepted: {hit.reason} ({hit.by}, {hit.date})";
             res.Findings.Remove(f);
             res.Ignored.Add(f);
         }
@@ -262,13 +289,14 @@ internal static class VisualCompare {
             var cur = new Dictionary<VisualItem, State>(ReferenceEqualityComparer.Instance);
             var prev = i > 0 && list[i - 1].scene == list[i].scene && list[i].t - list[i - 1].t <= cfg.GapSec * 1000 ? list[i - 1] : null;
             var matched = prev == null ? [] : Match(list[i].items, prev.items, cfg.TrackDist);
-            foreach (var it in list[i].items) cur[it] = new State(0, list[i].t, null, -1);
+            foreach (var it in list[i].items) cur[it] = new State(0, 0, list[i].t, null, -1);
             foreach (var (now, before) in matched) {
                 if (now == null || before == null) continue;
                 var p = res[i - 1][before];
                 var dt = (list[i].t - prev!.t) / 1000.0;
                 var speed = dt > 0.05 ? Math.Min(cfg.SpeedCap, Math.Sqrt(Sq(now.x - before.x) + Sq(now.y - before.y)) / dt) : p.Speed;
-                cur[now] = new State(speed, p.FirstSeen, Picture(now) != Picture(before) ? list[i].t : p.LastChange, p.Track);
+                var rise = dt > 0.05 ? Math.Min(cfg.SpeedCap, Math.Abs(now.y - before.y) / dt) : p.Rise;
+                cur[now] = new State(speed, rise, p.FirstSeen, Picture(now) != Picture(before) ? list[i].t : p.LastChange, p.Track);
             }
 
             foreach (var it in list[i].items) if (cur[it].Track < 0) cur[it] = cur[it] with { Track = tracks++ };
@@ -327,27 +355,32 @@ internal static class VisualCompare {
                 if (capped || one.a < 0.05 || !Both(one)) continue;
                 var where = $"at ({F(one.x)}, {F(one.y)}, z {F(one.z)}){(one.sprite != null ? " sprite " + one.sprite : "")}";
                 var kind = (one.kind == "p" ? "particles-" : "") + (h != null ? "missing" : "extra");
-                res.Add(new(kind, one.key, one.x, one.y, h != null ? $"on the host {where}, not on the client" : $"on the client {where}, not on the host"));
+                res.Add(new(kind, one.key, one.x, one.y, h != null ? $"on the host {where}, not on the client" : $"on the client {where}, not on the host", IsScenery(one)));
                 continue;
             }
 
             if (h.kind == "p" || (!Both(h) && !Both(c))) continue;
             var x = sa[h];
             var y = sb[c];
-            var allow = cfg.PosTol + cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
+            var scenery = IsScenery(h) && IsScenery(c);
+            var lag = cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
+            var allow = (scenery ? cfg.SceneryPosTol : cfg.PosTol) + lag;
+            void Add(string kind, string detail) => res.Add(new(kind, h.key, h.x, h.y, detail, scenery));
             var dist = Math.Sqrt(Sq(h.x - c.x) + Sq(h.y - c.y));
             var follows = apart && Math.Sqrt(Sq(c.x - h.x - camX) + Sq(c.y - h.y - camY)) <= cfg.FollowTol + cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
             matched.Add(new Matched(ia, ib, h, c, x.Track, y.Track));
-            if (dist > allow && !follows) res.Add(new("elsewhere", h.key, h.x, h.y, $"host ({F(h.x)}, {F(h.y)}), client ({F(c.x)}, {F(c.y)}), {F(dist)} apart"));
-            if (Math.Abs(h.z - c.z) > cfg.ZTol) res.Add(new("z", h.key, h.x, h.y, $"z host {F(h.z)}, client {F(c.z)}"));
-            if (Math.Abs(h.a - c.a) > cfg.AlphaTol) res.Add(new("alpha", h.key, h.x, h.y, $"alpha host {F(h.a)}, client {F(c.a)}"));
-            if (Math.Sign(h.sx) != Math.Sign(c.sx) || Math.Sign(h.sy) != Math.Sign(c.sy)) res.Add(new("flip", h.key, h.x, h.y, $"facing: host scale ({F(h.sx)}, {F(h.sy)}), client ({F(c.sx)}, {F(c.sy)})"));
-            else if (Ratio(h.sx, c.sx) > cfg.ScaleRatio || Ratio(h.sy, c.sy) > cfg.ScaleRatio) res.Add(new("scale", h.key, h.x, h.y, $"scale host ({F(h.sx)}, {F(h.sy)}), client ({F(c.sx)}, {F(c.sy)})"));
+            if ((dist > allow || Math.Abs(h.y - c.y) > cfg.HeightTol + cfg.SpeedFactor * Math.Max(0, Math.Max(x.Rise, y.Rise) - 1)) && !follows) Add("elsewhere", $"host ({F(h.x)}, {F(h.y)}), client ({F(c.x)}, {F(c.y)}), {F(dist)} apart");
+            if (Math.Abs(h.z - c.z) > cfg.ZTol) Add("z", $"z host {F(h.z)}, client {F(c.z)}");
+            // for scenery only presence, place, depth and standing still (see Frozen) count
+            if (scenery) continue;
+            if (Math.Abs(h.a - c.a) > cfg.AlphaTol) Add("alpha", $"alpha host {F(h.a)}, client {F(c.a)}");
+            if (Math.Sign(h.sx) != Math.Sign(c.sx) || Math.Sign(h.sy) != Math.Sign(c.sy)) Add("flip", $"facing: host scale ({F(h.sx)}, {F(h.sy)}), client ({F(c.sx)}, {F(c.sy)})");
+            else if (Ratio(h.sx, c.sx) > cfg.ScaleRatio || Ratio(h.sy, c.sy) > cfg.ScaleRatio) Add("scale", $"scale host ({F(h.sx)}, {F(h.sy)}), client ({F(c.sx)}, {F(c.sy)})");
             // Animation phases differ between games, so frames are never compared directly (a standing one: see Frozen)
             var still = (long) (cfg.AnimSec * 1000);
             bool Still(State s, long t) => t - (s.LastChange ?? s.FirstSeen) >= still;
             // an animator clip whose loop matches the sample rate looks still: only its name counts, never the frame
-            if (Still(x, a.t) && Still(y, b.t) && (h.clip != c.clip || (h.clip == null && h.sprite != c.sprite))) res.Add(new("sprite", h.key, h.x, h.y, $"host shows {Picture(h)}, client {Picture(c)}"));
+            if (Still(x, a.t) && Still(y, b.t) && (h.clip != c.clip || (h.clip == null && h.sprite != c.sprite))) Add("sprite", $"host shows {Picture(h)}, client {Picture(c)}");
         }
 
         return res;
@@ -391,8 +424,10 @@ internal static class VisualCompare {
                 if (!mine.TryGetValue(group.Key, out var x)) continue;
                 var partners = group.Select(m => standsHost ? m.TrackB : m.TrackA).Distinct().Where(other.ContainsKey).Select(id => other[id]).ToList();
                 if (partners.Count == 0) continue;
-                var need = Math.Max(cfg.AnimSec, cfg.HoldFactor * partners.Max(p => p.LongestSec));
+                var rest = partners.Max(p => p.LongestSec);
                 foreach (var (from, to) in x.Runs) {
+                    var scenery = group.All(m => IsScenery(m.ItemA) && IsScenery(m.ItemB));
+                    var need = Math.Max(scenery ? cfg.SceneryStillSec : cfg.AnimSec, cfg.HoldFactor * rest);
                     long start = x.Seen[from].t, end = x.Seen[to].t;
                     if ((end - start) / 1000.0 < need) continue;
                     var pairs = group.Where(m => (standsHost ? m.A : m.B) >= x.Seen[from].sample && (standsHost ? m.A : m.B) <= x.Seen[to].sample).OrderBy(m => m.A).ToList();
@@ -410,8 +445,8 @@ internal static class VisualCompare {
                     var side = standsHost ? "host" : "client";
                     res.Findings.Add(new VisualFinding {
                         Kind = "frozen", Key = mid.ItemA.key, Scene = a[mid.A].scene, X = mid.ItemA.x, Y = mid.ItemA.y,
-                        Detail = $"animation stands on the {side} ({Picture(at)}) for {F((end - start) / 1000.0)} s, runs on the {(standsHost ? "client" : "host")} (longest rest there {F(need / cfg.HoldFactor)} s)",
-                        FirstMs = a[pairs[0].A].t, LastMs = a[pairs[^1].A].t, Samples = pairs.Count, PairA = mid.A, PairB = mid.B
+                        Detail = $"animation stands on the {side} ({Picture(at)}) for {F((end - start) / 1000.0)} s, runs on the {(standsHost ? "client" : "host")} (longest rest there {F(rest)} s)",
+                        FirstMs = a[pairs[0].A].t, LastMs = a[pairs[^1].A].t, Samples = pairs.Count, PairA = mid.A, PairB = mid.B, Scenery = scenery
                     });
                 }
             }
@@ -432,7 +467,7 @@ internal static class VisualCompare {
             for (var m = 0; m < members.Count; m++)
                 for (var j = findings.Count - 1; j > i; j--) {
                     var f = findings[j];
-                    if (members.Contains(f) || f.Kind != first.Kind || f.Scene != first.Scene || f.Ignored != first.Ignored || Top(f.Key) != Top(first.Key)) continue;
+                    if (members.Contains(f) || f.Kind != first.Kind || f.Scene != first.Scene || f.Ignored != first.Ignored || f.Scenery != first.Scenery || Top(f.Key) != Top(first.Key)) continue;
                     if (Math.Abs(f.FirstMs - first.FirstMs) > window || Math.Abs(f.LastMs - first.LastMs) > window) continue;
                     if (Math.Sqrt(Sq(f.X - members[m].X) + Sq(f.Y - members[m].Y)) <= cfg.GroupDist) members.Add(f);
                 }

@@ -1,0 +1,3 @@
+[
+  { "scene": "*", "object": "*Quest_Board*/wishwall/*", "kinds": ["missing", "extra"], "reason": "quests are personal", "by": "user", "date": "2026-12-22" }
+]
