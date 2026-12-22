@@ -776,6 +776,8 @@ The run folder (`visual-<time>` under the reports folder, or `--out`) holds `hos
 
 Plugin commands: `visual/record` (`action=start|stop|status`, `hz=2`, `seconds=60`, `image`, `list`, `maxMinutes=30`; status reports the cost per sample and per frame), `visual/read` (`since`, `limit=4`), and the experimental `visual/view` (`x`, `y`, `zoom`, refused without `experimental=true`; not used by the check).
 
+Recording cost: no sample should take over 8 ms. What costs much only once (textures, settings, names and levels of the room's objects) is done over several frames before the first sample and again after a room change, and is reported apart: `startMsMax`. `visual-check` prints each side's figures when it stops (also `visual/record action=status`): `sampleMsMean`/`Max`, `samplesOver8ms` and how many of those had a garbage collection, `readbackMsMax`, `readMsMax` (packing one sample for `visual/read`), and whole frames of the game `gameFrameMsMaxStart` (first 3 s) and `gameFrameMsMax`.
+
 ## Late-entry room diff (`harness room-diff`, `harness late-entry`)
 
 A one-time event (boss intro, phase change) changes the room only for players who are there at that moment. `room-diff` finds what a player who came LATE is missing, by comparing the

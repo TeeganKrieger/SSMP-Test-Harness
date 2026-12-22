@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
 using SSMPTestHarness.Shared;
@@ -21,7 +22,7 @@ namespace SSMPTestHarness.Game;
 /// </summary>
 internal sealed class VisualCommands {
     private const int ImgW = 320, ImgH = 180, MaxItems = 1500, UiLayer = 5;
-    private const float ViewMargin = 2f;
+    private const float ViewMargin = 2f, SliceMs = 3f, LimitMs = 8f, StartSeconds = 3f;
 
     private sealed class Entry {
         public VisualSample Sample = new();
@@ -35,6 +36,15 @@ internal sealed class VisualCommands {
     private readonly Queue<Entry> _ring = new();
     private readonly Dictionary<int, (Transform? parent, string key)> _keys = new();
     private readonly Dictionary<int, (Transform? parent, string role)> _roles = new();
+    // caches and buffers so that a sample allocates and looks up little: a garbage collection in the middle of one shows as a slow sample
+    private readonly Dictionary<int, bool> _matters = new(), _remote = new();
+    private readonly Dictionary<int, string> _names = new();
+    private readonly List<(float dist, VisualItem item)> _found = new();
+    private readonly Stack<byte[]> _pool = new();
+    private readonly MemoryStream _packed = new();
+    private double _startMsMax, _readMsMax, _readbackMsMax, _frameMaxStart, _frameMax;
+    private int _slow, _slowWithGc, _gcStart, _gcs, _warmups;
+    private float _startedAt;
     private Coroutine? _loop;
     private VisualGrabber? _grabber;
     private RenderTexture? _half, _small;
@@ -74,6 +84,11 @@ internal sealed class VisualCommands {
             _capacity = Mathf.CeilToInt(hz * seconds);
             _samples = _errors = 0;
             _totalMs = _maxMs = 0;
+            _startMsMax = _readMsMax = _readbackMsMax = _frameMaxStart = _frameMax = 0;
+            _slow = _slowWithGc = _warmups = 0;
+            _gcStart = GC.CollectionCount(0);
+            _startedAt = Time.realtimeSinceStartup;
+            _keyScene = "";
             _lastError = null;
             _startFrame = Time.frameCount;
             _loop = _plugin.StartCoroutine(Loop(1f / hz, image, list, Mathf.Clamp(req.Float("maxMinutes") ?? 30f, 1f, 240f) * 60f));
@@ -84,7 +99,12 @@ internal sealed class VisualCommands {
         return new JObject {
             ["recording"] = _loop != null, ["buffered"] = _ring.Count, ["latestSeq"] = _seq, ["samples"] = _samples, ["errors"] = _errors, ["lastError"] = _lastError,
             ["sampleMsMean"] = _samples > 0 ? Math.Round(_totalMs / _samples, 2) : 0, ["sampleMsMax"] = Math.Round(_maxMs, 2),
-            ["frameMsMean"] = frames > 0 ? Math.Round(_totalMs / frames, 3) : 0, ["asyncReadback"] = SystemInfo.supportsAsyncGPUReadback
+            ["frameMsMean"] = frames > 0 ? Math.Round(_totalMs / frames, 3) : 0, ["asyncReadback"] = SystemInfo.supportsAsyncGPUReadback,
+            // start-up work (caches, textures; also after a room change) is not part of sampleMs
+            ["startMsMax"] = Math.Round(_startMsMax, 2), ["warmups"] = _warmups, ["samplesOver8ms"] = _slow, ["samplesOver8msWithGc"] = _slowWithGc,
+            ["gcs"] = _loop != null ? GC.CollectionCount(0) - _gcStart : _gcs, ["readbackMsMax"] = Math.Round(_readbackMsMax, 2), ["readMsMax"] = Math.Round(_readMsMax, 2),
+            // whole frames of the game, whatever made them long: in the first 3 s of the recording and after
+            ["gameFrameMsMaxStart"] = Math.Round(_frameMaxStart, 1), ["gameFrameMsMax"] = Math.Round(_frameMax, 1)
         };
     }
 
@@ -93,6 +113,7 @@ internal sealed class VisualCommands {
         _plugin.StopCoroutine(_loop);
         _loop = null;
         _frames = Time.frameCount - _startFrame;
+        _gcs = GC.CollectionCount(0) - _gcStart;
         if (_grabber != null) _grabber.enabled = false;
     }
 
@@ -100,7 +121,21 @@ internal sealed class VisualCommands {
         var next = Time.realtimeSinceStartup;
         var end = next + maxSeconds;
         var endOfFrame = new WaitForEndOfFrame();
+        var moving = false;
         while (Time.realtimeSinceStartup < end) {
+            FrameTime();
+            var gm = GameManager.UnsafeInstance;
+            var transition = gm != null && gm.IsInSceneTransition;
+            // a new room, or a room that has just finished loading: fill the caches over several frames before the next sample
+            if (list && (GameCommands.CurrentScene() != _keyScene || (moving && !transition))) {
+                var warm = WarmUp(image);
+                while (warm.MoveNext()) {
+                    yield return warm.Current;
+                    FrameTime();
+                }
+            }
+
+            moving = transition;
             if (Time.realtimeSinceStartup < next) {
                 yield return null;
                 continue;
@@ -122,6 +157,99 @@ internal sealed class VisualCommands {
 
         _frames = Time.frameCount - _startFrame;
         _loop = null;
+    }
+
+    private void FrameTime() {
+        // the frame that just ended; the first one after "start" began before the recording
+        var ms = Time.unscaledDeltaTime * 1000.0;
+        if (Time.realtimeSinceStartup - _startedAt < StartSeconds) _frameMaxStart = Math.Max(_frameMaxStart, ms);
+        else _frameMax = Math.Max(_frameMax, ms);
+    }
+
+    private void Started(Stopwatch watch) => _startMsMax = Math.Max(_startMsMax, watch.Elapsed.TotalMilliseconds);
+
+    /// <summary>
+    /// Everything that costs much only the first time, one step per frame: textures and the grabber, one picture, the settings, then the names and
+    /// levels of what is drawn, in slices. Records nothing.
+    /// </summary>
+    private IEnumerator WarmUp(bool image) {
+        _warmups++;
+        var watch = Stopwatch.StartNew();
+        Rekey(GameCommands.CurrentScene());
+        if (image) {
+            var armed = false;
+            Guard(() => armed = Arm());
+            Started(watch);
+            yield return new WaitForEndOfFrame();
+            watch.Restart();
+            Guard(() => {
+                if (armed && _grabber != null && _grabber.Done) Readback(new Entry());
+                if (_grabber != null) _grabber.enabled = false;
+            });
+            Started(watch);
+            yield return null;
+        }
+
+        watch.Restart();
+        Guard(() => {
+            var cams = GameCameras.SilentInstance;
+            var hero = HeroController.UnsafeInstance;
+            ReadSettings(new VisualSample(), cams, cams != null ? cams.mainCamera : null, hero);
+        });
+        Started(watch);
+        yield return null;
+
+        watch.Restart();
+        Renderer[] renderers = Array.Empty<Renderer>();
+        var entities = new Dictionary<GameObject, (ushort id, string role, string type)>();
+        Guard(() => {
+            renderers = Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None);
+            if (_plugin.Ssmp.Present) entities = _plugin.Ssmp.EntityMap();
+        });
+        foreach (var r in renderers) {
+            if (watch.Elapsed.TotalMilliseconds >= SliceMs) {
+                Started(watch);
+                yield return null;
+                watch.Restart();
+            }
+
+            // destroyed while the warm-up was under way
+            if (r == null || !r.enabled || r.gameObject.layer == UiLayer) continue;
+            Guard(() => {
+                var t = r.transform;
+                if (RemotePlayer(t)) return;
+                var key = Key(t, entities);
+                if (!key.StartsWith("entity:", StringComparison.Ordinal)) Role(t);
+                if (r is not ParticleSystemRenderer) Describe(new VisualItem(), r, t);
+            });
+        }
+
+        Started(watch);
+    }
+
+    private void Rekey(string scene) {
+        if (scene == _keyScene) return;
+        _keys.Clear();
+        _roles.Clear();
+        _matters.Clear();
+        _remote.Clear();
+        _names.Clear();
+        _keyScene = scene;
+    }
+
+    /// <summary>SSMP's remote players with their name tags and effects.</summary>
+    private bool RemotePlayer(Transform t) {
+        var root = t.root;
+        var id = root.GetInstanceID();
+        // the name allocates, once per root
+        if (!_remote.TryGetValue(id, out var remote)) _remote[id] = remote = root.name.StartsWith("Player Container", StringComparison.Ordinal);
+        return remote;
+    }
+
+    private string Name(Object o) {
+        var id = o.GetInstanceID();
+        if (!_names.TryGetValue(id, out var name)) _names[id] = name = o.name;
+        return name;
     }
 
     private void Guard(Action a) {
@@ -153,6 +281,7 @@ internal sealed class VisualCommands {
     }
 
     private void Take(bool list, bool armed, Stopwatch watch) {
+        var gc = GC.CollectionCount(0);
         var gm = GameManager.UnsafeInstance;
         var cams = GameCameras.SilentInstance;
         var cam = cams != null ? cams.mainCamera : null;
@@ -184,8 +313,13 @@ internal sealed class VisualCommands {
         _samples++;
         _totalMs += s.costMs;
         _maxMs = Math.Max(_maxMs, s.costMs);
+        if (s.costMs > LimitMs) {
+            _slow++;
+            if (GC.CollectionCount(0) != gc) _slowWithGc++;
+        }
+
         _ring.Enqueue(entry);
-        while (_ring.Count > _capacity) _ring.Dequeue();
+        while (_ring.Count > _capacity) Recycle(_ring.Dequeue());
     }
 
     private static double R(float v) => Math.Round(v, 3);
@@ -267,14 +401,10 @@ internal sealed class VisualCommands {
     }
 
     private void Collect(VisualSample s, Transform? hero) {
-        if (s.scene != _keyScene) {
-            _keys.Clear();
-            _roles.Clear();
-            _keyScene = s.scene;
-        }
-
+        Rekey(s.scene);
         var entities = _plugin.Ssmp.Present ? _plugin.Ssmp.EntityMap() : new Dictionary<GameObject, (ushort id, string role, string type)>();
-        var found = new List<(float dist, VisualItem item)>();
+        var found = _found;
+        found.Clear();
         foreach (var r in Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None)) {
             if (!r.enabled) continue;
             var particles = r is ParticleSystemRenderer;
@@ -295,8 +425,7 @@ internal sealed class VisualCommands {
             }
 
             if (hero != null && t.IsChildOf(hero)) continue;
-            // SSMP's remote players with their name tags and effects
-            if (t.root.name.StartsWith("Player Container", StringComparison.Ordinal)) continue;
+            if (RemotePlayer(t)) continue;
 
             var item = new VisualItem {
                 key = Key(t, entities), kind = particles ? "p" : "s",
@@ -327,17 +456,23 @@ internal sealed class VisualCommands {
         var id = t.GetInstanceID();
         if (_roles.TryGetValue(id, out var cached) && cached.parent == t.parent) return cached.role;
         var gameplay = false;
-        for (var p = t; p != null && !gameplay; p = p.parent) gameplay = Matters(p);
+        for (var p = t; p != null && !gameplay; p = p.parent) gameplay = MattersCached(p);
         foreach (var from in new[] { t, t.parent }) {
             if (from == null) continue;
             // a container with very many children is a folder, not a prefab
             if (from.childCount > 40) continue;
-            for (var i = 0; i < from.childCount && !gameplay; i++) gameplay = Matters(from.GetChild(i));
+            for (var i = 0; i < from.childCount && !gameplay; i++) gameplay = MattersCached(from.GetChild(i));
         }
 
         var role = gameplay ? "gameplay" : "scenery";
         _roles[id] = (t.parent, role);
         return role;
+    }
+
+    private bool MattersCached(Transform t) {
+        var id = t.GetInstanceID();
+        if (!_matters.TryGetValue(id, out var m)) _matters[id] = m = Matters(t);
+        return m;
     }
 
     private static bool Matters(Transform t) {
@@ -371,12 +506,12 @@ internal sealed class VisualCommands {
         return key;
     }
 
-    private static void Describe(VisualItem item, Renderer r, Transform t) {
+    private void Describe(VisualItem item, Renderer r, Transform t) {
         var scale = t.lossyScale;
         item.sx = scale.x;
         item.sy = scale.y;
         if (r is SpriteRenderer sr) {
-            item.sprite = sr.sprite != null ? sr.sprite.name : null;
+            item.sprite = sr.sprite != null ? Name(sr.sprite) : null;
             item.a = sr.color.a;
             if (sr.flipX) item.sx = -item.sx;
             if (sr.flipY) item.sy = -item.sy;
@@ -393,7 +528,8 @@ internal sealed class VisualCommands {
         } else {
             var m = r.sharedMaterial;
             if (m != null) {
-                item.sprite = m.mainTexture != null ? m.mainTexture.name : m.name;
+                var texture = m.mainTexture;
+                item.sprite = texture != null ? Name(texture) : Name(m);
                 if (m.HasProperty("_Color")) item.a = m.color.a;
             }
         }
@@ -415,8 +551,9 @@ internal sealed class VisualCommands {
         AsyncGPUReadback.Request(_small, 0, TextureFormat.RGBA32, result => {
             entry.Pending = false;
             if (result.hasError) return;
+            var watch = Stopwatch.StartNew();
             NativeArray<byte> data = result.GetData<byte>();
-            var rgb = new byte[ImgW * ImgH * 3];
+            var rgb = _pool.Count > 0 ? _pool.Pop() : new byte[ImgW * ImgH * 3];
             for (var i = 0; i < ImgW * ImgH; i++) {
                 rgb[i * 3] = data[i * 4];
                 rgb[i * 3 + 1] = data[i * 4 + 1];
@@ -424,6 +561,7 @@ internal sealed class VisualCommands {
             }
 
             entry.Rgb = rgb;
+            _readbackMsMax = Math.Max(_readbackMsMax, watch.Elapsed.TotalMilliseconds);
         });
     }
 
@@ -441,10 +579,16 @@ internal sealed class VisualCommands {
         }
     }
 
-    private static string Pack(byte[] rgb) {
-        using var ms = new MemoryStream();
-        using (var z = new DeflateStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(rgb, 0, rgb.Length);
-        return Convert.ToBase64String(ms.ToArray());
+    private string Pack(byte[] rgb) {
+        _packed.SetLength(0);
+        using (var z = new DeflateStream(_packed, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(rgb, 0, rgb.Length);
+        return Convert.ToBase64String(_packed.GetBuffer(), 0, (int) _packed.Length);
+    }
+
+    /// <summary>The picture's buffer goes back into use; a sample asked for a second time then comes without its picture.</summary>
+    private void Recycle(Entry e) {
+        if (e.Rgb != null && e.Rgb.Length == ImgW * ImgH * 3) _pool.Push(e.Rgb);
+        e.Rgb = null;
     }
 
     private IEnumerator Read(CommandRequest req) {
@@ -464,9 +608,13 @@ internal sealed class VisualCommands {
             // keep the order: an image still on its way holds back the samples after it (given up after 2 s)
             if (e.Pending && Time.realtimeSinceStartup - e.Made < 2f) break;
             if (samples.Count == 0) lost = e.Sample.seq - since - 1;
+            var watch = Stopwatch.StartNew();
             if (e.Rgb != null) e.Sample.img = Pack(e.Rgb);
-            samples.Add(JObject.FromObject(e.Sample));
+            // written once, as text: a token tree of a thousand items is many thousand objects
+            samples.Add(new JRaw(JsonConvert.SerializeObject(e.Sample)));
             e.Sample.img = null;
+            Recycle(e);
+            _readMsMax = Math.Max(_readMsMax, watch.Elapsed.TotalMilliseconds);
             last = e.Sample.seq;
             yield return null; // one sample per frame: packing several at once would hitch
         }
