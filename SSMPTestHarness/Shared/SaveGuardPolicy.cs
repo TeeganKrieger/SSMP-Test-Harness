@@ -15,7 +15,7 @@ namespace SSMPTestHarness.Shared;
 public static class SaveGuardPolicy {
     /// <summary>Commands that can load/start/write/overwrite a save slot when run (or whose args can request it).</summary>
     private static readonly string[] SaveTouching = [
-        "save/load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo",
+        "saves/swap-test", "save/load", "ssmp/host", "ssmp/connect", "playerdata/set", "playerdata/restore", "playerdata/undo",
         "scenedata/set", "scenedata/restore", "tools/equip", "tools/unlock", "crest/equip", "quest/set", "quest/restore"
     ];
 

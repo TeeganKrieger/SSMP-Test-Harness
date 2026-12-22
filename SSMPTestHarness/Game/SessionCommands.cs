@@ -133,6 +133,11 @@ internal sealed class SessionCommands {
             "List the backups of the default (single-player) saves (kept outside the save folder), newest first. " +
             "There is no restore command: copy files back by hand.",
             _ => Backups());
+        d.Register("saves/swap-test",
+            "Proof that a save stays in the folder it was started in: in game with the multiplayer folder active, starts a real " +
+            "save with a restore point, points the game to an EMPTY SCRATCH folder outside all saves while the save is in " +
+            "flight, and reports where each file went. Never uses the default folder. Args: seconds=4.",
+            SwapTest);
         d.Register("saves/hash",
             "Save files of a folder with size, mtime (UTC) and SHA-256, hashed off the main thread. Args: folder=default|" +
             "multiplayer (default: the game's unswapped save folder without SSMP's 'ssmp' subfolder; multiplayer: SSMP's " +
@@ -174,6 +179,44 @@ internal sealed class SessionCommands {
         }
 
         return (def, mp);
+    }
+
+    private IEnumerator SwapTest(CommandRequest req) {
+        SaveGuard.Require(_plugin.Ssmp, req);
+        var gm = global::GameManager.SilentInstance;
+        if (Platform.Current is not DesktopPlatform platform || gm == null || gm.GameState != GlobalEnums.GameState.PLAYING) {
+            throw new HarnessException("bad_state", "saves/swap-test needs a loaded game on the desktop platform");
+        }
+
+        var dir = platform.saveDirPath;
+        var handler = platform.desktopSaveRestoreHandler;
+        var scratch = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ssmp-harness",
+            "swap-test", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff"));
+        Directory.CreateDirectory(scratch);
+        var before = HashDir(dir, null);
+        bool? done = null;
+        try {
+            gm.SaveGame(gm.profileID, ok => done = ok, true, AutoSaveName.NONE);
+            // Same frame: nothing can have been written yet, the save is serialized on another thread first
+            platform.saveDirPath = scratch;
+            platform.desktopSaveRestoreHandler = new DesktopSaveRestoreHandler(scratch);
+            var end = Time.realtimeSinceStartup + Mathf.Clamp(req.Float("seconds") ?? 4f, 1f, 20f);
+            while (Time.realtimeSinceStartup < end) yield return null;
+        } finally {
+            platform.saveDirPath = dir;
+            platform.desktopSaveRestoreHandler = handler;
+        }
+
+        var strays = HashDir(scratch, null);
+        var old = ((JArray) before["files"]!).ToDictionary(f => (string) f["name"]!, f => (string?) f["mtime"]);
+        var written = new JArray(((JArray) HashDir(dir, null)["files"]!)
+            .Where(f => !old.TryGetValue((string) f["name"]!, out var m) || m != (string?) f["mtime"]).Select(f => f["name"]!));
+        var slot = $"user{gm.profileID}.dat";
+        req.Result = new JObject {
+            ["passed"] = ((JArray) strays["files"]!).Count == 0 && written.Any(n => (string?) n == slot),
+            ["slot"] = gm.profileID, ["saveCallback"] = done, ["originDir"] = dir, ["scratchDir"] = scratch,
+            ["writtenToOrigin"] = written, ["writtenToScratch"] = strays["files"]
+        };
     }
 
     private IEnumerator Hash(CommandRequest req) {
