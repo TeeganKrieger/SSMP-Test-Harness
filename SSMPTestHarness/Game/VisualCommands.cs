@@ -1,0 +1,425 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using Newtonsoft.Json.Linq;
+using SSMPTestHarness.Core;
+using SSMPTestHarness.Shared;
+using Unity.Collections;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
+
+namespace SSMPTestHarness.Game;
+
+/// <summary>
+/// visual/record, visual/read, visual/view: keeps samples of what this game draws for `harness visual-check` (format: <see cref="VisualSample"/>). Read-only for the game.
+/// </summary>
+internal sealed class VisualCommands {
+    private const int ImgW = 320, ImgH = 180, MaxItems = 1500, UiLayer = 5;
+    private const float ViewMargin = 2f;
+
+    private sealed class Entry {
+        public VisualSample Sample = new();
+        public byte[]? Rgb;
+        public bool Pending;
+        public float Made;
+    }
+
+    private readonly HarnessPlugin _plugin;
+    private readonly System.Random _random = new();
+    private readonly Queue<Entry> _ring = new();
+    private readonly Dictionary<int, (Transform? parent, string key)> _keys = new();
+    private Coroutine? _loop;
+    private VisualGrabber? _grabber;
+    private RenderTexture? _half, _small;
+    private string _keyScene = "";
+    private long _seq;
+    private int _capacity = 120, _startFrame, _frames, _samples, _errors;
+    private double _totalMs, _maxMs;
+    private string? _lastError;
+
+    public VisualCommands(HarnessPlugin plugin) {
+        _plugin = plugin;
+    }
+
+    public void Register(CommandDispatcher d) {
+        d.RegisterSync("visual/record",
+            "Record what this game draws, for `harness visual-check`. Args: action=start|stop|status, hz=2, seconds=60 (ring buffer), image=true (320x180, without HUD " +
+            "and overlay), list=true (visible renderers), maxMinutes=30 (stops by itself). status reports the main thread cost per sample and per frame.",
+            Record);
+        d.Register("visual/read",
+            "Samples recorded after since. Args: since=0, limit=4. Returns samples, lastSeq (pass as since), latestSeq, more, lost (dropped from the ring before being read).",
+            Read);
+        d.Register("visual/view",
+            "EXPERIMENTAL, refused unless experimental=true: one extra off-screen render from another camera position. Args: x, y, zoom? (zoom factor as in a sample). " +
+            "No post effects, and the blurred background is still the real camera's. Returns img (as in a sample).",
+            View);
+    }
+
+    private JToken Record(CommandRequest req) {
+        var action = req.Str("action") ?? "status";
+        if (action == "start") {
+            var hz = Mathf.Clamp(req.Float("hz") ?? 2f, 0.2f, 10f);
+            var seconds = Mathf.Clamp(req.Float("seconds") ?? 60f, 5f, 600f);
+            var image = req.Bool("image") ?? true;
+            var list = req.Bool("list") ?? true;
+            StopLoop();
+            _ring.Clear();
+            _capacity = Mathf.CeilToInt(hz * seconds);
+            _samples = _errors = 0;
+            _totalMs = _maxMs = 0;
+            _lastError = null;
+            _startFrame = Time.frameCount;
+            _loop = _plugin.StartCoroutine(Loop(1f / hz, image, list, Mathf.Clamp(req.Float("maxMinutes") ?? 30f, 1f, 240f) * 60f));
+        } else if (action == "stop") StopLoop();
+        else if (action != "status") throw new HarnessException("bad_args", "action must be start, stop or status");
+
+        var frames = _loop != null ? Time.frameCount - _startFrame : _frames;
+        return new JObject {
+            ["recording"] = _loop != null, ["buffered"] = _ring.Count, ["latestSeq"] = _seq, ["samples"] = _samples, ["errors"] = _errors, ["lastError"] = _lastError,
+            ["sampleMsMean"] = _samples > 0 ? Math.Round(_totalMs / _samples, 2) : 0, ["sampleMsMax"] = Math.Round(_maxMs, 2),
+            ["frameMsMean"] = frames > 0 ? Math.Round(_totalMs / frames, 3) : 0, ["asyncReadback"] = SystemInfo.supportsAsyncGPUReadback
+        };
+    }
+
+    private void StopLoop() {
+        if (_loop == null) return;
+        _plugin.StopCoroutine(_loop);
+        _loop = null;
+        _frames = Time.frameCount - _startFrame;
+        if (_grabber != null) _grabber.enabled = false;
+    }
+
+    private IEnumerator Loop(float interval, bool image, bool list, float maxSeconds) {
+        var next = Time.realtimeSinceStartup;
+        var end = next + maxSeconds;
+        var endOfFrame = new WaitForEndOfFrame();
+        while (Time.realtimeSinceStartup < end) {
+            if (Time.realtimeSinceStartup < next) {
+                yield return null;
+                continue;
+            }
+
+            // uneven on purpose: an animation whose loop matches a fixed interval would always be caught at one frame
+            var step = interval * (0.85f + 0.3f * (float) _random.NextDouble());
+            next = Mathf.Max(next + step, Time.realtimeSinceStartup + step / 2);
+            var watch = Stopwatch.StartNew();
+            var armed = false;
+            if (image) Guard(() => armed = Arm());
+            watch.Stop();
+            yield return endOfFrame; // after rendering: the list and the image are of the same frame
+            watch.Start();
+            Guard(() => Take(list, armed, watch));
+            if (_grabber != null) _grabber.enabled = false;
+            yield return null;
+        }
+
+        _frames = Time.frameCount - _startFrame;
+        _loop = null;
+    }
+
+    private void Guard(Action a) {
+        try {
+            a();
+        } catch (Exception e) {
+            _errors++;
+            if (_lastError == null) _plugin.Log.LogWarning($"visual record: {e}");
+            _lastError = $"{e.GetType().Name}: {e.Message}";
+        }
+    }
+
+    /// <summary>Lets the main camera copy this frame's picture (before HUD camera and overlay draw).</summary>
+    private bool Arm() {
+        var cam = GameCameras.SilentInstance?.mainCamera;
+        if (cam == null || !cam.isActiveAndEnabled) return false;
+        if (_grabber == null || _grabber.gameObject != cam.gameObject) {
+            if (_grabber != null) Object.Destroy(_grabber);
+            _grabber = cam.gameObject.AddComponent<VisualGrabber>(); // added last, so it runs after the game's image effects
+        }
+
+        if (_half == null) _half = new RenderTexture(ImgW * 2, ImgH * 2, 0, RenderTextureFormat.ARGB32);
+        if (_small == null) _small = new RenderTexture(ImgW, ImgH, 0, RenderTextureFormat.ARGB32);
+        _grabber.Half = _half;
+        _grabber.Small = _small;
+        _grabber.Done = false;
+        _grabber.enabled = true;
+        return true;
+    }
+
+    private void Take(bool list, bool armed, Stopwatch watch) {
+        var gm = GameManager.UnsafeInstance;
+        var cams = GameCameras.SilentInstance;
+        var cam = cams != null ? cams.mainCamera : null;
+        var hero = HeroController.UnsafeInstance;
+        var s = new VisualSample {
+            seq = _seq + 1, t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), scene = GameCommands.CurrentScene(),
+            gameState = gm != null ? gm.GameState.ToString() : "", transition = gm != null && gm.IsInSceneTransition,
+            heroControl = hero != null && hero.acceptingInput && !hero.controlReqlinquished,
+            fade = gm != null ? Math.Round(ScreenFaderUtils.GetColour().a, 3) : 0
+        };
+        if (cam != null) {
+            var p = cam.transform.position;
+            s.camX = R(p.x); s.camY = R(p.y); s.camZ = R(p.z);
+            s.fov = R(cam.fieldOfView); s.aspect = Math.Round(cam.aspect, 4);
+            if (cams!.tk2dCam != null) s.zoom = R(cams.tk2dCam.ZoomFactor);
+        }
+
+        if (hero != null) s.heroes.Add(new VisualHero { name = "local", x = R(hero.transform.position.x), y = R(hero.transform.position.y) });
+        AddRemoteHeroes(s);
+        if (list && cam != null) Collect(s, hero != null ? hero.transform : null);
+
+        var entry = new Entry { Sample = s, Made = Time.realtimeSinceStartup };
+        if (armed && _grabber != null && _grabber.Done) Readback(entry);
+        watch.Stop();
+        s.costMs = Math.Round(watch.Elapsed.TotalMilliseconds, 2);
+        _seq++;
+        _samples++;
+        _totalMs += s.costMs;
+        _maxMs = Math.Max(_maxMs, s.costMs);
+        _ring.Enqueue(entry);
+        while (_ring.Count > _capacity) _ring.Dequeue();
+    }
+
+    private static double R(float v) => Math.Round(v, 3);
+
+    private void AddRemoteHeroes(VisualSample s) {
+        if (!_plugin.Ssmp.Present) return;
+        try {
+            foreach (var p in _plugin.Ssmp.Players()) {
+                if (p["position"] is { } pos && (bool?) p["active"] != false)
+                    s.heroes.Add(new VisualHero { name = (string?) p["username"] ?? "remote", x = (double) pos["x"]!, y = (double) pos["y"]! });
+            }
+        } catch (HarnessException) {
+            // SSMP not initialised
+        }
+    }
+
+    private void Collect(VisualSample s, Transform? hero) {
+        if (s.scene != _keyScene) {
+            _keys.Clear();
+            _keyScene = s.scene;
+        }
+
+        var entities = _plugin.Ssmp.Present ? _plugin.Ssmp.EntityMap() : new Dictionary<GameObject, (ushort id, string role, string type)>();
+        var found = new List<(float dist, VisualItem item)>();
+        foreach (var r in Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None)) {
+            if (!r.enabled) continue;
+            var particles = r is ParticleSystemRenderer;
+            // isVisible: drawn by some camera. A particle system without particles is not, so those are tested by place only
+            if (!particles && !r.isVisible) continue;
+            var go = r.gameObject;
+            if (go.layer == UiLayer) continue;
+            var t = r.transform;
+            var pos = t.position;
+            var bounds = r.bounds;
+            var centre = particles ? pos : bounds.center;
+            var ext = particles ? Vector3.zero : bounds.extents;
+            if (!VisualView.Contains(s, centre.x, centre.y, pos.z, ViewMargin, ext.x, ext.y)) continue;
+            ParticleSystem? system = null;
+            if (particles) {
+                system = go.GetComponent<ParticleSystem>();
+                if (system == null || !system.isPlaying || !system.emission.enabled) continue;
+            }
+
+            if (hero != null && t.IsChildOf(hero)) continue;
+            // SSMP's remote players with their name tags and effects
+            if (t.root.name.StartsWith("Player Container", StringComparison.Ordinal)) continue;
+
+            var item = new VisualItem {
+                key = Key(t, entities), kind = particles ? "p" : "s",
+                x = R(pos.x), y = R(pos.y), z = R(pos.z), cx = R(centre.x), cy = R(centre.y)
+            };
+            if (!particles) Describe(item, r, t);
+            var dx = centre.x - (float) s.camX;
+            var dy = centre.y - (float) s.camY;
+            found.Add((dx * dx + dy * dy, item));
+        }
+
+        if (found.Count > MaxItems) {
+            found.Sort((a, b) => a.dist.CompareTo(b.dist));
+            s.capped = true;
+            s.dropped = found.Count - MaxItems;
+            found.RemoveRange(MaxItems, s.dropped);
+        }
+
+        foreach (var f in found) s.items.Add(f.item);
+    }
+
+    private string Key(Transform t, Dictionary<GameObject, (ushort id, string role, string type)> entities) {
+        if (entities.Count > 0) {
+            for (var p = t; p != null; p = p.parent) {
+                if (!entities.TryGetValue(p.gameObject, out var e)) continue;
+                var rel = "";
+                for (var c = t; c != p; c = c.parent) rel = rel.Length == 0 ? c.name : c.name + "/" + rel;
+                return VisualKey.ForEntity(e.id, e.type, rel);
+            }
+        }
+
+        // names allocate, so the path is cached per object (and its parent: pooled objects move)
+        var id = t.GetInstanceID();
+        if (_keys.TryGetValue(id, out var cached) && cached.parent == t.parent) return cached.key;
+        var path = t.name;
+        for (var p = t.parent; p != null; p = p.parent) path = p.name + "/" + path;
+        var key = VisualKey.Normalize(path);
+        _keys[id] = (t.parent, key);
+        return key;
+    }
+
+    private static void Describe(VisualItem item, Renderer r, Transform t) {
+        var scale = t.lossyScale;
+        item.sx = scale.x;
+        item.sy = scale.y;
+        if (r is SpriteRenderer sr) {
+            item.sprite = sr.sprite != null ? sr.sprite.name : null;
+            item.a = sr.color.a;
+            if (sr.flipX) item.sx = -item.sx;
+            if (sr.flipY) item.sy = -item.sy;
+        } else if (r.TryGetComponent<tk2dBaseSprite>(out var tk)) {
+            var def = tk.CurrentSprite;
+            item.sprite = def?.name;
+            item.a = tk.color.a;
+            item.sx *= tk.scale.x;
+            item.sy *= tk.scale.y;
+            if (r.TryGetComponent<tk2dSpriteAnimator>(out var anim) && anim.CurrentClip != null) {
+                item.clip = anim.CurrentClip.name;
+                item.frame = anim.CurrentFrame;
+            }
+        } else {
+            var m = r.sharedMaterial;
+            if (m != null) {
+                item.sprite = m.mainTexture != null ? m.mainTexture.name : m.name;
+                if (m.HasProperty("_Color")) item.a = m.color.a;
+            }
+        }
+
+        item.a = Math.Round(item.a, 3);
+        item.sx = Math.Round(item.sx, 3);
+        item.sy = Math.Round(item.sy, 3);
+    }
+
+    private void Readback(Entry entry) {
+        entry.Sample.imgW = ImgW;
+        entry.Sample.imgH = ImgH;
+        if (!SystemInfo.supportsAsyncGPUReadback) {
+            entry.Rgb = ReadNow(_small!);
+            return;
+        }
+
+        entry.Pending = true;
+        AsyncGPUReadback.Request(_small, 0, TextureFormat.RGBA32, result => {
+            entry.Pending = false;
+            if (result.hasError) return;
+            NativeArray<byte> data = result.GetData<byte>();
+            var rgb = new byte[ImgW * ImgH * 3];
+            for (var i = 0; i < ImgW * ImgH; i++) {
+                rgb[i * 3] = data[i * 4];
+                rgb[i * 3 + 1] = data[i * 4 + 1];
+                rgb[i * 3 + 2] = data[i * 4 + 2];
+            }
+
+            entry.Rgb = rgb;
+        });
+    }
+
+    /// <summary>Stalls until the GPU is done; only for visual/view and GPUs without async readback.</summary>
+    private static byte[] ReadNow(RenderTexture rt) {
+        var prev = RenderTexture.active;
+        var tex = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
+        try {
+            RenderTexture.active = rt;
+            tex.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+            return tex.GetRawTextureData();
+        } finally {
+            RenderTexture.active = prev;
+            Object.Destroy(tex);
+        }
+    }
+
+    private static string Pack(byte[] rgb) {
+        using var ms = new MemoryStream();
+        using (var z = new DeflateStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(rgb, 0, rgb.Length);
+        return Convert.ToBase64String(ms.ToArray());
+    }
+
+    private IEnumerator Read(CommandRequest req) {
+        long since = req.Int("since") ?? 0;
+        var limit = Mathf.Clamp(req.Int("limit") ?? 4, 1, 20);
+        var samples = new JArray();
+        var last = since;
+        var more = false;
+        long lost = 0;
+        foreach (var e in _ring.ToArray()) {
+            if (e.Sample.seq <= since) continue;
+            if (samples.Count >= limit) {
+                more = true;
+                break;
+            }
+
+            // keep the order: an image still on its way holds back the samples after it (given up after 2 s)
+            if (e.Pending && Time.realtimeSinceStartup - e.Made < 2f) break;
+            if (samples.Count == 0) lost = e.Sample.seq - since - 1;
+            if (e.Rgb != null) e.Sample.img = Pack(e.Rgb);
+            samples.Add(JObject.FromObject(e.Sample));
+            e.Sample.img = null;
+            last = e.Sample.seq;
+            yield return null; // one sample per frame: packing several at once would hitch
+        }
+
+        req.Result = new JObject {
+            ["samples"] = samples, ["lastSeq"] = last, ["latestSeq"] = _seq, ["more"] = more, ["lost"] = Math.Max(0, lost), ["recording"] = _loop != null
+        };
+    }
+
+    private IEnumerator View(CommandRequest req) {
+        if (req.Bool("experimental") != true)
+            throw new HarnessException("disabled", "visual/view is experimental and off by default (experimental=true to try it)");
+        var x = req.Float("x") ?? throw new HarnessException("bad_args", "x is required");
+        var y = req.Float("y") ?? throw new HarnessException("bad_args", "y is required");
+        var zoom = req.Float("zoom");
+        yield return new WaitForEndOfFrame();
+        var cams = GameCameras.SilentInstance;
+        var main = cams != null ? cams.mainCamera : null;
+        if (main == null) throw new HarnessException("not_available", "no main camera");
+        var go = new GameObject("HarnessViewCamera");
+        var rt = RenderTexture.GetTemporary(ImgW, ImgH, 24, RenderTextureFormat.ARGB32);
+        try {
+            var cam = go.AddComponent<Camera>();
+            cam.CopyFrom(main);
+            cam.enabled = false;
+            go.transform.SetPositionAndRotation(new Vector3(x, y, main.transform.position.z), main.transform.rotation);
+            if (zoom is > 0f && cams!.tk2dCam != null)
+                cam.fieldOfView = 2f * Mathf.Rad2Deg * Mathf.Atan(Mathf.Tan(main.fieldOfView * Mathf.Deg2Rad / 2f) * cams.tk2dCam.ZoomFactor / zoom.Value);
+            cam.rect = new Rect(0, 0, 1, 1);
+            cam.targetTexture = rt;
+            cam.Render();
+            cam.targetTexture = null;
+            req.Result = new JObject {
+                ["img"] = Pack(ReadNow(rt)), ["imgW"] = ImgW, ["imgH"] = ImgH, ["camX"] = x, ["camY"] = y, ["fov"] = cam.fieldOfView,
+                ["scene"] = GameCommands.CurrentScene()
+            };
+        } finally {
+            RenderTexture.ReleaseTemporary(rt);
+            Object.Destroy(go);
+        }
+    }
+}
+
+/// <summary>On the main camera, enabled only for the frames that are sampled: copies the finished picture and passes it on unchanged.</summary>
+internal sealed class VisualGrabber : MonoBehaviour {
+    public RenderTexture? Half, Small;
+    public bool Done;
+
+    private void OnRenderImage(RenderTexture source, RenderTexture destination) {
+        if (!Done && Half != null && Small != null) {
+            // two steps, so that the small picture averages the pixels instead of picking some
+            Graphics.Blit(source, Half);
+            Graphics.Blit(Half, Small);
+            Done = true;
+        }
+
+        Graphics.Blit(source, destination);
+    }
+}

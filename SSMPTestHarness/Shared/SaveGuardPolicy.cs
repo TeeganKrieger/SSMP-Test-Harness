@@ -87,7 +87,8 @@ public static class SaveFilePolicy {
         "companion/status", "companion/stop", "crest/list", "tools/list", "display/state", "display/window", "entities",
         "fsm/dump", "fsm/list", "fsm/state", "fsm/vars", "fsm/full-snapshot", "go/find", "hero/position", "input/actions",
         "input/clear", "reflect/get", "reflect/denylist", "ssmp/status", "ssmp/players", "ssmp/disconnect",
-        "ssmp/close-menu", "menu/main", "game/force-menu", "game/quit", "ui/list", "ui/label", "ui/wait", "wait/until"
+        "ssmp/close-menu", "menu/main", "game/force-menu", "game/quit", "ui/list", "ui/label", "ui/wait", "wait/until",
+        "visual/record", "visual/read", "visual/view"
     ];
 
     public static bool IsHarmless(string command) {

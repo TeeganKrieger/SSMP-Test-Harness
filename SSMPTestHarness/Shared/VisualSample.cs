@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+
+namespace SSMPTestHarness.Shared;
+
+// Sample format of the visual sync check, written by the plugin (visual/read) and read by `harness visual-check`.
+// Plain public fields: Newtonsoft (plugin) and System.Text.Json with IncludeFields (CLI) both take the names as they are.
+
+/// <summary>One drawn thing: an enabled, visible renderer (or a playing particle system).</summary>
+public sealed class VisualItem {
+    /// <summary>Path that is equal on both games (see <see cref="VisualKey"/>); several objects may share one.</summary>
+    public string key = "";
+    /// <summary>"s" sprite or mesh, "p" playing particle system.</summary>
+    public string kind = "s";
+    /// <summary>Transform position.</summary>
+    public double x, y, z;
+    /// <summary>Centre of the renderer bounds (used for "is it inside a view").</summary>
+    public double cx, cy;
+    public string? sprite;
+    public string? clip;
+    public int frame = -1;
+    /// <summary>Colour alpha.</summary>
+    public double a = 1;
+    /// <summary>World scale, negative when flipped.</summary>
+    public double sx = 1, sy = 1;
+}
+
+public sealed class VisualHero {
+    public string name = "";
+    public double x, y;
+}
+
+/// <summary>One moment of one game.</summary>
+public sealed class VisualSample {
+    public long seq;
+    /// <summary>Wall clock, unix milliseconds UTC (the clock of the event times; all games run on one PC).</summary>
+    public long t;
+    public string scene = "";
+    public string gameState = "";
+    public bool heroControl = true;
+    public bool transition;
+    /// <summary>Main camera: position, vertical field of view in degrees (includes the zoom), width / height, zoom factor.</summary>
+    public double camX, camY, camZ, fov, aspect, zoom = 1;
+    /// <summary>Alpha of the screen fader (0 = clear).</summary>
+    public double fade;
+    /// <summary>Main thread time this sample took in the game, ms.</summary>
+    public double costMs;
+    public bool capped;
+    /// <summary>Items left out because of the cap.</summary>
+    public int dropped;
+    public List<VisualHero> heroes = new();
+    public List<VisualItem> items = new();
+    /// <summary>base64 of deflate of raw RGB, rows bottom-up; null without image.</summary>
+    public string? img;
+    public int imgW, imgH;
+}
+
+/// <summary>Names that are equal for the same object on the scene host (original) and on a scene client (copy "Name(Clone)" at scene root).</summary>
+public static class VisualKey {
+    public static string Normalize(string path) {
+        var parts = EntityLive.RemoveCloneMarkers(path).Split('/');
+        for (var i = 0; i < parts.Length; i++) parts[i] = parts[i].Trim();
+        return string.Join("/", parts);
+    }
+
+    /// <summary>An object under a synced entity: the entity id replaces everything above the entity root, so scene path and copy name do not matter.</summary>
+    public static string ForEntity(int id, string type, string relativePath) {
+        var rel = Normalize(relativePath);
+        return "entity:" + id + ":" + type + (rel.Length > 0 ? "/" + rel : "");
+    }
+}
+
+/// <summary>What the perspective camera sees at a given depth (the game looks along +z).</summary>
+public static class VisualView {
+    /// <summary>Half width and half height of the view at depth <paramref name="z"/>; false when z is behind the camera.</summary>
+    public static bool Half(VisualSample s, double z, out double halfW, out double halfH) {
+        var d = z - s.camZ;
+        halfH = d * Math.Tan(s.fov * Math.PI / 360.0);
+        halfW = halfH * s.aspect;
+        return d > 0;
+    }
+
+    /// <summary>Is the box (centre, half extents) within the view grown by <paramref name="margin"/> (negative = shrunk)?</summary>
+    public static bool Contains(VisualSample s, double cx, double cy, double z, double margin, double extX = 0, double extY = 0) {
+        if (!Half(s, z, out var hw, out var hh)) return false;
+        return Math.Abs(cx - s.camX) <= hw + margin + extX && Math.Abs(cy - s.camY) <= hh + margin + extY;
+    }
+}

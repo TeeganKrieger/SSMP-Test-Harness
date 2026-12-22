@@ -73,6 +73,10 @@ public static class Program {
               Live sync watch while people play (read-only): compares both games' enemies, deaths, hp, positions, world flags, effect/shake/title/reward
               events, errors, frame rate and hang signs; prints only differences that last; writes watch.jsonl, summary.md and summary.json under
               <reports>/watch-<time>/. Runs until Ctrl+C (or --for). See README "Watching a live session".
+          harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR]
+          harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR]
+              Compare what two games draw (object list, and images when the cameras agree); only lasting differences; writes summary.md/json and picture
+              pairs. Informational: the exit code does not depend on findings. See README "Visual sync check".
           harness watch-mark "text"
               While a watch-sync runs: note "something looked wrong now"; the state of both games around that moment is saved under <run>/marks/.
           harness saves status | ack --reason "..." | backups [instance]
@@ -119,6 +123,7 @@ public static class Program {
                 "crashes" => Crashes(args),
                 "status" => await Status(args),
                 "watch-sync" => await Flows.WatchSync.Command(args),
+                "visual-check" => await Flows.VisualCheck.Command(args),
                 "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
                 "saves" => await Saves(args),
@@ -1283,7 +1288,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "record-only", "no-image"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

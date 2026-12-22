@@ -1,0 +1,224 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+using SSMPTestHarness.Shared;
+
+namespace HarnessCli.Flows;
+
+/// <summary>
+/// `harness visual-check`: record what two games draw (plugin visual/record + visual/read), compare the recordings (<see cref="VisualCompare"/>), write the report.
+/// Informational only: the exit code does not depend on findings.
+/// </summary>
+internal static class VisualCheck {
+    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR]\n" +
+                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR]";
+
+    private static readonly JsonSerializerOptions Options = new() { IncludeFields = true };
+
+    public static async Task<int> Command(Args a) {
+        var cfg = new VisualConfig();
+        if (double.TryParse(a.Option("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d >= 0) cfg.DurationSec = d;
+        var replay = a.Option("replay");
+        if (replay != null) return Analyse(replay, a.Option("out") ?? replay, a.Option("baseline"), cfg);
+
+        var host = a.Option("host") ?? throw new UsageException(Usage);
+        var client = a.Option("client") ?? throw new UsageException(Usage);
+        if (host == client) throw new UsageException("--host and --client must be two different instances");
+        var forSec = WatchSync.ParseDuration(a.Option("for") ?? "60s");
+        if (!double.TryParse(a.Option("hz"), NumberStyles.Float, CultureInfo.InvariantCulture, out var hz) || hz <= 0) hz = 2;
+        var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"visual-{DateTime.Now:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(dir);
+        await using var backend = await Program.BackendFor(a);
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+        if (!await Record(backend, [(host, "host"), (client, "client")], dir, forSec, hz, !a.Flag("no-image"), cts.Token)) return 2;
+        File.WriteAllText(Path.Combine(dir, "meta.json"), new JsonObject { ["host"] = host, ["client"] = client, ["hz"] = hz }.ToJsonString());
+        Console.WriteLine($"recorded into {dir}");
+        return a.Flag("record-only") ? 0 : Analyse(dir, dir, a.Option("baseline"), cfg);
+    }
+
+    private static async Task<bool> Record(IHarnessBackend backend, (string inst, string file)[] sides, string dir, double forSec, double hz, bool image, CancellationToken stop) {
+        var writers = sides.Select(s => new StreamWriter(Path.Combine(dir, s.file + ".jsonl"))).ToArray();
+        var since = new long[sides.Length];
+        var count = new int[sides.Length];
+        var lost = new long[sides.Length];
+        try {
+            for (var i = 0; i < sides.Length; i++) {
+                var r = await Hx.Call(backend, sides[i].inst, "visual/record", new JsonObject { ["action"] = "start", ["hz"] = hz, ["image"] = image }, 10000);
+                if (!Hx.Ok(r)) {
+                    Console.Error.WriteLine($"visual-check: {sides[i].inst}: {Hx.Err(r)}");
+                    return false;
+                }
+
+                since[i] = Hx.Long(Hx.R(r)?["latestSeq"]) ?? 0;
+            }
+
+            var end = DateTime.UtcNow.AddSeconds(forSec);
+            var stopped = false;
+            while (true) {
+                if (!stopped && (DateTime.UtcNow >= end || stop.IsCancellationRequested)) {
+                    foreach (var s in sides) await Hx.Call(backend, s.inst, "visual/record", new JsonObject { ["action"] = "stop" }, 10000);
+                    stopped = true;
+                    await Task.Delay(500); // the last images are still on their way from the GPU
+                }
+
+                var more = false;
+                for (var i = 0; i < sides.Length; i++) {
+                    var r = await Hx.Call(backend, sides[i].inst, "visual/read", new JsonObject { ["since"] = since[i], ["limit"] = 4 }, 20000);
+                    if (!Hx.Ok(r)) {
+                        Console.Error.WriteLine($"visual-check: {sides[i].inst}: {Hx.Err(r)}");
+                        continue;
+                    }
+
+                    var res = Hx.R(r)!;
+                    foreach (var s in res["samples"] as JsonArray ?? []) {
+                        writers[i].WriteLine(s!.ToJsonString(Json.Compact));
+                        count[i]++;
+                    }
+
+                    since[i] = Hx.Long(res["lastSeq"]) ?? since[i];
+                    lost[i] += Hx.Long(res["lost"]) ?? 0;
+                    more |= (bool?) res["more"] == true;
+                }
+
+                if (stopped && !more) break;
+                if (!more) await Task.Delay(1000);
+            }
+
+            for (var i = 0; i < sides.Length; i++)
+                Console.WriteLine($"{sides[i].file} ({sides[i].inst}): {count[i]} samples{(lost[i] > 0 ? $", {lost[i]} lost (read too slowly)" : "")}");
+            return true;
+        } finally {
+            // never leave a game recording
+            foreach (var s in sides) await Hx.Call(backend, s.inst, "visual/record", new JsonObject { ["action"] = "stop" }, 10000);
+            foreach (var w in writers) w.Dispose();
+        }
+    }
+
+    internal static void WriteSamples(string file, IEnumerable<VisualSample> samples) {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllLines(file, samples.Select(s => JsonSerializer.Serialize(s, Options)));
+    }
+
+    internal static List<VisualSample> ReadSamples(string file) {
+        if (!File.Exists(file)) throw new UsageException($"visual-check: {file} not found");
+        var res = new List<VisualSample>();
+        foreach (var line in File.ReadLines(file)) {
+            if (line.Length == 0) continue;
+            try {
+                if (JsonSerializer.Deserialize<VisualSample>(line, Options) is { } s) res.Add(s);
+            } catch (JsonException) {
+                // a cut off last line of an interrupted recording
+            }
+        }
+
+        return res.OrderBy(s => s.t).ToList();
+    }
+
+    private static VisualResult Compare(string dir, VisualConfig cfg, out List<VisualSample> a, out List<VisualSample> b) {
+        a = ReadSamples(Path.Combine(dir, "host.jsonl"));
+        b = ReadSamples(Path.Combine(dir, "client.jsonl"));
+        return VisualCompare.Run(a, b, cfg);
+    }
+
+    private static int Analyse(string dir, string outDir, string? baseline, VisualConfig cfg) {
+        var res = Compare(dir, cfg, out var a, out var b);
+        if (baseline != null) VisualCompare.ApplyBaseline(res, Compare(baseline, cfg, out _, out _), baseline, cfg);
+        Directory.CreateDirectory(outDir);
+        var pictures = Path.Combine(outDir, "pairs");
+        if (Directory.Exists(pictures)) foreach (var f in Directory.GetFiles(pictures, "*.png")) File.Delete(f);
+        for (var i = 0; i < res.Findings.Count; i++) {
+            var f = res.Findings[i];
+            var x = VisualCompare.Rgb(a[f.PairA]);
+            var y = VisualCompare.Rgb(b[f.PairB]);
+            if (x == null || y == null) continue;
+            Directory.CreateDirectory(pictures);
+            f.Picture = $"pairs/{i + 1:000}-{f.Kind}.png";
+            WritePair(Path.Combine(outDir, f.Picture), x, y);
+        }
+
+        var t0 = a.Count > 0 ? a[0].t : 0;
+        JsonObject Json1(VisualFinding f) => new() {
+            ["kind"] = f.Kind, ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
+            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored
+        };
+        var cost = a.Concat(b).Select(s => s.costMs).ToList();
+        var doc = new JsonObject {
+            ["findings"] = new JsonArray(res.Findings.Select(f => (JsonNode) Json1(f)).ToArray()),
+            ["ignored"] = new JsonArray(res.Ignored.Select(f => (JsonNode) Json1(f)).ToArray()),
+            ["samplesHost"] = res.SamplesA, ["samplesClient"] = res.SamplesB, ["compared"] = res.Compared, ["imageCompared"] = res.ImageCompared,
+            ["cappedPairs"] = res.CappedPairs, ["shortDifferences"] = res.ShortDifferences,
+            ["skipped"] = new JsonObject(res.Skipped.Select(k => new KeyValuePair<string, JsonNode?>(k.Key, k.Value))),
+            ["sampleCostMsMean"] = cost.Count > 0 ? Math.Round(cost.Average(), 2) : null, ["sampleCostMsMax"] = cost.Count > 0 ? Math.Round(cost.Max(), 2) : null
+        };
+        File.WriteAllText(Path.Combine(outDir, "summary.json"), doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+        var md = new StringBuilder("# Visual sync check\n\n");
+        md.Append($"Recording: {dir}\n\nSamples: host {res.SamplesA}, client {res.SamplesB}; compared {res.Compared} (images {res.ImageCompared}); short differences not reported: {res.ShortDifferences}.\n");
+        if (cost.Count > 0) md.Append($"Sample cost in the games: mean {Hx.F(cost.Average())} ms, max {Hx.F(cost.Max())} ms.\n");
+        if (res.CappedPairs > 0) md.Append($"CAPPED item list in {res.CappedPairs} compared pair(s): missing/extra were not checked there.\n");
+        foreach (var (k, n) in res.Skipped) md.Append($"Not compared: {n} x {k}.\n");
+        if (res.Compared == 0) md.Append("NOTHING WAS COMPARED.\n");
+        void Table(string title, List<VisualFinding> list) {
+            md.Append($"\n## {title} ({list.Count})\n\n");
+            if (list.Count == 0) { md.Append("none\n"); return; }
+            md.Append("| kind | scene | object | seconds | at | detail | picture / reason |\n|---|---|---|---|---|---|---|\n");
+            foreach (var f in list)
+                md.Append($"| {f.Kind} | {f.Scene} | {Hx.Md(f.Key)} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
+        }
+
+        Table("Differences", res.Findings);
+        Table("Ignored", res.Ignored);
+        File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
+        Console.WriteLine($"visual-check: {res.Findings.Count} difference(s), {res.Ignored.Count} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
+        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {f.Kind} {f.Scene} {f.Key} ({Hx.F(f.Seconds)} s): {f.Detail}");
+        return 0;
+    }
+
+    private static string Time(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime.ToString("HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>Host left, client right, as PNG; the rows of the samples are bottom-up.</summary>
+    private static void WritePair(string file, byte[] left, byte[] right) {
+        const int w = VisualCompare.ImgW, h = VisualCompare.ImgH, gap = 4, total = w * 2 + gap;
+        var raw = new byte[h * (1 + total * 3)];
+        for (var y = 0; y < h; y++) {
+            var line = y * (1 + total * 3) + 1;
+            var src = (h - 1 - y) * w * 3;
+            Array.Copy(left, src, raw, line, w * 3);
+            Array.Copy(right, src, raw, line + (w + gap) * 3, w * 3);
+        }
+
+        using var data = new MemoryStream();
+        using (var z = new ZLibStream(data, CompressionLevel.Optimal, true)) z.Write(raw);
+        using var f = File.Create(file);
+        f.Write([137, 80, 78, 71, 13, 10, 26, 10]);
+        var head = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(head, total);
+        BinaryPrimitives.WriteInt32BigEndian(head.AsSpan(4), h);
+        head[8] = 8;
+        head[9] = 2;
+        Chunk(f, "IHDR", head);
+        Chunk(f, "IDAT", data.ToArray());
+        Chunk(f, "IEND", []);
+    }
+
+    private static void Chunk(Stream s, string type, byte[] body) {
+        var all = Encoding.ASCII.GetBytes(type).Concat(body).ToArray();
+        var n = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(n, body.Length);
+        s.Write(n);
+        s.Write(all);
+        var crc = 0xFFFFFFFFu;
+        foreach (var b in all) {
+            crc ^= b;
+            for (var k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+        }
+
+        BinaryPrimitives.WriteUInt32BigEndian(n, ~crc);
+        s.Write(n);
+    }
+}

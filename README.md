@@ -718,6 +718,24 @@ Expected false alarms (all listed at the end of every summary): fast or flying e
 
 Cost: every poll sends one `status` call per game (a few ms), an `entities` list per game while both are comparable, and about every 30 s one `playerdata/get` (about 350 shared keys) per game and, in a scene with shared items, one `scenedata/get`. Events come from the daemon's store and cost the games nothing. The summary reports the measured round trip of every command and the share of time they took.
 
+## Visual sync check (`harness visual-check`)
+
+Compares by calculation what the two games of a pair draw. **Informational only, not yet proven in a game:** it does not fail tests or notify anyone, and the exit code does not depend on findings (2 = could not record).
+
+```
+harness visual-check --host pc-a --client pc-a-2 --for 60s              # record, compare, report
+harness visual-check --host pc-a --client pc-a-2 --for 10m --record-only --out DIR
+harness visual-check --replay DIR                                       # compare a recording again, no games
+```
+
+Each game keeps samples (2 per second, wall clock time): camera, heroes, fade, the list of visible renderers (players, HUD and name tags left out; the client's `Name(Clone)` copy and the host's original get one key) and a 320x180 picture without HUD and overlay. Samples at most 0.3 s apart are paired. A pair is compared only with the same scene, both in play with hero control, no fade or transition. The list is compared for what is inside both views; pictures only when both cameras are (nearly) at the same place, with the tiles around heroes left out.
+
+A difference is reported only if it lasts (`--duration`, default 1.5 s; particles 3 s). Kinds: `missing` (on the host, not on the client), `extra`, `elsewhere`, `z`, `alpha`, `flip`, `scale`, `frozen` (animation runs on one side only), `sprite` (different still picture), `particles-missing`/`particles-extra`, `tiles` (picture). `--baseline DIR` takes a recording of the same rooms at rest: what it also has is listed under "Ignored" in the report, not hidden.
+
+The run folder (`visual-<time>` under the reports folder, or `--out`) holds `host.jsonl`, `client.jsonl` (about 100-200 KB per sample with picture; `--no-image` for lists only), `summary.md`, `summary.json` and `pairs/*.png` (host left, client right) for reported differences. `--hz` below 2 leaves many samples unpaired.
+
+Plugin commands: `visual/record` (`action=start|stop|status`, `hz=2`, `seconds=60`, `image`, `list`, `maxMinutes=30`; status reports the cost per sample and per frame), `visual/read` (`since`, `limit=4`), and the experimental `visual/view` (`x`, `y`, `zoom`, refused without `experimental=true`; not used by the check).
+
 ## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
 
 Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes
@@ -907,6 +925,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `scenedata/list-candidates` | `scene?`, `match?` | Every `PersistentBoolItem`/`PersistentIntItem` in the loaded scene(s): `id`, `scene`, `type`, current and stored value, owner `path`, `position`, `active`, owner (and parent) component types such as `Breakable`, `Lever`, `CollectableItemPickup`, FSM names; `lines` for printing. For picking `world-sync-check` keys and positions. `activation`=`hit`\|`song`\|null (+ `songReason`): pick `hit` ones for `world-sync-check` hit actions. |
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
 | `ui/label` | `title`, `description`, `phase`, `role`, `progress`, `eta`, `toast`, `visible`, `clear` | In-game status overlay (merge-set; see "Status overlay"). |
+| `visual/record`, `visual/read`, `visual/view` | see "Visual sync check" | Samples of what the game draws, for `harness visual-check`. |
 | `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640`, `hideOverlay=true` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
 | `scenes/list` | `includeExcluded=true` | Scene names the game knows (build settings + the map's GameMapScene objects), `excluded` for menus/cutscenes/memories/boss rush. |
 | `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`, `multiplayerMenuOpen`, `saveFolder` (`multiplayer`/`default`, SSMP's separate save folder), `saveDir`, `separateSaves`, `importPrompted`. |
