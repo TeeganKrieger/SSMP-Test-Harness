@@ -256,8 +256,8 @@ public static class Pc {
     public static async Task<int> Stop(PcClient c, string pc, Args a, List<string> names, TextWriter o) {
         var connected = await ConnectedNames(c);
         // Right after a daemon restart (packaging) the games are still reconnecting: one that is not connected would never
-        // be asked to quit and only be killed after the grace time.
-        for (var i = 0; i < 20 && !names.All(connected.Contains); i++) {
+        // be asked to quit and only be killed after the grace time. The plugin waits up to 30 s between its attempts.
+        for (var i = 0; i < 45 && !names.All(connected.Contains); i++) {
             await Task.Delay(1000);
             connected = await ConnectedNames(c);
         }
