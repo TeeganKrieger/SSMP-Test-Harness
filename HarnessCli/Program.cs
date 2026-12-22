@@ -82,6 +82,10 @@ public static class Program {
           harness saves status | ack --reason "..." | backups [instance]
               A changed single-player save raises a save alert: flows, sessions and every save-touching command are refused
               (exit code 7) until `ack` takes the current files as the new baseline. `backups` lists the copies (read-only).
+          harness room-diff --host INSTANCE --client INSTANCE [--baseline DIR] [--out DIR] | --replay DIR
+              Compare the complete state of the room in two games: what a player who entered late is missing.
+          harness late-entry --host INSTANCE --client INSTANCE --boss NAME [--after 15] [--admin INSTANCE] [--var k=v]...
+              Boss fight with both from the start (baseline), then with the client entering late, room-diff in both.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -124,6 +128,8 @@ public static class Program {
                 "status" => await Status(args),
                 "watch-sync" => await Flows.WatchSync.Command(args),
                 "visual-check" => await Flows.VisualCheck.Command(args),
+                "room-diff" => await Flows.RoomDiff.Command(args),
+                "late-entry" => await Flows.RoomDiff.LateEntry(args),
                 "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
                 "saves" => await Saves(args),

@@ -29,6 +29,7 @@ public static class SelfTest {
         // SELFTEST_ONLY=companion runs just the companion tests (fast iteration)
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "companion") return CompanionSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "visual") return VisualSelfTest.Run();
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "roomdiff") return RoomDiffSelfTest.Run();
         RowLabels();
         Simplify();
         Grid();
@@ -70,6 +71,7 @@ public static class SelfTest {
         _failures += ManualSessionSelfTest.Run();
         _failures += WatchSelfTest.Run();
         _failures += VisualSelfTest.Run();
+        _failures += RoomDiffSelfTest.Run();
         _failures += SaveStopSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
