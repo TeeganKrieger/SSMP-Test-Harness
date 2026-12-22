@@ -1,0 +1,28 @@
+// Reusable flow: the opening of a new game on the side a PERSON plays (manual-session): only the cutscene is skipped (skipCutscene=false: not even that), Bind
+// is left to them. Ends in gameplay, either controllable or held by the Tut_01 opening lock.
+{
+  "name": "skip-opening",
+  "description": "Skip the opening cutscene only; Bind is left to the person (ends controllable or in the Tut_01 opening lock).",
+  "params": { "on": "game", "skipCutscene": "${skipCutscene}", "timeoutMs": "${cutsceneTimeoutMs}" },
+  "vars": { "skipCutscene": true, "cutsceneTimeoutMs": 900000 },
+  "steps": [
+    { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: past the opening cutscene (Bind left to the person)",
+      "until": [
+        { "path": "result.game.gameState", "value": "PLAYING" },
+        { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" },
+        { "path": "result.hero", "op": "exists" },
+        { "path": "result.game.isInSceneTransition", "value": false },
+        { "any": [ { "path": "result.hero.acceptingInput", "value": true }, { "path": "result.hero.atBench", "value": true },
+                   { "all": [ { "path": "result.game.scene", "value": "Tut_01" }, { "path": "result.hero.controlRelinquished", "value": true } ] } ],
+          "message": "controllable, or held by the opening lock" }
+      ],
+      "meanwhile": [
+        { "name": "skip cutscene (cutscene/skip)", "maxRuns": 3,
+          "when": [ { "path": "result.game.scene", "op": "ne", "value": "Tut_01" },
+                    { "any": [ { "path": "result.game.gameState", "value": "CUTSCENE" }, { "path": "result.game.scene", "value": "Opening_Sequence" } ] },
+                    { "left": "${param.skipCutscene}", "op": "ne", "value": "false" } ],
+          "command": "cutscene/skip", "timeoutMs": 90000, "args": { "untilDone": true } }
+      ],
+      "timeoutMs": "${param.timeoutMs}", "intervalMs": 1000 }
+  ]
+}

@@ -748,6 +748,9 @@ internal sealed class NavigationCommands {
             } else if (!_plugin.Settings.AllowCheats.Value) {
                 fallbackNote = "no scene/load fallback: AllowCheats is disabled";
             } else {
+                yield return TransitionGuard.Wait(req);
+                if (SceneMapCommands.ActiveSceneName() != startScene)
+                    throw new HarnessException("stuck", $"Did not leave {startScene} through {gateNameCaptured}: {outcome.Reason}; the hero is in {SceneMapCommands.ActiveSceneName()} now (respawn?), no fallback load");
                 exitMethod = "scene-load-fallback";
                 fallbackNote = $"walk failed ({outcome.Reason}); transitioned to {gateTargetScene} via {gateEntryPoint}";
                 gm.BeginSceneTransition(new GameManager.SceneLoadInfo {

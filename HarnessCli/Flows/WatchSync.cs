@@ -8,7 +8,7 @@ namespace HarnessCli.Flows;
 
 /// <summary>
 /// `harness watch-sync --host A --client B`: while people play, compare what both games show and report what stays different. Strictly read-only (only the plugin commands
-/// status, entities, playerdata/get, scenedata/get and the daemon's event store are used). All decisions are in <see cref="WatchEngine"/>; this class fetches, prints and writes files.
+/// status, entities, arena/state, playerdata/get, scenedata/get and the daemon's event store are used). All decisions are in <see cref="WatchEngine"/>; this class fetches, prints and writes files.
 /// </summary>
 internal static class WatchSync {
     private const string Usage = "usage: harness watch-sync --host INSTANCE --client INSTANCE [--poll-sec 5] [--flag-poll-sec 30] [--for 2h] [--max-duty 1] [--out DIR] [--no-world] [--no-events] [--with-dead] [--quiet] [--verbose] [--fps-low 20] [--settle-sec 8] [--ssmp-repo DIR]";
@@ -146,7 +146,7 @@ internal static class WatchSync {
             }
 
             Log(new JsonObject { ["type"] = "start", ["host"] = host, ["client"] = client, ["poll"] = engine.Cfg.PollSec, ["dutyPct"] = dutyPct });
-            double nextEntities = 0, nextWorld = 0, nextSummary = 300, nextHeartbeat = 300, nextActive = 0;
+            double nextEntities = 0, nextArena = 0, nextWorld = 0, nextSummary = 300, nextHeartbeat = 300, nextActive = 0;
             Gate lastGate = Gate.Down;
             var daemonDown = false;
             try {
@@ -188,6 +188,15 @@ internal static class WatchSync {
                             if (ok) Notes(engine.OnEntities(Now, (JsonObject?) Hx.R(eh.Result.resp), (JsonObject?) Hx.R(ec.Result.resp)));
                             var cost = Math.Max(eh.Result.ms, ec.Result.ms) / 1000.0;
                             nextEntities = Now + Math.Max(engine.Cfg.PollSec, cost / (dutyPct / 100.0));
+                        }
+
+                        // 3b. arenas (doors, battle progress, corpses): same pacing
+                        if (engine.WantEntities && Now >= nextArena) {
+                            var ah = Call(host, "arena/state", null, 20000);
+                            var ac = Call(client, "arena/state", null, 20000);
+                            await Task.WhenAll(ah, ac);
+                            if (Hx.Ok(ah.Result.resp) && Hx.Ok(ac.Result.resp)) Notes(engine.OnArena(Now, (JsonObject?) Hx.R(ah.Result.resp), (JsonObject?) Hx.R(ac.Result.resp)));
+                            nextArena = Now + Math.Max(engine.Cfg.PollSec, Math.Max(ah.Result.ms, ac.Result.ms) / 1000.0 / (dutyPct / 100.0));
                         }
 
                         // 4. world flags (slow) and right after a boss defeat

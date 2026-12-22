@@ -91,6 +91,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new UiCommands().Register(dispatcher);
             new SceneMapCommands(this).Register(dispatcher);
             new ArenaCommands(this).Register(dispatcher);
+        ArenaState.Register(dispatcher);
             new NavigationCommands(this).Register(dispatcher);
             new SsmpCommands(this).Register(dispatcher);
             new PersistenceCommands(this).Register(dispatcher);

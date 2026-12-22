@@ -303,6 +303,10 @@
       "message": "fight started: ${=min(1, ${${param._}bc.result.changedCount} + ${${param._}bb.result.changedCount} + ${${param._}bh.result.fightActiveCount})} (battle-scene FSMs changed: ${${param._}bc.result.changedCount}, boss FSMs changed: ${${param._}bb.result.changedCount} ${${param._}bb.result.changed}, boss entities with Control FSM out of idle/dormant: ${${param._}bh.result.fightActiveCount})" },
     { "do": "call", "on": "${param.otherInstance}", "command": "entities", "name": "bossHp on ${param.otherInstance}",
       "if": [ { "left": "${param.bossName}", "op": "truthy" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
-      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "optional": true }
+      "args": { "name": "${param.bossName}", "includeInactive": true }, "print": "result.entities", "optional": true },
+    // Doors and battle progress on both games, only for heroes inside the arena (the client's doors did not close: 2026-12-21). WARNINGs only.
+    { "do": "arenaCompare", "on": "${param.on}", "otherInstance": "${param.otherInstance}", "bossName": "${param.bossName}", "phase": "start", "delayMs": 3000,
+      "name": "ARENA sync after the start: doors on both (warnings only)", "optional": true,
+      "if": [ { "left": "${param.otherInstance}", "op": "truthy" }, { "left": "${param.arenaCheck}", "op": "ne", "value": "false" } ] }
   ]
 }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using HarnessCli.Client;
+using SSMPTestHarness.Shared;
 
 namespace HarnessCli.Flows;
 
@@ -147,7 +148,11 @@ public static class Hx {
                     if (gs == "MAIN_MENU") return "instance is at the main menu";
                     if ((string?) g?["scene"] == scene && (bool?) g?["isInSceneTransition"] != true && h != null && (h["acceptingInput"] == null || (bool?) h["acceptingInput"] == true || (bool?) h["atBench"] == true)) return null;
                     if (gs == "CUTSCENE" && skipped++ < 3) await Call(b, instance, "cutscene/skip", new JsonObject { ["untilDone"] = true }, 60000);
-                    else if (gs == "PLAYING" && h != null && (bool?) g?["isInSceneTransition"] != true && regained++ < 3) await Call(b, instance, "hero/regain-control", new JsonObject { ["force"] = true }, 5000);
+                    else if (gs == "PLAYING" && h != null && OpeningLock.Holds((string?) g?["scene"], (bool?) h["controlRelinquished"] == true, (bool?) h["acceptingInput"] == true, (bool?) h["atBench"] == true)) {
+                        // the opening lock: only Bind releases it, control is never taken back
+                        await Call(b, instance, "input", new JsonObject { ["wait"] = true, ["timeline"] = new JsonArray(new JsonObject { ["action"] = "bind", ["pressMs"] = 1500 }) }, 10000);
+                        await Task.Delay(3000, FlowContext.Ct);
+                    } else if (gs == "PLAYING" && h != null && (bool?) g?["isInSceneTransition"] != true && regained++ < 3) await Call(b, instance, "hero/regain-control", new JsonObject { ["force"] = true }, 5000);
                 }
 
                 await Task.Delay(1000, FlowContext.Ct);

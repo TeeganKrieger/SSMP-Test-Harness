@@ -4,6 +4,7 @@ using System.Linq;
 using GlobalEnums;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
+using SSMPTestHarness.Shared;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using GM = GameManager;
@@ -30,7 +31,7 @@ internal sealed class GameCommands {
             "Give a stuck hero control back (acceptingInput false although in gameplay: no entry gate, interrupted interaction). Does nothing while dead, transitioning, " +
             "on a bench, paused or in a cutscene. Calls HeroController.RegainControl + AcceptInput, resets a stale WAITING_TO_ENTER_LEVEL/ENTERING state to WAITING_TO_TRANSITION " +
             "when no scene transition is running. Refuses while control is deliberately relinquished (cutscene/dialogue) unless force=true. Returns before/after hero status and the steps taken.",
-            r => RegainControl(r.Bool("force") ?? false));
+            r => RegainControl(r.Bool("force") ?? false, r.Bool("allowOpening") ?? false));
         d.RegisterSync("hero/position", "Get the hero position; with x,y set it. Args: x?, y?, snapCamera=true.",
             HeroPosition);
         d.Register("hero/set",
@@ -275,8 +276,8 @@ internal sealed class GameCommands {
         SceneListCommands.RequireLoadable(scene);
         var gm = RequireGm();
         RequireHero();
-        if (gm.IsInSceneTransition) throw new HarnessException("busy", "A scene transition is already in progress");
-
+        // never on top of a death/respawn or another transition: waits, then fails with hero_dead / busy
+        yield return TransitionGuard.Wait(req);
         var from = CurrentScene();
         switch (method) {
             case "transition":
@@ -334,7 +335,7 @@ internal sealed class GameCommands {
     }
 
     /// <summary>Gives a stuck hero control back. Safe to call anywhere: it refuses (reports why) while the hero is dead, in a transition, sitting, paused or in a cutscene.</summary>
-    private JObject RegainControl(bool force) {
+    private JObject RegainControl(bool force, bool allowOpening = false) {
         var gm = GM.UnsafeInstance;
         var hc = HeroController.UnsafeInstance;
         var result = new JObject { ["before"] = HeroStatus() };
@@ -347,6 +348,7 @@ internal sealed class GameCommands {
         else if (gm.GameState != GameState.PLAYING) refused = "game state " + gm.GameState;
         else if (gm.IsGamePaused()) refused = "paused";
         else if (PlayerData.instance != null && PlayerData.instance.atBench) refused = "sitting on a bench (press a direction to stand up)";
+        else if (!allowOpening && OpeningLock.Holds(CurrentScene(), hc!.controlReqlinquished, hc.acceptingInput)) refused = "the opening lock of Tut_01 waits for Bind (input bind); taking control breaks the intro (allowOpening=true overrides)";
         else if (!force && hc!.controlReqlinquished) refused = "control is relinquished (cutscene/dialogue); force=true overrides";
         if (refused != null) {
             result["refused"] = refused;
@@ -735,6 +737,15 @@ internal sealed class GameCommands {
             yield break;
         }
 
+        yield return TransitionGuard.Wait(req);
+        if (GM.UnsafeInstance == null || GM.UnsafeInstance.GameState == GameState.MAIN_MENU || MenuReturnInFlight(gm)) {
+            // someone else (SSMP) left for the menu while we waited: join it instead of starting a second return
+            var there = false;
+            if (wait) yield return WaitInFlightReturn(req, 30f, r => there = r);
+            req.Result = new JObject { ["gameState"] = GM.UnsafeInstance?.GameState.ToString(), ["saved"] = false, ["skippedDuplicate"] = true, ["joinedReturn"] = true, ["reachedMenu"] = there };
+            yield break;
+        }
+
         var saveRequested = req.Bool("save") ?? true;
         var save = saveRequested && GuardedSave(req);
         // Marked before the first yield: a concurrent menu/main call (any later frame) sees it and joins this return instead of starting a second one or skipping both.
@@ -1015,6 +1026,8 @@ internal sealed class GameCommands {
             yield break;
         }
 
+        // let a death/respawn finish first; a game that stays in it is hung, and this command is the way out of that
+        yield return TransitionGuard.Wait(req, includeTransition: false, proceedOnTimeout: true);
         InputInjector.Clear();
         var steps = new JArray();
         try {

@@ -93,7 +93,7 @@ internal sealed class TapButton {
 
 /// <summary>
 /// Waiting for a specific player input after a lock: after a death + respawn (or at the start of a new game) the tutorial scene holds the hero (control relinquished) until
-/// Bind is pressed. Returns true once per attempt when the lock has lasted a human-like 2..4 s; retries after a pause, at most <see cref="MaxAttempts"/> per lock.
+/// Bind is pressed (health does not matter). Returns true once per attempt when the lock has lasted a human-like 2..4 s; retries after a pause, at most <see cref="MaxAttempts"/> per lock.
 /// It only ever asks for Bind (Cast): never Submit/Jump, so no dialog, shop or menu is confirmed.
 /// </summary>
 internal sealed class AwaitInputGate {
@@ -105,7 +105,7 @@ internal sealed class AwaitInputGate {
     public float LockedFor(float now) => _lockedSince < 0 ? 0f : now - _lockedSince;
     public void Reset() { _lockedSince = -1f; _attempts = 0; }
 
-    /// <param name="wantsBind">the situation is one where Bind is the way out (low health, silk for a bind, after a respawn or on the start scene, nothing to interact with)</param>
+    /// <param name="wantsBind">the situation is one where Bind is the way out (after a respawn or on the start scene)</param>
     public bool Update(float now, bool locked, bool wantsBind, Random rng) {
         if (!locked) { Reset(); return false; }
         if (_lockedSince < 0) { _lockedSince = now; _nextAt = now + 2f + (float) rng.NextDouble() * 2f; }
@@ -319,9 +319,10 @@ internal sealed class CompanionBrain {
             // the game waits for Bind (death respawn in the tutorial, start of a new game): press it after a human-like pause
             // no silk check: the tutorial's locked respawn waits for Bind even with an empty spool (s30 re-check: silk 0/9, Bind released it)
             // Bind is Cast, not the interact button, and a locked hero can't interact: after a death the nearby needle of the tutorial (an interactable) must
-            // not hold it back (s30 re-check: stuck 'Dead' next to it). Before any death, near an interactable, it still waits for the person.
-            var wants = (_afterDeath || o.StartScene) && o.Health < o.MaxHealth && (_afterDeath || !o.InteractNear);
-            AwaitBlockedBy = wants ? null : !(_afterDeath || o.StartScene) ? "no death, not the start scene" : o.Health >= o.MaxHealth ? "full health" : "interactable near";
+            // not hold it back (s30 re-check: stuck 'Dead' next to it). The same in the opening of a new game (start scene), where health reads full
+            // (5/5, session 2026-12-21): the lock itself asks for Bind, not the health. A lock anywhere else waits for the person.
+            var wants = _afterDeath || o.StartScene;
+            AwaitBlockedBy = wants ? null : "no death, not the start scene";
             ReleaseAll(keepBind: true);
             if (Await.Update(now, true, wants, _rng)) _bind.Tap(now, AwaitInputGate.HoldSeconds, 0f);
             i.Cast = _bind.Held(now);

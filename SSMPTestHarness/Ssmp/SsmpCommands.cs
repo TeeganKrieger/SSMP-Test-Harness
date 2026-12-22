@@ -39,14 +39,10 @@ internal sealed class SsmpCommands {
                     ? GameCommands.Vec(HeroController.UnsafeInstance.transform.position)
                     : null
             });
-        d.RegisterSync("ssmp/command",
+        d.Register("ssmp/command",
             "Submit a chat line as the local player (e.g. '/tp host'). Args: text. " +
             "Client commands run locally; anything else is sent to the server as chat, where server commands run.",
-            req => {
-                var text = req.RequireStr("text");
-                Ssmp.SubmitChat(text);
-                return new JObject { ["submitted"] = text, ["lastEventSeq"] = _plugin.Events.LastSeq };
-            });
+            ChatCommand);
         d.Register("ssmp/open-menu",
             "Open SSMP's multiplayer menu from the main menu, exactly like its 'Start Multiplayer' button. Args: wait=true.",
             OpenMenu);
@@ -66,15 +62,30 @@ internal sealed class SsmpCommands {
             "is refused with newGame=true (a new game would overwrite it); path=direct raises SSMP's " +
             "host/connect events directly (the old path; also works in-game).",
             Host);
-        d.RegisterSync("ssmp/disconnect",
+        d.Register("ssmp/disconnect",
             "Leave the session like SSMP's own return-to-menu path. Args: stopServer=true (also stop a hosted server).",
-            req => {
-                if (!SafeConnected() && Ssmp.IsHosting() != true) {
-                    return new JObject { ["wasConnected"] = false, ["wasHosting"] = false, ["noop"] = true };
-                }
+            Disconnect);
+    }
 
-                return Ssmp.Disconnect(req.Bool("stopServer") ?? true);
-            });
+    /// <summary>/tp and /unstick load a scene or end a transition: not while the hero is dead or respawning.</summary>
+    private IEnumerator ChatCommand(CommandRequest req) {
+        var text = req.RequireStr("text");
+        var verb = text.Trim().Split(' ')[0].ToLowerInvariant();
+        if (verb == "/tp") yield return Game.TransitionGuard.Wait(req);
+        else if (verb == "/unstick") yield return Game.TransitionGuard.Wait(req, includeTransition: false, proceedOnTimeout: true);
+        Ssmp.SubmitChat(text);
+        req.Result = new JObject { ["submitted"] = text, ["lastEventSeq"] = _plugin.Events.LastSeq };
+    }
+
+    /// <summary>Leaving a session can send this game (or the clients) to the menu: a death/respawn finishes first.</summary>
+    private IEnumerator Disconnect(CommandRequest req) {
+        if (!SafeConnected() && Ssmp.IsHosting() != true) {
+            req.Result = new JObject { ["wasConnected"] = false, ["wasHosting"] = false, ["noop"] = true };
+            yield break;
+        }
+
+        yield return Game.TransitionGuard.Wait(req, includeTransition: false, proceedOnTimeout: true);
+        req.Result = Ssmp.Disconnect(req.Bool("stopServer") ?? true);
     }
 
     private bool SafeConnected() {

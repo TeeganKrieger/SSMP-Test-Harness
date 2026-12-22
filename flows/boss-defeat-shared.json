@@ -278,6 +278,9 @@
       "args": { "names": [ "${param.defeatedFlag}" ] },
       "until": [ { "path": "${param.host}.result.values.${param.defeatedFlag}", "value": true },
                  { "path": "${param.client}.result.values.${param.defeatedFlag}", "value": true } ], "timeoutMs": "${=${param.flagWaitMs}}" },
+    // Arena 15 s after the defeat: doors and the body on both games (the client's doors stayed closed and its corpse kept animating: 2026-12-21). WARNINGs only.
+    { "do": "arenaCompare", "on": "${param.host}", "otherInstance": "${param.client}", "bossName": "${param.bossName}", "phase": "end", "delayMs": 15000,
+      "name": "ARENA sync after the defeat: doors and corpse on both (warnings only)", "optional": true, "if": { "left": "${param.arenaCheck}", "op": "ne", "value": "false" } },
     { "do": "call", "on": "${param.host}", "command": "playerdata/restore", "name": "${param.host}: PlayerData back to '${param.restoreSnapshot}' (blackThreadWorld, ${param.defeatedFlag})",
       "if": [ { "left": "${param.restoreAfter}", "value": "true" }, { "left": "${param.defeatedFlag}", "op": "truthy" } ], "optional": true, "print": "result.lines",
       "args": { "snapshot": "${param.restoreSnapshot}", "match": "^(blackThreadWorld|${param.defeatedFlag})$" } },
