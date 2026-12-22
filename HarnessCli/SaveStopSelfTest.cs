@@ -92,6 +92,25 @@ internal static class SaveStopSelfTest {
         var log = Path.Combine(Program.ReportDir(), "save-integrity-alerts.log");
         Check(File.ReadAllLines(log).Length == 1, "save stop: one alert per change");
 
+        // After a daemon restart the games are back before the launcher checked in: its names must stay as they are
+        var fresh = new Hub("t");
+        string Slot(string requested, int slot) {
+            var pid = Guid.NewGuid().ToString("N");
+            var id = (string?) fresh.Hello(new JsonObject { ["instance"] = requested, ["processId"] = pid, ["machine"] = "PC" })["session"];
+            fresh.PostEvents(id, new JsonObject { ["events"] = new JsonArray(new JsonObject {
+                ["seq"] = 1L, ["kind"] = "ssmp-test", ["name"] = "ssmp_instance", ["data"] = new JsonObject { ["slot"] = slot }
+            }) });
+            return fresh.Instances().Select(i => (string?) i!["name"] ?? (string?) i["instance"]).Aggregate("", (x, y) => x + y + ";");
+        }
+
+        Slot("zz-a", 0);
+        Slot("zz-a-2", 1);
+        Slot("zz-a-3", 2);
+        var names = Slot("zz-a-4", 3);
+        Check(names == "zz-a;zz-a-2;zz-a-3;zz-a-4;", $"instance names: numbered names get no second suffix after a daemon restart ({names})");
+        names = Slot("zz-b", 1);
+        Check(names.Contains("zz-b-2;"), $"instance names: a plain name still gets its slot number ({names})");
+
         var hub = new Hub("t");
         SaveWatch.Attach(hub);
         var refused = await hub.Guard!("a", "save/load");

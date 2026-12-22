@@ -275,7 +275,7 @@ public sealed class Hub : IAsyncDisposable {
         var requested = ((string?) session.Hello["instance"])?.Trim();
         if (string.IsNullOrEmpty(requested) || slot < 0) return;
         // Names given by the PC launcher are explicit (one per process): keep them as they are
-        if (Launchers.IsLauncherInstance(requested!)) return;
+        if (IsExplicitName(requested!)) return;
         var desired = slot == 0 ? requested! : $"{requested}-{slot + 1}";
         if (string.Equals(session.Instance, desired, StringComparison.OrdinalIgnoreCase)) return;
 
@@ -310,13 +310,24 @@ public sealed class Hub : IAsyncDisposable {
         RebalanceSlots();
     }
 
+    /// <summary>
+    /// A name that belongs to one process already and gets no slot suffix: one the PC launcher gave, or one that ends in
+    /// a number. The launcher's names are only known once it checked in; after a daemon restart the games reconnect
+    /// seconds earlier, and "pc-a-2" became "pc-a-2-2" (then "pc stop" asked nobody and killed the game).
+    /// </summary>
+    internal bool IsExplicitName(string requested) {
+        if (Launchers.IsLauncherInstance(requested)) return true;
+        var dash = requested.LastIndexOf('-');
+        return dash > 0 && dash < requested.Length - 1 && requested.AsSpan(dash + 1).IndexOfAnyExceptInRange('0', '9') < 0;
+    }
+
     /// <summary>Give every slot-backed session its slot name if that name is free now (after renames/closes).</summary>
     private void RebalanceSlots() {
         for (var pass = 0; pass < 4; pass++) {
             var changed = false;
             foreach (var x in _sessions.Values.Where(v => !v.Closed && v.Slot.HasValue).ToList()) {
                 var requested = ((string?) x.Hello["instance"])?.Trim();
-                if (string.IsNullOrEmpty(requested) || Launchers.IsLauncherInstance(requested!)) continue;
+                if (string.IsNullOrEmpty(requested) || IsExplicitName(requested!)) continue;
                 var desired = x.Slot == 0 ? requested! : $"{requested}-{x.Slot + 1}";
                 if (string.Equals(x.Instance, desired, StringComparison.OrdinalIgnoreCase)) continue;
                 if (_sessions.Values.Any(v => v != x && !v.Closed &&
