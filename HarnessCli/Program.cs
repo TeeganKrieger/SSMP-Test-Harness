@@ -75,6 +75,9 @@ public static class Program {
               <reports>/watch-<time>/. Runs until Ctrl+C (or --for). See README "Watching a live session".
           harness watch-mark "text"
               While a watch-sync runs: note "something looked wrong now"; the state of both games around that moment is saved under <run>/marks/.
+          harness saves status | ack --reason "..." | backups [instance]
+              A changed single-player save raises a save alert: flows, sessions and every save-touching command are refused
+              (exit code 7) until `ack` takes the current files as the new baseline. `backups` lists the copies (read-only).
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -118,6 +121,7 @@ public static class Program {
                 "watch-sync" => await Flows.WatchSync.Command(args),
                 "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
+                "saves" => await Saves(args),
                 "map" => await MapCommand(args),
                 "token" => TokenCommand(args),
                 "launcher-token" => LauncherTokenCommand(args),
@@ -135,6 +139,9 @@ public static class Program {
             Console.Error.WriteLine($"error: {e.Message}\n");
             Console.Error.WriteLine(Usage);
             return 2;
+        } catch (Flows.SaveAlertException e) {
+            Console.Error.WriteLine($"error: {e.Message}");
+            return Flows.SaveAlert.ExitCode;
         } catch (CliError e) {
             Console.Error.WriteLine($"error: {e.Message}");
             return 2;
@@ -166,11 +173,11 @@ public static class Program {
 
     private static async Task<IHarnessBackend> Backend(Args a, bool allowInProcess) {
         var url = DaemonUrl(a);
-        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return Flows.RecipeBackend.Wrap(new HttpBackend(url));
+        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new Flows.SaveAlertBackend(Flows.RecipeBackend.Wrap(new HttpBackend(url)));
         if (!allowInProcess) throw new HubException(0, "no_daemon", $"No daemon reachable at {url} (start one with 'harness serve')");
         var listen = Listen(a);
         Console.Error.WriteLine($"(no daemon at {url}; hosting hub in-process on {listen})");
-        return Flows.RecipeBackend.Wrap(new InProcessBackend(TokenStore.Get(a.Option("token")), listen, msg => Console.Error.WriteLine($"[hub] {msg}")));
+        return new Flows.SaveAlertBackend(Flows.RecipeBackend.Wrap(new InProcessBackend(TokenStore.Get(a.Option("token")), listen, msg => Console.Error.WriteLine($"[hub] {msg}"))));
     }
 
     private static async Task<int> Serve(Args a) {
@@ -179,6 +186,7 @@ public static class Program {
         await using var server = new DaemonServer(hub, Listen(a), msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"));
         server.Start();
         using var watchCts = new CancellationTokenSource();
+        Flows.SaveWatch.Attach(hub);
         _ = Flows.SaveWatch.RunDaemon(hub, msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"), watchCts.Token);
         if (Daemon.Hub.AllowDefaultSaves) Console.WriteLine("\u001b[1;31mWARNING: HARNESS_ALLOW_DEFAULT_SAVES is set: agents may pass allowDefaultSaves=true\u001b[0m");
         Console.WriteLine($"harness daemon {Version} listening on {server.Prefix} (agents: /agent/, local API: /api/)");
@@ -437,6 +445,47 @@ public static class Program {
         return bad == 0 ? 0 : 1;
     }
 
+    /// <summary>harness saves status | ack --reason "..." | backups [instance].</summary>
+    private static async Task<int> Saves(Args a) {
+        var what = a.Positional.Count > 0 ? a.Positional[0] : "status";
+        if (what == "status") {
+            Console.WriteLine(Flows.SaveAlert.Active ? Flows.SaveAlert.Message() : "no save alert");
+            return Flows.SaveAlert.Active ? Flows.SaveAlert.ExitCode : 0;
+        }
+
+        if (what == "ack") {
+            var reason = a.Option("reason");
+            if (string.IsNullOrWhiteSpace(reason)) throw new UsageException("saves ack needs --reason \"...\"");
+            await using var backend = await Backend(a, allowInProcess: false);
+            return await Flows.SaveAlert.Ack(backend, reason, Console.Out);
+        }
+
+        if (what != "backups") throw new UsageException("saves status | ack --reason \"...\" | backups [instance]");
+        await using var games = await Backend(a, allowInProcess: false);
+        var all = (await games.Instances()).OfType<System.Text.Json.Nodes.JsonObject>().ToList();
+        var targets = a.Positional.Count > 1
+            ? [a.Positional[1]]
+            : all.GroupBy(Flows.SaveWatch.MachineOf).Select(g => (string) g.First()["instance"]!).ToList();
+        if (targets.Count == 0) throw new CliError("No game instance connected");
+        foreach (var target in targets) {
+            var r = await games.Call(target, "saves/backups", null, 60000);
+            if ((bool?) r["ok"] != true) {
+                Console.WriteLine($"{target}: {r["error"]?.ToJsonString(Json.Compact)}");
+                return 1;
+            }
+
+            var list = r["result"]!["backups"]!.AsArray();
+            Console.WriteLine($"{target}: {list.Count} backup(s) in {r["result"]!["root"]}");
+            foreach (var b in list) {
+                var files = b!["files"]!.AsArray();
+                var slots = files.Select(f => (string?) f!["name"]).Where(n => !n!.Contains('/'));
+                Console.WriteLine($"  {b["path"]}  {files.Count} file(s){((bool?) b["verified"] == true ? "" : "  NOT VERIFIED")}: {string.Join(", ", slots)}");
+            }
+        }
+
+        return 0;
+    }
+
     private static async Task<int> Run(Args a) {
         if (a.Positional.Count == 0) throw new UsageException("run needs at least one scenario file");
         var scenarios = new List<(string file, JsonObject scenario)>();
@@ -470,6 +519,7 @@ public static class Program {
         }
 
         CheckVarOverrides(options.VarOverrides.Keys, scenarios.Select(x => x.Item2).ToList());
+        if (Flows.SaveAlert.Active) throw new Flows.SaveAlertException(Flows.SaveAlert.Message());
         await using var backend = await Backend(a, allowInProcess: true);
         var exit = 0;
         var reports = new JsonArray();
@@ -674,6 +724,7 @@ public static class Program {
         var name = a.Positional[0];
         var path = FlowPath(name);
         var flowName = Path.GetFileNameWithoutExtension(path);
+        if (Flows.SaveAlert.Active && flowName != "to-main-menu") throw new Flows.SaveAlertException(Flows.SaveAlert.Message());
 
         await using var backend = await Backend(a, allowInProcess: false);
         var options = new RunOptions {
@@ -747,13 +798,10 @@ public static class Program {
         Console.WriteLine(summary);
         Console.WriteLine(shotLine);
         Console.WriteLine(TextTokenLine(printed));
-        try {
-            // Default save folder watchdog: re-hash after every flow, red warning on any change vs the baseline.
-            var conn = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
-            var target = instances["game"]?.ToString() ?? conn.FirstOrDefault();
-            if (target != null && flowName != "save-integrity") await Flows.SaveWatch.CheckInstance(backend, target, Console.Out, $"after flow {flowName}");
-        } catch {
-            // watchdog only
+        await CheckSaves(backend, $"after flow {flowName}");
+        if (Flows.SaveAlert.Active && flowName != "to-main-menu") {
+            Console.Error.WriteLine(Flows.SaveAlert.Message());
+            return Flows.SaveAlert.ExitCode;
         }
 
         return result == "passed" ? 0 : result == "error" ? 2 : 1;
@@ -806,12 +854,21 @@ public static class Program {
         }
 
         var counter = new CountingWriter(Console.Out);
+        // A baseline must not swallow a change that nobody has seen yet
+        await CheckSaves(backend, $"before flow {flowName}");
+        if (Flows.SaveAlert.Active) throw new Flows.SaveAlertException(Flows.SaveAlert.Message());
         var exit = builtin switch {
             "entity-coverage-sweep" => await new Flows.CoverageSweep(backend, vars, counter).Run(),
             "save-integrity" => await new Flows.SaveIntegrity(backend, vars, instance!, counter).Run(),
             _ => await RunNewBuiltin(builtin, vars, instance, backend, counter) ?? throw new CliError($"flow {flowName}: unknown builtin '{builtin}'")
         };
         Console.WriteLine(TextTokenLine(counter.Chars));
+        await CheckSaves(backend, $"after flow {flowName}");
+        if (Flows.SaveAlert.Active) {
+            Console.Error.WriteLine(Flows.SaveAlert.Message());
+            return Flows.SaveAlert.ExitCode;
+        }
+
         return exit;
     }
 
@@ -839,6 +896,23 @@ public static class Program {
     /// Returns "passed"/"failed"/"error"; evidence and issues go to <see cref="Flows.FlowContext.Result"/>.
     /// </summary>
     internal static async Task<string> RunFlowAny(Client.IHarnessBackend backend, string name, Dictionary<string, string> vars, JsonObject instances, TextWriter output, int timeoutMs) {
+        if (Flows.SaveAlert.Active && Path.GetFileNameWithoutExtension(name) != "to-main-menu") throw new Flows.SaveAlertException(Flows.SaveAlert.Message());
+        try {
+            return await RunFlowAnyUnchecked(backend, name, vars, instances, output, timeoutMs);
+        } finally {
+            await CheckSaves(backend, $"after flow {name}");
+        }
+    }
+
+    private static async Task CheckSaves(Client.IHarnessBackend backend, string where) {
+        try {
+            await Flows.SaveWatch.CheckAll(backend, Console.Out, where);
+        } catch (Exception e) {
+            Console.Error.WriteLine($"save check failed ({where}): {e.Message}");
+        }
+    }
+
+    private static async Task<string> RunFlowAnyUnchecked(Client.IHarnessBackend backend, string name, Dictionary<string, string> vars, JsonObject instances, TextWriter output, int timeoutMs) {
         var fr = Flows.FlowContext.Result;
         var path = FlowPath(name);
         var flowName = Path.GetFileNameWithoutExtension(path);
@@ -853,6 +927,12 @@ public static class Program {
             }
 
             var inst = (string?) instances["game"] ?? (merged.TryGetValue("hostInstance", out var h) ? h : "");
+            if (builtin == "save-integrity") {
+                // A baseline must not swallow a change that nobody has seen yet
+                await CheckSaves(backend, $"before flow {flowName}");
+                if (Flows.SaveAlert.Active) throw new Flows.SaveAlertException(Flows.SaveAlert.Message());
+            }
+
             var exit = builtin switch {
                 "entity-coverage-sweep" => await new Flows.CoverageSweep(backend, merged, output).Run(),
                 "save-integrity" => await new Flows.SaveIntegrity(backend, merged, inst, output).Run(),

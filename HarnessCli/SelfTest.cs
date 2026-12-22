@@ -23,6 +23,9 @@ public static class SelfTest {
 
     public static int Run() {
         _failures = 0;
+        // The tests never read or write the real reports (save alert, baselines)
+        var reports = Path.Combine(Path.GetTempPath(), "harness-selftest-" + Guid.NewGuid().ToString("N")[..8]);
+        Environment.SetEnvironmentVariable("HARNESS_REPORT_DIR", reports);
         // SELFTEST_ONLY=companion runs just the companion tests (fast iteration)
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "companion") return CompanionSelfTest.Run();
         RowLabels();
@@ -65,6 +68,7 @@ public static class SelfTest {
         _failures += CompanionSelfTest.Run();
         _failures += ManualSessionSelfTest.Run();
         _failures += WatchSelfTest.Run();
+        _failures += SaveStopSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }

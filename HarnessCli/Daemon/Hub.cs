@@ -361,6 +361,12 @@ public sealed class Hub : IAsyncDisposable {
     public static bool AllowDefaultSaves { get; } =
         Environment.GetEnvironmentVariable("HARNESS_ALLOW_DEFAULT_SAVES") is "1" or "true" or "yes";
 
+    /// <summary>Asked before a command is sent (instance, command): a non-null response refuses it (save alert).</summary>
+    public Func<string, string, Task<JsonObject?>>? Guard { get; set; }
+
+    /// <summary>Called after a command got its response (instance, command).</summary>
+    public Func<string, string, Task>? After { get; set; }
+
     /// <summary>Sends a command and waits for the response. Always returns {ok, result|error, durationMs}.</summary>
     public async Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs,
         CancellationToken ct = default) {
@@ -370,6 +376,8 @@ public sealed class Hub : IAsyncDisposable {
             return Error("instance_not_connected",
                 $"No game instance named '{instance}' is connected (connected: {string.Join(", ", _sessions.Values.Where(s => !s.Closed).Select(s => s.Instance))})");
         }
+
+        if (Guard != null && await Guard(session.Instance, command) is { } refusal) return refusal;
 
         if (!AllowDefaultSaves && args != null && args.ContainsKey("allowDefaultSaves")) {
             args = (JsonObject) args.DeepClone();
@@ -399,6 +407,7 @@ public sealed class Hub : IAsyncDisposable {
         response.Remove("id");
         response["instance"] = session.Instance;
         response["roundTripMs"] = (int) (DateTime.UtcNow - started).TotalMilliseconds;
+        if (After != null) await After(session.Instance, command);
         return response;
     }
 

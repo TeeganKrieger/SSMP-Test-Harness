@@ -92,6 +92,7 @@ public sealed class InProcessBackend : IHarnessBackend {
 
     public InProcessBackend(string token, string listen, Action<string> log) {
         _hub = new Hub(token);
+        Flows.SaveWatch.Attach(_hub);
         _server = new DaemonServer(_hub, listen, log);
         _server.Start();
     }

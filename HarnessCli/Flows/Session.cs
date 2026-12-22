@@ -62,7 +62,7 @@ internal sealed class Session {
 
     private static async Task<IHarnessBackend> ProgramBackend(Args a) {
         var url = a.Option("daemon") ?? Environment.GetEnvironmentVariable("HARNESS_DAEMON") ?? $"http://{Program.DefaultListen}";
-        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return RecipeBackend.Wrap(new HttpBackend(url));
+        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new SaveAlertBackend(RecipeBackend.Wrap(new HttpBackend(url)));
         if (a.Flag("dry-run")) return new HttpBackend(url);
         throw new HubException(0, "no_daemon", $"No daemon reachable at {url} (start one with 'harness serve')");
     }
@@ -127,6 +127,8 @@ internal sealed class Session {
             _out.WriteLine($"{steps.Count} step(s), plan {hash}");
             return 0;
         }
+
+        if (SaveAlert.Active) throw new SaveAlertException(SaveAlert.Message());
 
         // One live session per state file: two sessions sharing an --out dir (same plan name) would overwrite each other's state and report.
         using var stateLock = StateLock.Acquire(_statePath);
@@ -208,6 +210,11 @@ internal sealed class Session {
             ["progress"] = $"{_total}/{_total}", ["toast"] = $"Session {name} finished: {counts}", ["toastSeconds"] = 20
         });
         await OverlayLabel.Flush();
+        if (SaveAlert.Active) {
+            _out.WriteLine(SaveAlert.Message());
+            return SaveAlert.ExitCode;
+        }
+
         if (_exitCode == 3) return 3;
         return ((JsonObject) _state["steps"]!).Any(kv => (string?) kv.Value?["status"] is "fail" or "timeout" or "error") ? 1 : 0;
     }
@@ -430,6 +437,13 @@ internal sealed class Session {
         bool forced;
         lock (_lock) forced = _forceAlways.Contains(id);
         if (!forced && (Done(id) || (_only != null && !_only.Contains(id)))) return false;
+        if (SaveAlert.Active) {
+            // Stop here; the steps stay unrun, so --resume after `saves ack` picks them up
+            if (!_abort) _out.WriteLine($"{id}: session stopped. {SaveAlert.Message()}");
+            _abort = true;
+            return false;
+        }
+
         var local = unit?.Vars ?? new Dictionary<string, string>();
         var step = (JsonObject) Interp(raw, local)!;
         var instances = InstancesOf(step, unit);
