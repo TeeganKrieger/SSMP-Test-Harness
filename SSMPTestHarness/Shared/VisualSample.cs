@@ -42,6 +42,8 @@ public sealed class VisualSample {
     public string scene = "";
     public string gameState = "";
     public bool heroControl = true;
+    /// <summary>The game has taken the hero's control (cutscene, dialogue) or the hero is dead; false with heroControl false = only the input is off. null = not recorded.</summary>
+    public bool? held;
     public bool transition;
     /// <summary>Main camera: position, vertical field of view in degrees (includes the zoom), width / height, zoom factor.</summary>
     public double camX, camY, camZ, fov, aspect, zoom = 1;

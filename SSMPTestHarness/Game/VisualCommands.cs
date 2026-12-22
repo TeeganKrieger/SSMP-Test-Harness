@@ -161,6 +161,7 @@ internal sealed class VisualCommands {
             seq = _seq + 1, t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), scene = GameCommands.CurrentScene(),
             gameState = gm != null ? gm.GameState.ToString() : "", transition = gm != null && gm.IsInSceneTransition,
             heroControl = hero != null && hero.acceptingInput && !hero.controlReqlinquished,
+            held = hero != null ? hero.controlReqlinquished || hero.cState.dead || hero.cState.hazardRespawning : null,
             fade = gm != null ? Math.Round(ScreenFaderUtils.GetColour().a, 3) : 0
         };
         if (cam != null) {

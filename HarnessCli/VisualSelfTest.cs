@@ -27,6 +27,10 @@ internal static class VisualSelfTest {
         Explanations();
         OwnChanges();
         Joined();
+        OneSided();
+        NoInput();
+        Timing();
+        Coverage();
         Files();
         return _failures;
     }
@@ -124,7 +128,7 @@ internal static class VisualSelfTest {
         Skips("a different scene", s => s.scene = "Belltown_08", "different scenes");
         Skips("a paused game", s => s.gameState = "PAUSED", "not in play");
         Skips("a fade", s => s.fade = 0.8, "fade");
-        Skips("a hero without control", s => s.heroControl = false, "controllable");
+        Skips("a hero the game has taken control of", s => { s.heroControl = false; s.held = true; }, "control");
         Skips("samples too far apart", s => s.t += 100_000, "within");
     }
 
@@ -468,6 +472,101 @@ internal static class VisualSelfTest {
         var two = VisualCompare.Run(a, Side(false, l => { l.RemoveAll(i => i.key == "Lantern/flame"); l.RemoveAll(i => i.key == "Pod"); }, 0.06, secs: 30), cfg);
         VisualCompare.Join(two, cfg);
         Check(two.Findings.Count(x => x.Kind == "missing") == 3, "visual: different objects, also two of one key, stay apart: " + Show(two));
+    }
+
+    // a splash that plays for one second, six times
+    private static Action<VisualSample> Splash(string parent = "Whale extra", string name = "splash", double x = 52, string kind = "p") => s => {
+        var sec = (s.t - 1_000_000) / 1000.0;
+        if (sec % 5 < 1.0) s.items.Add(new VisualItem { key = "Room/" + parent + "/" + name, kind = kind, x = x, y = 9, cx = x, cy = 9 });
+    };
+
+    private static void OneSided() {
+        var cfg = new VisualConfig();
+        VisualResult Cmp(Action<VisualSample>? host, Action<VisualSample>? client, double secs = 30) =>
+            VisualCompare.Run(Side(true, secs: secs, all: host), Side(false, offset: 0.06, secs: secs, all: client), cfg);
+
+        var r = Cmp(Splash(), null);
+        Check(r.Findings is [{ Kind: "one-sided", Times: 6 }] && r.Findings[0].Detail.Contains("on the host, never on the client"), "visual: an effect that repeats on one side only is reported: " + Show(r));
+        r = Cmp(null, Splash(kind: "s"));
+        Check(r.Findings is [{ Kind: "one-sided" }] && r.Findings[0].Detail.Contains("on the client, never"), "visual: also a sprite, also the other way round: " + Show(r));
+        r = Cmp(Splash(), Splash());
+        Check(r.Findings.Count == 0, "visual: an effect on both sides is nothing: " + Show(r));
+        r = Cmp(Splash(), null, secs: 10);
+        Check(r.Findings.Count == 0, "visual: twice is not enough: " + Show(r));
+        r = Cmp(Splash("Whale extra"), Splash("Other parent/Whale extra"));
+        Check(r.Findings.Count == 0, "visual: a different parent further up is the same object: " + Show(r));
+        r = Cmp(Splash("Whale extra"), Splash("Copy"));
+        Check(r.Findings.Count == 0, "visual: the same name at the same place under another parent is the same object: " + Show(r));
+        r = Cmp(Splash(), s => s.camX += 40);
+        Check(r.Findings.All(f => f.Kind != "one-sided"), "visual: not counted while the other game looks elsewhere: " + Show(r));
+        r = Cmp(Splash(), s => s.gameState = "PAUSED");
+        Check(r.Findings.All(f => f.Kind != "one-sided"), "visual: not counted while the other game is not in play: " + Show(r));
+        r = Cmp(s => { Splash()(s); s.zoom = 1; }, s => s.held = true);
+        Check(r.Compared == 0 && r.Findings is [{ Kind: "one-sided" }], "visual: found although no pair is compared: " + Show(r));
+    }
+
+    private static void NoInput() {
+        VisualResult Cmp(Action<VisualSample> client) => Pair(clientEdit: l => l.RemoveAll(i => i.key == "Lantern"), clientAll: client);
+        var r = Cmp(s => { s.heroControl = false; s.held = false; });
+        Check(r.Compared > 10 && r.Unsure == 0 && r.Findings.Count == 1, $"visual: a hero who only has no input is compared: {r.Compared} {Show(r)}");
+        r = Cmp(s => { s.heroControl = false; s.held = true; });
+        Check(r.Compared == 0, "visual: a cutscene or dialogue is not compared");
+        r = Cmp(s => s.heroControl = false);
+        Check(r.Compared > 10 && r.Unsure == r.Compared, $"visual: an old recording without input is compared and counted as unsure: {r.Compared} {r.Unsure}");
+        r = Cmp(s => { if (s.seq > 8) s.heroControl = false; });
+        Check(r.Compared is > 0 and <= 8, $"visual: an old recording with a stretch without control does not compare that stretch: {r.Compared}");
+        r = VisualCompare.Run(Side(true, all: Cutscene), Side(false, offset: 0.06, all: Cutscene), new VisualConfig());
+        Check(r.Compared == 0, $"visual: an old recording of a sequence that runs into cutscene scenes is not compared: {r.Compared}");
+        static void Cutscene(VisualSample s) { s.heroControl = false; if (s.seq > 5) s.gameState = "CUTSCENE"; }
+        r = Cmp(s => { s.heroControl = false; s.zoom = 1.2; });
+        Check(r.Compared == 0, "visual: an old recording with another camera zoom is not compared");
+    }
+
+    // rocks that fall for 1 s, at x = 40, 46, 52... every 3 s; each side may shift them in time or place
+    private static Action<VisualSample> Rocks(Func<int, double> late, double aside = 0) => s => {
+        var sec = (s.t - 1_000_000) / 1000.0;
+        for (var k = 0; k < 9; k++) {
+            var age = sec - (2 + 3 * k + late(k));
+            if (age < 0 || age >= 1.1) continue;
+            double x = 36 + 13 * (k % 3) + aside, y = 16 - 8 * age;
+            s.items.Add(new VisualItem { key = "Boulder/Sprites/Sprite" + (k % 2 == 0 ? "" : " (1)"), sprite = "rock", x = x, y = y, cx = x, cy = y });
+        }
+    };
+
+    private static void Timing() {
+        Check(!new VisualConfig().Timing, "visual: the out-of-step rule is off unless asked for");
+        var cfg = new VisualConfig { Timing = true };
+        VisualResult Cmp(Action<VisualSample> client, Action<VisualSample>? host = null) =>
+            VisualCompare.Run(Side(true, secs: 30, all: host ?? Rocks(_ => 0)), Side(false, offset: 0.23, secs: 30, all: client), cfg);
+        List<VisualFinding> Off(VisualResult r) => r.Findings.Where(f => f.Kind == "out-of-step").ToList();
+
+        var r = Cmp(Rocks(_ => 1.0));
+        Check(Off(r) is [var late] && late.Key == "Boulder" && late.Detail.Contains("at another time") && late.Detail.Contains("client later"), "visual: rocks 1 s late are reported once: " + Show(r) + " " + string.Join("|", Off(r).Select(f => f.Detail)));
+        r = Cmp(Rocks(_ => 0, aside: 5));
+        Check(Off(r) is [var aside] && aside.Detail.Contains("at another place (typically 5.0"), "visual: rocks 5 units aside are reported: " + Show(r) + " " + string.Join("|", Off(r).Select(f => f.Detail)));
+        r = Cmp(Rocks(k => k % 2 == 0 ? 0.2 : -0.2));
+        Check(Off(r).Count == 0, "visual: rocks with 0.2 s jitter are fine: " + Show(r) + " " + string.Join("|", Off(r).Select(f => f.Detail)));
+        r = Cmp(s => { Rocks(_ => 1.0)(s); s.heroes.Add(new VisualHero { name = "local", x = 52, y = 15 }); }, s => { Rocks(_ => 0)(s); s.heroes.Add(new VisualHero { name = "local", x = 52, y = 15 }); });
+        Check(Off(r).All(f => f.Times < 9), "visual: appearances at a hero are left out as their own effects: " + Show(r));
+    }
+
+    private static void Coverage() {
+        var cfg = new VisualConfig();
+        var r = Pair(clientAll: s => { if (s.seq > 4) s.gameState = "CUTSCENE"; });
+        var w = Flows.VisualCheck.Warnings(r, cfg);
+        Check(w.Any(x => x.StartsWith("INCOMPLETE: only 4 of 16")), "visual: under half compared is said: " + string.Join(" | ", w));
+        r = Pair();
+        w = Flows.VisualCheck.Warnings(r, cfg);
+        Check(w is [var only] && only.StartsWith("PICTURES NOT COMPARED: ") && only.Contains("no picture recorded"), "visual: missing pictures are said with the reason: " + string.Join(" | ", w));
+        VisualResult With(double dy) {
+            var a = Side(true, all: Image((_, _) => 0));
+            return VisualCompare.Run(a, Side(false, offset: 0.06, all: s => { Image((_, _) => 0)(s); s.camY += dy; }), cfg);
+        }
+
+        w = Flows.VisualCheck.Warnings(With(-1.5), cfg);
+        Check(w is [var cam] && cam.Contains("cameras are not at the same place"), "visual: cameras apart are the reason: " + string.Join(" | ", w));
+        w = Flows.VisualCheck.Warnings(With(0), cfg);
+        Check(w.Count == 0, "visual: a complete comparison has no warning: " + string.Join(" | ", w));
     }
 
     private static void Files() {

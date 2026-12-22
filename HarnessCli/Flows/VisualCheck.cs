@@ -14,13 +14,13 @@ namespace HarnessCli.Flows;
 /// Informational only: the exit code does not depend on findings.
 /// </summary>
 internal static class VisualCheck {
-    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance]\n" +
-                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance]";
+    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--timing]\n" +
+                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--timing]";
 
     private static readonly JsonSerializerOptions Options = new() { IncludeFields = true };
 
     public static async Task<int> Command(Args a) {
-        var cfg = new VisualConfig { Importance = a.Flag("importance") };
+        var cfg = new VisualConfig { Importance = a.Flag("importance"), Timing = a.Flag("timing") };
         if (double.TryParse(a.Option("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d >= 0) cfg.DurationSec = d;
         var replay = a.Option("replay");
         if (replay != null) return Analyse(replay, a.Option("out") ?? replay, a.Option("baseline"), a.Option("accepted"), cfg);
@@ -180,7 +180,9 @@ internal static class VisualCheck {
             ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["times"] = f.Times, ["box"] = Boxes(f), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored, ["explainedBy"] = f.Explainer is { } e ? $"{e.Kind} {e.Key}" : null
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
+        var warnings = Warnings(res, cfg);
         var doc = new JsonObject {
+            ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["comparedWithoutInput"] = res.Unsure,
             ["findings"] = new JsonArray(res.Findings.Select(f => (JsonNode) Json1(f)).ToArray()),
             ["ignored"] = new JsonArray(res.Ignored.Select(f => (JsonNode) Json1(f)).ToArray()),
             ["samplesHost"] = res.SamplesA, ["samplesClient"] = res.SamplesB, ["compared"] = res.Compared, ["imageCompared"] = res.ImageCompared,
@@ -191,13 +193,14 @@ internal static class VisualCheck {
         File.WriteAllText(Path.Combine(outDir, "summary.json"), doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         var md = new StringBuilder("# Visual sync check\n\n");
+        foreach (var w in warnings) md.Append($"**{w}**\n\n");
         md.Append($"Importance map: {(cfg.Importance ? "on" : "off")}\n\nRecording: {dir}\n\nSamples: host {res.SamplesA}, client {res.SamplesB}; compared {res.Compared} (images {res.ImageCompared}); short differences not reported: {res.ShortDifferences}.\n");
         if (cost.Count > 0) md.Append($"Sample cost in the games: mean {Hx.F(cost.Average())} ms, max {Hx.F(cost.Max())} ms.\n");
         if (res.CappedPairs > 0) md.Append($"CAPPED item list in {res.CappedPairs} compared pair(s): missing/extra were not checked there.\n");
         if (!a.Concat(b).Any(s => s.items.Any(i => i.role != null)))
             md.Append("Levels: the recording does not say which objects are gameplay or scenery; all but entities are unknown and listed (strictly) as gameplay.\n");
         foreach (var (k, n) in res.Skipped) md.Append($"Not compared: {n} x {k}.\n");
-        if (res.Compared == 0) md.Append("NOTHING WAS COMPARED.\n");
+        if (res.Unsure > 0) md.Append($"{res.Unsure} compared pair(s) had a hero without input; this recording cannot tell whether that was a cutscene or dialogue.\n");
         void Table(string title, List<VisualFinding> list) {
             md.Append($"\n## {title} ({list.Count(f => f.Explainer == null)})\n\n");
             if (list.Count == 0) { md.Append("none\n"); return; }
@@ -211,8 +214,22 @@ internal static class VisualCheck {
         Table("Ignored", res.Ignored);
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
         Console.WriteLine($"visual-check: {res.Findings.Count(f => f.Explainer == null)} difference(s), {res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
+        foreach (var w in warnings) Console.WriteLine(w);
         foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {(f.Explainer != null ? "  explains: " : "")}{f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Times > 1 ? $" in {f.Times} times" : "")}{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
+        foreach (var w in warnings) Console.WriteLine($"visual-check: {w}");
         return 0;
+    }
+
+    /// <summary>What keeps a result from meaning "no differences": too few pairs compared, or the pictures never.</summary>
+    internal static List<string> Warnings(VisualResult res, VisualConfig cfg) {
+        static string Main(SortedDictionary<string, int> why) => string.Join("; ", why.OrderByDescending(k => k.Value).Take(2).Select(k => $"{k.Value} x {k.Key}"));
+        var res2 = new List<string>();
+        if (res.Compared == 0 || res.Compared < cfg.MinCompared * res.SamplesA)
+            res2.Add($"INCOMPLETE: only {res.Compared} of {res.SamplesA} pairs compared ({(res.SamplesA > 0 ? 100 * res.Compared / res.SamplesA : 0)}%); "
+                     + $"finding nothing does not mean there is nothing. Not compared: {(res.Skipped.Count > 0 ? Main(res.Skipped) : "no samples")}.");
+        if (res.ImageCompared == 0)
+            res2.Add($"PICTURES NOT COMPARED: {(res.NoImage.Count > 0 ? Main(res.NoImage) : "no pair was compared")}.");
+        return res2;
     }
 
     /// <summary>Unexplained picture differences first, then by importance; each explained one right under its cause.</summary>
