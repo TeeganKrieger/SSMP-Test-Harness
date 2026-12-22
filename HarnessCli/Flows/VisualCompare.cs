@@ -24,6 +24,16 @@ internal sealed class VisualConfig {
     /// <summary>A tile differs when the mean difference of its cells (luminance 0..255) is above this.</summary>
     public double TileTol = 18;
     public double HeroRadius = 2.5;
+    /// <summary>One-sided effects: an episode ends after this long unseen; this many are needed; the same name within this far on the other side is the same thing.</summary>
+    public double EpisodeGap = 1.5, TwinDist = 2;
+    public int Episodes = 3;
+    public bool OneSidedSprites = true;
+    /// <summary>Out-of-step appearances (<see cref="VisualTiming"/>; off by default, it reports too much that is harmless): off by more than this in seconds or units; partners at most MatchSec apart; only things
+    /// visible up to ShortSec, further than OwnDist from any hero; at least OffShare of a kind's appearances off.</summary>
+    public bool Timing;
+    public double TimeTol = 0.6, PlaceTol = 1.5, FallStep = 12, MatchSec = 3, ShortSec = 4, OwnDist = 3, OffShare = 0.34, HeroesFar = 10;
+    /// <summary>Largest difference of the camera zoom for which a hero without input still sees a normal view; below this share of compared pairs the result is incomplete.</summary>
+    public double ZoomTol = 0.05, MinCompared = 0.5, InputOffShare = 0.9;
     /// <summary>Own-movement rule (see <see cref="VisualCompare.Items"/>): a position is within this of the other side's range.</summary>
     public double RangeTol = 0.1;
     /// <summary>Room settings are compared when the local heroes and the cameras are at most this far apart; a lasting screen fade needs longer.</summary>
@@ -94,6 +104,12 @@ internal sealed class VisualResult {
     public int SamplesA, SamplesB, Pairs, Compared, ImageCompared, CappedPairs, ShortDifferences;
     /// <summary>Why pairs were not compared.</summary>
     public SortedDictionary<string, int> Skipped = new(StringComparer.Ordinal);
+    /// <summary>Compared pairs where a hero had no input, from recordings that cannot say whether the game had taken control.</summary>
+    public int Unsure;
+    /// <summary>Why the pictures of compared pairs were not compared.</summary>
+    public SortedDictionary<string, int> NoImage = new(StringComparer.Ordinal);
+    /// <summary>Client camera minus host camera where the pictures were not compared for it.</summary>
+    public List<(double x, double y)> CameraGaps = new();
 }
 
 internal static class VisualCompare {
@@ -169,6 +185,7 @@ internal static class VisualCompare {
         var sb = History(b, cfg);
         var settledA = Settled(a, cfg);
         var settledB = Settled(b, cfg);
+        bool offA = InputOff(a, cfg), offB = InputOff(b, cfg);
         var open = new List<Track>();
         var done = new List<Track>();
         var tiles = new Track?[TilesX * TilesY];
@@ -187,7 +204,7 @@ internal static class VisualCompare {
             List<Matched>? bestMatched = null;
             string? why = null;
             for (var j = bi; j < b.Count && b[j].t <= s.t + window; j++) {
-                var reason = Gate(s, b[j], settledA[i], settledB[j], cfg);
+                var reason = Gate(s, b[j], settledA[i], settledB[j], offA, offB, cfg);
                 if (reason != null) { why ??= reason; continue; }
                 var m = new List<Matched>();
                 var d = Items(s, b[j], sa[i], sb[j], ownA, ownB, cfg, i, j, m);
@@ -228,8 +245,15 @@ internal static class VisualCompare {
                 open.RemoveAt(k);
             }
 
+            if ((!s.heroControl && s.held == null) || (!b[best].heroControl && b[best].held == null)) res.Unsure++;
             var bad = BadTiles(cells, i, best, cfg);
-            if (bad == null) continue;
+            if (bad == null) {
+                Count(res.NoImage, s.img == null || b[best].img == null ? "no picture recorded"
+                    : !SameView(s, b[best], cfg) ? "the cameras are not at the same place"
+                    : "a picture could not be read");
+                if (!SameView(s, b[best], cfg)) res.CameraGaps.Add((b[best].camX - s.camX, b[best].camY - s.camY));
+                continue;
+            }
             res.ImageCompared++;
             for (var n = 0; n < tiles.Length; n++) {
                 var t = tiles[n];
@@ -261,6 +285,8 @@ internal static class VisualCompare {
         TileFindings(res, tileDone, a, cfg);
         Frozen(res, matched, Anims(a, sa, cfg), Anims(b, sb, cfg), a, cfg);
         Settings(res, a, b, settledA, settledB, cfg);
+        OneSided(res, a, b, cfg);
+        if (cfg.Timing) VisualTiming.Find(res, a, b, cfg);
         foreach (var f in res.Findings) f.Weight = f.Kind == "tiles"
             ? f.Tiles.Max(n => TileWeight(a[f.PairA], b[f.PairB], n, cfg))
             : f.Kind == "setting" ? 1
@@ -325,7 +351,7 @@ internal static class VisualCompare {
                 if (!o.settings.TryGetValue(name, out var w)) continue;
                 var fade = name == "fade";
                 // cutscenes and dialogue dim one side on their own; only the fade is looked at then
-                if (!fade && !(s.heroControl && o.heroControl)) continue;
+                if (!fade && !Free(s, o, InputOff(a, cfg), InputOff(b, cfg), cfg)) continue;
                 var differs = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) && double.TryParse(w, NumberStyles.Float, CultureInfo.InvariantCulture, out var y)
                     ? Math.Abs(x - y) > cfg.SettingTol : v != w;
                 if (open.TryGetValue(name, out var cur) && (!differs || s.t - cur.track.LastMs > cfg.GapSec * 1000)) Close(name);
@@ -560,14 +586,119 @@ internal static class VisualCompare {
         return res;
     }
 
-    internal static string? Gate(VisualSample a, VisualSample b, bool settledA, bool settledB, VisualConfig cfg) {
+    internal static string? Gate(VisualSample a, VisualSample b, bool settledA, bool settledB, bool offA, bool offB, VisualConfig cfg) {
         if (a.scene != b.scene) return "different scenes";
         if (a.gameState != "PLAYING" || b.gameState != "PLAYING") return "not in play (menu, pause, cutscene, load)";
         if (a.transition || b.transition) return "scene transition";
         if (a.fade > cfg.FadeMax || b.fade > cfg.FadeMax) return "screen fade";
-        if (!a.heroControl || !b.heroControl) return "a hero is not controllable (cutscene, dialogue, hit)";
+        if (!Free(a, b, offA, offB, cfg)) return "the game has a hero's control (cutscene, dialogue, death)";
         if (!settledA || !settledB) return "scene just entered";
         return null;
+    }
+
+    /// <summary>
+    /// Does neither side sit in a cutscene or dialogue? A hero who merely has no input sees the room as usual. Recordings without
+    /// <see cref="VisualSample.held"/> cannot tell; there only the camera zoom is left to show it.
+    /// </summary>
+    private static bool Free(VisualSample a, VisualSample b, bool offA, bool offB, VisualConfig cfg) {
+        bool Side(VisualSample s, bool off) => s.heroControl || (s.held == null ? off && Math.Abs(a.zoom - b.zoom) <= cfg.ZoomTol : s.held == false);
+        return a.held != true && b.held != true && Side(a, offA) && Side(b, offB);
+    }
+
+    /// <summary>For recordings without <see cref="VisualSample.held"/>: was nearly the whole recording in play, and the hero without input for nearly
+    /// all of it? A cutscene or dialogue does not fill a whole recording.</summary>
+    private static bool InputOff(IReadOnlyList<VisualSample> list, VisualConfig cfg) {
+        var play = list.Where(InPlay).ToList();
+        return play.Count > 0 && play.Count >= cfg.InputOffShare * list.Count && play.Count(s => !s.heroControl) >= cfg.InputOffShare * play.Count;
+    }
+
+    private sealed class Episode {
+        public long From, To;
+        public int Sample;
+        public required VisualItem Item;
+    }
+
+    /// <summary>The last two names: a parent that differs between the games does not split an object in two.</summary>
+    private static string Short(string key) {
+        var parts = key.Split('/');
+        return parts.Length <= 2 ? key : parts[^2] + "/" + parts[^1];
+    }
+
+    /// <summary>
+    /// Short effects that show again and again on one side and never on the other: pairs miss them (too short, or not compared at all).
+    /// Uses every sample in play, compared or not. An episode counts only when the other game was in the same scene at that moment, looked
+    /// at that place and had nothing of that name near it.
+    /// </summary>
+    private static void OneSided(VisualResult res, IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg) {
+        if (a.Count == 0 || b.Count == 0) return;
+        long start = Math.Max(a[0].t, b[0].t), end = Math.Min(a[^1].t, b[^1].t);
+        var found = new List<(string scene, bool host, bool scenery, string id, List<(Episode e, int partner)> episodes)>();
+        foreach (var host in new[] { true, false }) {
+            var mine = host ? a : b;
+            var other = host ? b : a;
+            static (string, string) Id(VisualItem i) => (i.kind, Short(i.key));
+            static bool Usable(VisualItem i) => i.a >= 0.05 && !i.key.StartsWith("_GameCameras/", StringComparison.Ordinal);
+            var there = other.SelectMany(s => s.items).Where(Usable).Select(Id).ToHashSet();
+            var seen = new Dictionary<(string scene, string kind, string id), List<Episode>>();
+            for (var i = 0; i < mine.Count; i++) {
+                var s = mine[i];
+                if (s.t < start || s.t > end || !InPlay(s) || s.fade > cfg.FadeMax) continue;
+                foreach (var it in s.items) {
+                    if (!Usable(it) || it.kind != "p" && !cfg.OneSidedSprites || there.Contains(Id(it))) continue;
+                    var id = (s.scene, it.kind, Short(it.key));
+                    if (!seen.TryGetValue(id, out var list)) seen[id] = list = new List<Episode>();
+                    if (list.Count > 0 && s.t - list[^1].To <= cfg.EpisodeGap * 1000) list[^1].To = s.t;
+                    else list.Add(new Episode { From = s.t, To = s.t, Sample = i, Item = it });
+                }
+            }
+
+            foreach (var ((scene, kind, id), list) in seen) {
+                var leaf = id[(id.LastIndexOf('/') + 1)..];
+                var counted = new List<(Episode, int)>();
+                var j = 0;
+                foreach (var e in list) {
+                    long from = e.From - (long) (cfg.PairSec * 1000), to = e.To + (long) (cfg.PairSec * 1000);
+                    while (j < other.Count && other[j].t < from) j++;
+                    var partner = -1;
+                    var twin = false;
+                    for (var k = j; k < other.Count && other[k].t <= to; k++) {
+                        var o = other[k];
+                        if (o.scene != scene || !InPlay(o) || o.capped || o.fade > cfg.FadeMax || !VisualView.Contains(o, e.Item.cx, e.Item.cy, e.Item.z, -cfg.Inset)) continue;
+                        if (partner < 0) partner = k;
+                        twin |= o.items.Any(i => i.kind == kind && i.key[(i.key.LastIndexOf('/') + 1)..] == leaf && Math.Sqrt(Sq(i.x - e.Item.x) + Sq(i.y - e.Item.y)) <= cfg.TwinDist);
+                    }
+
+                    if (partner >= 0 && !twin) counted.Add((e, partner));
+                }
+
+                if (counted.Count >= cfg.Episodes) found.Add((scene, host, IsScenery(counted[0].Item1.Item), id, counted));
+            }
+        }
+
+        foreach (var g in found.GroupBy(f => (f.scene, f.host, f.scenery, parent: f.id.Contains('/') ? f.id[..f.id.IndexOf('/')] : f.id))) {
+            var members = g.OrderByDescending(m => m.episodes.Count).ThenBy(m => m.id, StringComparer.Ordinal).ToList();
+            var spans = new List<(long from, long to)>();
+            foreach (var (from, to) in members.SelectMany(m => m.episodes).Select(x => (x.e.From, x.e.To)).OrderBy(x => x)) {
+                if (spans.Count > 0 && from <= spans[^1].to + cfg.EpisodeGap * 1000) spans[^1] = (spans[^1].from, Math.Max(spans[^1].to, to));
+                else spans.Add((from, to));
+            }
+
+            var (first, partner) = members[0].episodes[0];
+            var keys = members.Select(m => m.episodes[0].e.Item.key).ToList();
+            var split = keys.Select(k => k.Split('/')).ToList();
+            var common = 0;
+            while (split.All(p => p.Length > common + 1 && p[common] == split[0][common])) common++;
+            var names = members.Select(m => $"{m.id[(m.id.LastIndexOf('/') + 1)..]} ({m.episodes.Count}x{(m.episodes[0].e.Item.kind == "p" ? "" : ", sprite")})");
+            res.Findings.Add(new VisualFinding {
+                Kind = "one-sided", Scene = g.Key.scene, Scenery = g.Key.scenery, X = first.Item.x, Y = first.Item.y,
+                Key = members.Count == 1 ? keys[0] : common > 0 ? string.Join("/", split[0].Take(common)) : g.Key.parent,
+                Count = members.Count == 1 ? 0 : members.Count,
+                Members = members.Select((m, n) => (keys[n], m.episodes[0].e.Item.x, m.episodes[0].e.Item.y)).ToList(),
+                Detail = $"{spans.Count} times on the {(g.Key.host ? "host" : "client")}, never on the {(g.Key.host ? "client" : "host")}: {string.Join(", ", names)}",
+                FirstMs = spans[0].from, LastMs = spans[^1].to, Spans = spans, Samples = members.Max(m => m.episodes.Count),
+                PairA = g.Key.host ? first.Sample : partner, PairB = g.Key.host ? partner : first.Sample
+            });
+        }
     }
 
     /// <summary>Per sample and item: how fast it moves and when its picture last changed, followed by key and nearest position.</summary>
@@ -766,7 +897,7 @@ internal static class VisualCompare {
         var window = cfg.GroupSec * 1000;
         for (var i = 0; i < findings.Count; i++) {
             var first = findings[i];
-            if (first.Kind == "tiles" || Top(first.Key).Length == 0) continue;
+            if (first.Kind is "tiles" or "one-sided" or "out-of-step" || Top(first.Key).Length == 0) continue;
             var members = new List<VisualFinding> { first };
             for (var m = 0; m < members.Count; m++)
                 for (var j = findings.Count - 1; j > i; j--) {

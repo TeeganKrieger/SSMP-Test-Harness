@@ -753,6 +753,14 @@ Findings are listed most important first. The weight is 1 within 3 units of a he
 
 `data/visual-accepted.json` lists differences that were decided to be fine (scene or `*`, object path with `*`, kinds, reason, who, date). They move to "Ignored" with the reason. An entry covers only the named kinds on the named object. `--accepted FILE` uses another list.
 
+Short effects (`one-sided`): an object name (last two names) that shows in at least 3 separate episodes (more than 1.5 s apart) on one side and never on the other, one finding per parent. Sprites and particles; every sample in play counts, compared or not. An episode counts only while the other game was in the same scene, looked at that place and had nothing of that name within 2 units. Misses: an effect the other side showed even once, one that happened fewer than 3 times, and the same name playing elsewhere nearby.
+
+Appearances at another time or place (`out-of-step`, only with `--timing`): short sprites that show on both sides, matched by place first and then nearest in time (at most 3 s apart); reported per owner when at least 3 and a third of a kind's appearances are off by more than 0.6 s or 1.5 units or have no partner. Start times are halfway between samples, finer where both fall through a common height; at 2 Hz about +-0.5 s. Clocks are one PC's. Off by default: far more than one harmless report per 10 minutes in busy rooms (waving decorations, random debris).
+
+A hero who only has no input (scripted tests) is compared; a cutscene or dialogue (the game holds the hero: `held`) is not. Recordings without `held`: compared when that side was in play for at least 90% of the recording and without input for at least 90% of that, and both camera zooms agree (counted as `comparedWithoutInput`).
+
+When fewer than half of the pairs were compared, or no picture was, the summary starts with `INCOMPLETE` / `PICTURES NOT COMPARED` with the reason, and so does the last output line.
+
 Rules against false reports (and what they can miss):
 
 - Objects that change by themselves: `scale`, `flip` and `alpha` are noise when both sides' values wander and each one's value of the moment is within the other's range; `elsewhere` additionally needs the difference to be no larger than the object's own step between samples (so a slow sea out of step is still found). Never for synced entities or objects marked gameplay. Misses: two of such objects that are really out of step, and facing of anything that turns on both sides.
