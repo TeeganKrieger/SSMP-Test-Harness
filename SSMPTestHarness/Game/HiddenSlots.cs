@@ -22,7 +22,7 @@ internal static class HiddenSlots {
         _ssmp = ssmp;
         try {
             harmony.Patch(AccessTools.Method(typeof(Platform), "IsSaveSlotIndexValid"), postfix: new HarmonyMethod(typeof(HiddenSlots), nameof(IsValidPostfix)));
-            harmony.Patch(AccessTools.Method(typeof(GameManager), "SetLoadedGameData"), postfix: new HarmonyMethod(typeof(HiddenSlots), nameof(LoadedPostfix)));
+            harmony.Patch(AccessTools.Method(typeof(GameManager), "SetLoadedGameData", new[] { typeof(SaveGameData), typeof(int) }), postfix: new HarmonyMethod(typeof(HiddenSlots), nameof(LoadedPostfix)));
             _unavailable = null;
         } catch (Exception e) {
             _unavailable = "patching the game failed: " + e.Message;
