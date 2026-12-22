@@ -30,22 +30,24 @@ internal static class SaveWatch {
     }
 
     /// <summary>One check of a machine through one of its instances; raises the alert on changed saves.</summary>
-    public static async Task Check(Func<JsonObject, Task<JsonObject>> hash, string machine, TextWriter w, string where) {
+    /// <returns>False if the folder could not be checked.</returns>
+    public static async Task<bool> Check(Func<JsonObject, Task<JsonObject>> hash, string machine, TextWriter w, string where) {
         var file = SaveIntegrity.BaselineFile(machine, "default");
         if (!File.Exists(file)) {
             var doc = await Snapshot(hash, machine);
-            if (doc == null) return;
+            if (doc == null) return false;
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             await File.WriteAllTextAsync(file, doc.ToJsonString(Json.Pretty));
             w.WriteLine($"!!! no save-integrity baseline for {machine}: created one from the CURRENT saves ({file})");
-            return;
+            return true;
         }
 
         var r = await hash(new JsonObject { ["folder"] = "default" });
-        if ((bool?) r["ok"] != true) return;
+        if ((bool?) r["ok"] != true) return false;
         var baseline = JsonNode.Parse(await File.ReadAllTextAsync(file));
         var changes = SaveIntegrity.Compare(baseline?["folders"]?["default"], r["result"]);
         if (changes.Count > 0) SaveAlert.Trip(w, where, machine, changes);
+        return true;
     }
 
     public static void Warn(TextWriter w, string where, string machine, List<string> changes) {
@@ -82,21 +84,26 @@ internal static class SaveWatch {
             var info = hub.Instances().OfType<JsonObject>().FirstOrDefault(i => string.Equals((string?) i["instance"], instance, StringComparison.OrdinalIgnoreCase));
             var process = (string?) info?["processId"] ?? instance;
             if (info != null && (name == "game/quit" || (!harmless && !checkedProcesses.ContainsKey(process)))) {
-                await CheckVia(hub, info, name == "game/quit" ? "before quit" : "before first action");
-                checkedProcesses[process] = true;
+                if (await CheckVia(hub, info, name == "game/quit" ? "before quit" : "before first action")) {
+                    checkedProcesses[process] = true;
+                } else if (!harmless) {
+                    return Daemon.Hub.Error("save_check_failed",
+                        "the single-player saves could not be checked before the first action of this game: refused, try again");
+                }
             }
 
             return !harmless && SaveAlert.Active ? Daemon.Hub.Error(SaveAlert.Code, SaveAlert.Message()) : null;
         };
     }
 
-    private static async Task CheckVia(Daemon.Hub hub, JsonObject info, string where) {
+    private static async Task<bool> CheckVia(Daemon.Hub hub, JsonObject info, string where) {
         var name = (string?) info["instance"];
-        if (name == null) return;
+        if (name == null) return false;
         try {
-            await Check(a => hub.Call(name, "saves/hash", a, 120000), MachineOf(info), Console.Out, where);
+            return await Check(a => hub.Call(name, "saves/hash", a, 120000), MachineOf(info), Console.Out, where);
         } catch (Exception e) {
             Console.Error.WriteLine($"save check error: {e.Message}");
+            return false;
         }
     }
 
