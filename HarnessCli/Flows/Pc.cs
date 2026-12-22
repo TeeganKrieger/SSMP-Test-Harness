@@ -255,6 +255,14 @@ public static class Pc {
     /// <summary>Graceful: game/quit through the plugin, then the launcher waits (--grace, default 45 s) and kills only what is still alive.</summary>
     public static async Task<int> Stop(PcClient c, string pc, Args a, List<string> names, TextWriter o) {
         var connected = await ConnectedNames(c);
+        // Right after a daemon restart (packaging) the games are still reconnecting: one that is not connected would never
+        // be asked to quit and only be killed after the grace time.
+        for (var i = 0; i < 20 && !names.All(connected.Contains); i++) {
+            await Task.Delay(1000);
+            connected = await ConnectedNames(c);
+        }
+
+        foreach (var n in names.Where(n => !connected.Contains(n))) o.WriteLine($"quit {n}: not connected, not asked");
         foreach (var n in names.Where(connected.Contains)) {
             try {
                 var res = await c.Send(HttpMethod.Post, $"api/instances/{Uri.EscapeDataString(n)}/call",
