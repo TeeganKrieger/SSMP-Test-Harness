@@ -16,6 +16,8 @@ public sealed class VisualItem {
     public double x, y, z;
     /// <summary>Centre of the renderer bounds (used for "is it inside a view").</summary>
     public double cx, cy;
+    /// <summary>Half width and height of the bounds; 0 = not recorded.</summary>
+    public double ex, ey;
     public string? sprite;
     public string? clip;
     public int frame = -1;
@@ -52,6 +54,8 @@ public sealed class VisualSample {
     public int dropped;
     public List<VisualHero> heroes = new();
     public List<VisualItem> items = new();
+    /// <summary>Room settings by name (lighting, colour, blur, darkness, screen effects); null = not recorded.</summary>
+    public Dictionary<string, string>? settings;
     /// <summary>base64 of deflate of raw RGB, rows bottom-up; null without image.</summary>
     public string? img;
     public int imgW, imgH;

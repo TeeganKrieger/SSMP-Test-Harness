@@ -145,8 +145,10 @@ internal static class VisualCheck {
         VisualCompare.ApplyAccepted(res, accepted);
         VisualCompare.Group(res.Findings, cfg);
         VisualCompare.Group(res.Ignored, cfg);
+        VisualCompare.Explain(res, a, b, cfg);
         Directory.CreateDirectory(outDir);
-        res.Findings = res.Findings.OrderBy(f => f.Scenery).ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs).ToList(); // gameplay first, each most important first
+        res.Findings = Ordered(res.Findings);
+        res.Ignored = Ordered(res.Ignored);
         var pictures = Path.Combine(outDir, "pairs");
         if (Directory.Exists(pictures)) foreach (var f in Directory.GetFiles(pictures, "*.png")) File.Delete(f);
         for (var i = 0; i < res.Findings.Count; i++) {
@@ -162,7 +164,7 @@ internal static class VisualCheck {
         var t0 = a.Count > 0 ? a[0].t : 0;
         JsonObject Json1(VisualFinding f) => new() {
             ["kind"] = f.Kind, ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
-            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored
+            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored, ["explainedBy"] = f.Explainer is { } e ? $"{e.Kind} {e.Key}" : null
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
         var doc = new JsonObject {
@@ -184,20 +186,31 @@ internal static class VisualCheck {
         foreach (var (k, n) in res.Skipped) md.Append($"Not compared: {n} x {k}.\n");
         if (res.Compared == 0) md.Append("NOTHING WAS COMPARED.\n");
         void Table(string title, List<VisualFinding> list) {
-            md.Append($"\n## {title} ({list.Count})\n\n");
+            md.Append($"\n## {title} ({list.Count(f => f.Explainer == null)})\n\n");
             if (list.Count == 0) { md.Append("none\n"); return; }
             md.Append("| kind | scene | object | weight | seconds | at | whole recording | detail | picture / reason |\n|---|---|---|---|---|---|---|---|---|\n");
             foreach (var f in list)
-                md.Append($"| {f.Kind} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Weight)} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
+                md.Append($"| {(f.Explainer != null ? "- tiles, explained by the line above" : f.Kind)} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Weight)} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
         }
 
-        Table("Gameplay differences", res.Findings.Where(f => !f.Scenery).ToList());
-        Table("Scenery differences", res.Findings.Where(f => f.Scenery).ToList());
+        Table("Gameplay differences", res.Findings.Where(f => !(f.Explainer ?? f).Scenery).ToList());
+        Table("Scenery differences", res.Findings.Where(f => (f.Explainer ?? f).Scenery).ToList());
         Table("Ignored", res.Ignored);
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
-        Console.WriteLine($"visual-check: {res.Findings.Count} difference(s), {res.Ignored.Count} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
+        Console.WriteLine($"visual-check: {res.Findings.Count(f => f.Explainer == null)} difference(s), {res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
+        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {(f.Explainer != null ? "  explains: " : "")}{f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
         return 0;
+    }
+
+    /// <summary>Unexplained picture differences first, then by importance; each explained one right under its cause.</summary>
+    private static List<VisualFinding> Ordered(List<VisualFinding> list) {
+        var res = new List<VisualFinding>();
+        foreach (var f in list.Where(f => f.Explainer == null).OrderBy(f => f.Kind != "unexplained").ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs)) {
+            res.Add(f);
+            res.AddRange(list.Where(p => p.Explainer == f));
+        }
+
+        return res;
     }
 
     private static string Time(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime.ToString("HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);

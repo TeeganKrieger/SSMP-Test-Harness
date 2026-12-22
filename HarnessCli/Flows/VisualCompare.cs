@@ -24,6 +24,8 @@ internal sealed class VisualConfig {
     /// <summary>A tile differs when the mean difference of its cells (luminance 0..255) is above this.</summary>
     public double TileTol = 18;
     public double HeroRadius = 2.5;
+    /// <summary>Room settings are compared when the local heroes and the cameras are at most this far apart; a lasting screen fade needs longer.</summary>
+    public double SettingNear = 4, SettingTol = 0.05, FadeSec = 5;
     /// <summary>Importance map (see <see cref="VisualCompare.Weight"/>): picture differences count times the weight of their tile.</summary>
     public bool Importance;
     public double WeightFloor = 0.3, WeightNear = 3, WeightFar = 12;
@@ -64,6 +66,10 @@ internal sealed class VisualFinding {
     public bool Whole;
     /// <summary>Importance of the place (1 = at a hero or enemy), for sorting.</summary>
     public double Weight;
+    /// <summary>A grouped finding's single objects.</summary>
+    public List<(string key, double x, double y)> Members = new();
+    /// <summary>A picture difference: the finding that accounts for it.</summary>
+    public VisualFinding? Explainer;
     public double Seconds => (LastMs - FirstMs) / 1000.0;
 }
 
@@ -202,8 +208,10 @@ internal static class VisualCompare {
 
         TileFindings(res, tileDone, a, cfg);
         Frozen(res, matched, Anims(a, sa, cfg), Anims(b, sb, cfg), a, cfg);
+        Settings(res, a, b, settledA, settledB, cfg);
         foreach (var f in res.Findings) f.Weight = f.Kind == "tiles"
             ? f.Tiles.Max(n => TileWeight(a[f.PairA], b[f.PairB], n, cfg))
+            : f.Kind == "setting" ? 1
             : Weight(f.X, f.Y, Important(a[f.PairA], b[f.PairB]), cfg);
         foreach (var f in res.Findings) f.Whole = f.FirstMs <= res.FirstComparedMs + cfg.GapSec * 1000 && f.LastMs >= res.LastComparedMs - cfg.GapSec * 1000;
         res.Findings = res.Findings.OrderBy(f => f.FirstMs).ThenBy(f => f.Key, StringComparer.Ordinal).ThenBy(f => f.Kind, StringComparer.Ordinal).ToList();
@@ -234,6 +242,114 @@ internal static class VisualCompare {
         }
     }
 
+    /// <summary>The settings both rooms should share, compared on their own gate: a fade must not hide itself.</summary>
+    private static void Settings(VisualResult res, IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, bool[] settledA, bool[] settledB, VisualConfig cfg) {
+        var open = new Dictionary<string, (Track track, bool fade)>(StringComparer.Ordinal);
+        void Close(string name) {
+            var (t, fade) = open[name];
+            open.Remove(name);
+            if ((t.LastMs - t.FirstMs) / 1000.0 < (fade ? cfg.FadeSec : cfg.DurationSec) - 0.05) { res.ShortDifferences++; return; }
+            var mid = t.Pairs[t.Pairs.Count / 2];
+            res.Findings.Add(new VisualFinding {
+                Kind = "setting", Key = name, Scene = a[mid.a].scene, Detail = t.Last.Detail, FirstMs = t.FirstMs, LastMs = t.LastMs, Samples = t.Pairs.Count,
+                PairA = mid.a, PairB = mid.b
+            });
+        }
+
+        var j = 0;
+        for (var i = 0; i < a.Count; i++) {
+            var s = a[i];
+            while (j + 1 < b.Count && Math.Abs(b[j + 1].t - s.t) <= Math.Abs(b[j].t - s.t)) j++;
+            if (b.Count == 0 || Math.Abs(b[j].t - s.t) > cfg.PairSec * 1000) continue;
+            var o = b[j];
+            if (s.settings == null || o.settings == null || s.scene != o.scene || !InPlay(s) || !InPlay(o) || !settledA[i] || !settledB[j]) continue;
+            // a hero in a darkness region or a camera elsewhere sees another room: only nearly alike views compare
+            var mine = s.heroes.FirstOrDefault(h => h.name == "local");
+            var theirs = o.heroes.FirstOrDefault(h => h.name == "local");
+            if (mine == null || theirs == null || Math.Sqrt(Sq(mine.x - theirs.x) + Sq(mine.y - theirs.y)) > cfg.SettingNear ||
+                Math.Sqrt(Sq(s.camX - o.camX) + Sq(s.camY - o.camY)) > cfg.SettingNear) continue;
+            foreach (var (name, v) in s.settings) {
+                if (!o.settings.TryGetValue(name, out var w)) continue;
+                var fade = name == "fade";
+                // cutscenes and dialogue dim one side on their own; only the fade is looked at then
+                if (!fade && !(s.heroControl && o.heroControl)) continue;
+                var differs = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) && double.TryParse(w, NumberStyles.Float, CultureInfo.InvariantCulture, out var y)
+                    ? Math.Abs(x - y) > cfg.SettingTol : v != w;
+                if (open.TryGetValue(name, out var cur) && (!differs || s.t - cur.track.LastMs > cfg.GapSec * 1000)) Close(name);
+                if (!differs) continue;
+                var detail = $"host {(v.Length > 0 ? v : "(none)")}, client {(w.Length > 0 ? w : "(none)")}";
+                if (!open.ContainsKey(name)) open[name] = (new Track { Last = new Diff("setting", name, 0, 0, detail), FirstMs = s.t }, fade);
+                var track = open[name].track;
+                track.Last = track.Last with { Detail = detail };
+                track.LastMs = s.t;
+                track.Pairs.Add((i, j));
+            }
+        }
+
+        foreach (var name in open.Keys.ToList()) Close(name);
+    }
+
+    /// <summary>
+    /// Says for every differing tile which finding accounts for it: a differing object drawn there, or a differing setting. What nothing accounts for
+    /// is "unexplained": a fault the data does not see yet. Call after <see cref="ApplyAccepted"/> and <see cref="Group"/>.
+    /// </summary>
+    public static void Explain(VisualResult res, IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg) {
+        const double slack = 600;
+        var causes = res.Findings.Concat(res.Ignored).Where(f => f.Kind != "tiles").OrderBy(f => f.Kind == "setting").ToList();
+        foreach (var tile in res.Findings.Where(f => f.Kind == "tiles").ToList()) {
+            var left = tile.Tiles.ToList();
+            var parts = new List<(VisualFinding cause, List<int> tiles)>();
+            foreach (var cause in causes) {
+                if (left.Count == 0 || cause.Scene != tile.Scene || cause.FirstMs > tile.LastMs + slack || cause.LastMs < tile.FirstMs - slack) continue;
+                var at = (Math.Max(cause.FirstMs, tile.FirstMs) + Math.Min(cause.LastMs, tile.LastMs)) / 2;
+                var hit = cause.Kind == "setting" ? left.ToList() : DrawnOn(cause, Nearest(a, at), Nearest(b, at), left);
+                if (hit.Count == 0) continue;
+                left.RemoveAll(hit.Contains);
+                parts.Add((cause, hit));
+            }
+
+            res.Findings.Remove(tile);
+            foreach (var (cause, tiles) in parts) {
+                var part = Part(tile, "tiles", tiles);
+                part.Explainer = cause;
+                part.Ignored = cause.Ignored;
+                (cause.Ignored != null ? res.Ignored : res.Findings).Add(part);
+            }
+
+            if (left.Count > 0) res.Findings.Add(Part(tile, "unexplained", left));
+        }
+    }
+
+    private static VisualFinding Part(VisualFinding of, string kind, List<int> tiles) => new() {
+        Kind = kind, Key = of.Key, Scene = of.Scene, Tiles = tiles, Detail = TileText(tiles), FirstMs = of.FirstMs, LastMs = of.LastMs, Samples = of.Samples,
+        PairA = of.PairA, PairB = of.PairB, Weight = of.Weight, Whole = of.Whole
+    };
+
+    private static VisualSample Nearest(IReadOnlyList<VisualSample> list, long t) => list.MinBy(s => Math.Abs(s.t - t))!;
+
+    /// <summary>Which of the tiles the objects of a finding are drawn on, in either game.</summary>
+    private static List<int> DrawnOn(VisualFinding f, VisualSample a, VisualSample b, List<int> tiles) {
+        var objects = f.Members.Count > 0 ? f.Members : [(f.Key, f.X, f.Y)];
+        var res = new HashSet<int>();
+        foreach (var s in new[] { a, b }) {
+            foreach (var (key, x, y) in objects) {
+                var it = s.items.Where(i => i.key == key).MinBy(i => Sq(i.x - x) + Sq(i.y - y));
+                if (it == null || !VisualView.Half(s, it.z, out var hw, out var hh)) continue;
+                // without recorded sizes an object is taken to be about two units
+                var margin = it.ex == 0 && it.ey == 0 ? 1.0 : 0.3;
+                double Col(double wx) => ((wx - s.camX) / hw + 1) / 2 * TilesX;
+                double Row(double wy) => ((wy - s.camY) / hh + 1) / 2 * TilesY;
+                double x0 = Col(it.cx - it.ex - margin), x1 = Col(it.cx + it.ex + margin), y0 = Row(it.cy - it.ey - margin), y1 = Row(it.cy + it.ey + margin);
+                foreach (var n in tiles) if (n % TilesX + 1 > x0 && n % TilesX < x1 && n / TilesX + 1 > y0 && n / TilesX < y1) res.Add(n);
+            }
+        }
+
+        return res.OrderBy(n => n).ToList();
+    }
+
+    // column,row from the top left of the picture
+    private static string TileText(List<int> tiles) => $"{tiles.Count} image tile(s) differ, column,row: " + string.Join(" ", tiles.Select(n => $"{n % TilesX},{TilesY - 1 - n / TilesX}"));
+
     private static void TileFindings(VisualResult res, List<(int tile, Track t)> done, IReadOnlyList<VisualSample> a, VisualConfig cfg) {
         var lasting = done.Where(d => (d.t.LastMs - d.t.FirstMs) / 1000.0 >= cfg.DurationSec - 0.05).OrderBy(d => d.t.FirstMs).ThenBy(d => d.tile).ToList();
         var used = new bool[lasting.Count];
@@ -260,8 +376,7 @@ internal static class VisualCompare {
             var nums = members.Select(m => m.tile).Distinct().OrderBy(n => n).ToList();
             res.Findings.Add(new VisualFinding {
                 Kind = "tiles", Key = "image", Scene = a[mid.a].scene, Tiles = nums,
-                // column,row from the top left of the picture
-                Detail = $"{nums.Count} image tile(s) differ, column,row: " + string.Join(" ", nums.Select(n => $"{n % TilesX},{TilesY - 1 - n / TilesX}")),
+                Detail = TileText(nums),
                 FirstMs = members.Min(m => m.t.FirstMs), LastMs = members.Max(m => m.t.LastMs), Samples = longest.Pairs.Count, PairA = mid.a, PairB = mid.b
             });
         }
@@ -490,6 +605,7 @@ internal static class VisualCompare {
             while (parts.All(p => p.Length > common + 1 && p[common] == parts[0][common])) common++;
             var parent = string.Join("/", parts[0].Take(common));
             var names = members.Select(f => f.Key[(parent.Length + 1)..]).OrderBy(n => n, StringComparer.Ordinal).ToList();
+            first.Members = members.Select(f => (f.Key, f.X, f.Y)).ToList();
             foreach (var f in members.Skip(1)) findings.Remove(f);
             first.Count = members.Count;
             first.Detail = $"{members.Count} objects under this parent: {string.Join(", ", names)}. First: {first.Detail}";

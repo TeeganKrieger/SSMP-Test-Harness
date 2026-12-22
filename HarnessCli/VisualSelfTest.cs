@@ -23,6 +23,8 @@ internal static class VisualSelfTest {
         Levels();
         Accepted();
         ImportanceMap();
+        RoomSettings();
+        Explanations();
         Files();
         return _failures;
     }
@@ -332,6 +334,66 @@ internal static class VisualSelfTest {
             l => { });
         var doc = r.Findings.OrderByDescending(f => f.Weight).Select(f => f.Key).ToList();
         Check(doc is ["Lantern", "Banner"] && r.Findings.First(f => f.Key == "Lantern").Weight > r.Findings.First(f => f.Key == "Banner").Weight, "visual: findings carry the weight of their place: " + string.Join(", ", r.Findings.Select(f => $"{f.Key} {f.Weight:0.##}")));
+    }
+
+    private static Action<VisualSample> Room(string darkness = "0", double ambient = 0.5, double heroX = 45, double fade = 0, string effects = "CameraBlurPlane") => s => {
+        s.heroes.Add(new VisualHero { name = "local", x = heroX, y = 10 });
+        s.settings = new Dictionary<string, string> {
+            ["darknessLevel"] = darkness, ["ambientLight.r"] = ambient.ToString(System.Globalization.CultureInfo.InvariantCulture), ["camera.effects"] = effects,
+            ["fade"] = fade.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        };
+        s.fade = fade;
+    };
+
+    private static void RoomSettings() {
+        VisualResult Cmp(Action<VisualSample> client, double secs = 8) =>
+            VisualCompare.Run(Side(true, secs: secs, all: Room()), Side(false, offset: 0.06, secs: secs, all: client), new VisualConfig());
+        var r = Cmp(Room());
+        Check(r.Findings.Count == 0, "visual: equal room settings give nothing: " + Show(r));
+        r = Cmp(Room(darkness: "2"));
+        Check(r.Findings is [{ Kind: "setting", Key: "darknessLevel" }] && r.Findings[0].Detail == "host 0, client 2", "visual: a darker arena is a setting difference with both values: " + Show(r));
+        r = Cmp(Room(ambient: 0.53, effects: "BloomOptimized,CameraBlurPlane"));
+        Check(r.Findings is [{ Key: "camera.effects" }], "visual: a camera effect left on is found, a tiny light difference is not: " + Show(r));
+        r = Cmp(Room(darkness: "2", heroX: 55));
+        Check(r.Findings.Count == 0, "visual: settings are not compared while the heroes are apart: " + Show(r));
+        r = Cmp(s => Room(darkness: s.seq is 6 or 7 ? "2" : "0")(s));
+        Check(r.Findings.Count == 0, "visual: a short setting difference is not reported: " + Show(r));
+        r = Cmp(Room(fade: 1), 12);
+        Check(r.Findings is [{ Kind: "setting", Key: "fade" }] && r.Compared == 0, "visual: a screen that stays faded is found although the pairs are gated out: " + Show(r));
+        r = Cmp(s => Room(fade: s.seq is >= 4 and <= 10 ? 1 : 0)(s), 12);
+        Check(r.Findings.Count == 0, "visual: a fade of 3 s is not reported: " + Show(r));
+        r = Cmp(s => s.heroes.Add(new VisualHero { name = "local", x = 45, y = 10 }));
+        Check(r.Findings.Count == 0, "visual: a recording without settings still compares: " + Show(r));
+    }
+
+    private static void Explanations() {
+        var cfg = new VisualConfig();
+        var still = Image((_, _) => 60);
+        // the lantern at (45, 9): camera (50,10) puts it at pixel (104, 80); a second block top right has no object
+        var lantern = Image((x, y) => x >= 90 && x < 120 && y >= 70 && y < 95 ? (byte) 200 : (byte) 60);
+        var corner = Image((x, y) => x >= 90 && x < 120 && y >= 70 && y < 95 || x >= 280 && y >= 150 ? (byte) 200 : (byte) 60);
+        (VisualResult r, List<VisualFinding> tiles) Explained(Action<VisualSample> client, Action<List<VisualItem>>? edit = null, List<VisualAccepted>? accepted = null, Action<VisualSample>? host = null) {
+            var a = Side(true, all: host ?? still);
+            var b = Side(false, edit, 0.06, all: client);
+            var r = VisualCompare.Run(a, b, cfg);
+            VisualCompare.ApplyAccepted(r, accepted ?? []);
+            VisualCompare.Group(r.Findings, cfg);
+            VisualCompare.Explain(r, a, b, cfg);
+            return (r, r.Findings.Where(f => f.Tiles.Count > 0).ToList());
+        }
+
+        static void NoLantern(List<VisualItem> l) => l.RemoveAll(i => i.key.StartsWith("Lantern", StringComparison.Ordinal));
+        var (res, tiles) = Explained(corner, NoLantern);
+        var part = tiles.FirstOrDefault(f => f.Explainer != null);
+        var rest = tiles.FirstOrDefault(f => f.Kind == "unexplained");
+        Check(tiles.Count == 2 && part?.Explainer?.Key.StartsWith("Lantern", StringComparison.Ordinal) == true && rest is { Tiles.Count: > 0 } && rest.Detail.Contains("15,0") && !part.Detail.Contains("15,0"),
+            "visual: tiles on a missing object are explained by it, the others are unexplained: " + string.Join("; ", tiles.Select(f => f.Kind + " " + f.Detail)));
+        (res, tiles) = Explained(lantern);
+        Check(tiles is [{ Kind: "unexplained" }], "visual: without an object or setting finding the picture difference is unexplained");
+        (res, tiles) = Explained(s => { corner(s); Room(darkness: "2")(s); }, host: s => { still(s); Room()(s); });
+        Check(tiles is [{ Kind: "tiles" }] && tiles[0].Explainer is { Kind: "setting" }, "visual: a differing setting explains the picture");
+        (res, tiles) = Explained(lantern, NoLantern, [new VisualAccepted { @object = "Lantern*", kinds = ["missing"], reason = "x", by = "x", date = "x" }]);
+        Check(tiles.Count == 0 && res.Ignored.Any(f => f.Explainer != null && f.Tiles.Count > 0), "visual: what an accepted difference explains is ignored with it");
     }
 
     private static void Files() {

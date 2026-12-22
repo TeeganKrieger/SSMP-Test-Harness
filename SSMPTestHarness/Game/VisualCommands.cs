@@ -2,8 +2,10 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
 using SSMPTestHarness.Shared;
@@ -170,6 +172,7 @@ internal sealed class VisualCommands {
         if (hero != null) s.heroes.Add(new VisualHero { name = "local", x = R(hero.transform.position.x), y = R(hero.transform.position.y) });
         AddRemoteHeroes(s);
         if (list && cam != null) Collect(s, hero != null ? hero.transform : null);
+        ReadSettings(s, cams, cam, hero);
 
         var entry = new Entry { Sample = s, Made = Time.realtimeSinceStartup };
         if (armed && _grabber != null && _grabber.Done) Readback(entry);
@@ -195,6 +198,70 @@ internal sealed class VisualCommands {
         } catch (HarnessException) {
             // SSMP not initialised
         }
+    }
+
+    /// <summary>
+    /// What the object list cannot see. Read only; each value on its own, so that one missing thing does not lose the others. Left out as the player's
+    /// own: status vignettes (health, frost, maggots...), brightness / contrast, blur quality.
+    /// </summary>
+    private void ReadSettings(VisualSample s, GameCameras? cams, Camera? cam, HeroController? hero) {
+        var d = new Dictionary<string, string>();
+        void Put(string name, Func<object?> value) {
+            try {
+                if (value() is { } v) d[name] = v is IFormattable f ? f.ToString(v is int or Enum ? null : "0.###", CultureInfo.InvariantCulture) : v.ToString()!;
+            } catch (Exception) {
+                // not there in this state of the game
+            }
+        }
+
+        void Colour(string name, Func<Color> colour) {
+            Put(name + ".r", () => colour().r);
+            Put(name + ".g", () => colour().g);
+            Put(name + ".b", () => colour().b);
+        }
+
+        Put("fade", () => s.fade);
+        Put("darknessLevel", () => hero != null ? DarknessRegion.GetDarknessLevel() : null);
+        Put("vignette.enabled", () => hero!.vignette.enabled);
+        Put("vignette.alpha", () => hero!.vignette.color.a);
+        Put("vignette.scale", () => hero!.vignette.transform.localScale.x);
+        Colour("heroLight", () => hero!.heroLight.BaseColor);
+        Colour("ambientLight", () => RenderSettings.ambientLight);
+        Put("ambientIntensity", () => RenderSettings.ambientIntensity);
+        var sm = GameManager.UnsafeInstance != null ? GameManager.UnsafeInstance.sm : null;
+        if (sm != null) {
+            Put("scene.darknessLevel", () => sm.darknessLevel);
+            Put("scene.saturation", () => sm.saturation);
+            Put("scene.defaultIntensity", () => sm.defaultIntensity);
+            Colour("scene.defaultColor", () => sm.defaultColor);
+        }
+
+        if (cams != null) {
+            Put("colour.saturation", () => cams.colorCorrectionCurves.saturation);
+            foreach (var at in new[] { 0.25f, 0.5f, 0.75f }) {
+                var label = at.ToString("0.##", CultureInfo.InvariantCulture);
+                Put("colour.red@" + label, () => cams.colorCorrectionCurves.redChannel.Evaluate(at));
+                Put("colour.green@" + label, () => cams.colorCorrectionCurves.greenChannel.Evaluate(at));
+                Put("colour.blue@" + label, () => cams.colorCorrectionCurves.blueChannel.Evaluate(at));
+            }
+        }
+
+        Put("blur.planeZ", () => BlurPlane.ClosestBlurPlane != null ? BlurPlane.ClosestBlurPlane.PlaneZ : "none");
+        Put("blur.spacing", () => CameraBlurPlane.Spacing);
+        Put("blur.vibrancy", () => CameraBlurPlane.Vibrancy);
+        Put("blur.maskLerp", () => CameraBlurPlane.MaskLerp);
+        Put("blur.maskScale", () => CameraBlurPlane.MaskScale);
+        if (cam != null) {
+            Put("camera.effects", () => string.Join(",", cam.GetComponents<MonoBehaviour>()
+                .Where(c => c != null && c.enabled && c is not VisualGrabber and not BrightnessEffect)
+                .Select(c => c.GetType().Name).OrderBy(n => n, StringComparer.Ordinal)));
+            // things drawn in front of the camera itself (masks, screen effects)
+            Put("camera.overlays", () => string.Join(",", cam.GetComponentsInChildren<Renderer>(false)
+                .Where(r => r.enabled && r.isVisible && r.GetComponentInParent<StatusVignette>() == null)
+                .Select(r => VisualKey.Normalize(r.name)).OrderBy(n => n, StringComparer.Ordinal)));
+        }
+
+        s.settings = d;
     }
 
     private void Collect(VisualSample s, Transform? hero) {
@@ -230,7 +297,7 @@ internal sealed class VisualCommands {
 
             var item = new VisualItem {
                 key = Key(t, entities), kind = particles ? "p" : "s",
-                x = R(pos.x), y = R(pos.y), z = R(pos.z), cx = R(centre.x), cy = R(centre.y)
+                x = R(pos.x), y = R(pos.y), z = R(pos.z), cx = R(centre.x), cy = R(centre.y), ex = R(ext.x), ey = R(ext.y)
             };
             if (!particles) Describe(item, r, t);
             var dx = centre.x - (float) s.camX;
