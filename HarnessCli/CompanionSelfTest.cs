@@ -393,7 +393,15 @@ public static class CompanionSelfTest {
         Check(!cast2b, "await input: a lock that is neither after a death nor on the start scene (cutscene, dialogue) is left alone");
         var lk3 = new Sim(); lk3.O.Health = 1; lk3.O.Controllable = false; lk3.O.Locked = true; lk3.O.SilkForBind = true; lk3.O.StartScene = true; lk3.O.InteractNear = true;
         var cast3 = false; lk3.Run(10, _ => { if (lk3.I.Cast) cast3 = true; });
-        Check(!cast3, "await input: never with something to interact with nearby (dialog, shop)");
+        Check(cast3, "await input: in the opening of a new game the needle nearby does not hold back Bind (Cast confirms nothing)");
+        // the opening of a new game reads full health (5/5): Bind all the same, and nothing else (no movement) while the lock holds
+        var op = new Sim(); op.O.Health = op.O.MaxHealth; op.O.Controllable = false; op.O.Locked = true; op.O.StartScene = true;
+        var opCast = false; var opMove = false;
+        op.Run(60, _ => { if (op.I.Cast) opCast = true; if (op.I.Left || op.I.Right || op.I.Jump || op.I.Attack || op.I.Up || op.I.Down || op.I.Dash || op.I.Teleport != TeleportKind.None || op.I.LoadExit) opMove = true; });
+        Check(opCast && !opMove && op.Brain.State == CState.AwaitInput, $"await input: opening at full health -> Bind, no movement even after the retries are used up (state {op.Brain.State})");
+        var dr = new Sim(); dr.O.Dead = true; dr.Step(); dr.O.Dead = false; dr.O.Health = dr.O.MaxHealth; dr.O.Controllable = false; dr.O.Locked = true;
+        var drAt = -1f; dr.Run(8, t => { if (dr.I.Cast && drAt < 0) drAt = t; });
+        Check(drAt >= 0 && drAt <= 4.6f, $"await input: locked after a respawn at full health -> Bind after a human pause, not ~19 s ({drAt:0.0}s)");
         var lk4 = new Sim(); lk4.O.Health = 1; lk4.O.Controllable = false; lk4.O.Locked = true; lk4.O.SilkForBind = true; lk4.O.StartScene = true;
         lk4.Run(60);
         Check(lk4.Brain.Await.Presses <= AwaitInputGate.MaxAttempts && lk4.Brain.Await.Presses >= 3, $"await input: retries a few times, then gives up ({lk4.Brain.Await.Presses} presses)");

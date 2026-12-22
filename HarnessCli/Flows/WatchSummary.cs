@@ -40,6 +40,7 @@ internal static class WatchSummary {
     private static string Label(string cat) => cat switch {
         "death" => "died on one side only (death not synced)",
         "presence" => "there on one side only",
+        "arena" => "arena differs (doors, battle progress, corpse)",
         "dying" => "special death sequence on one side only",
         "hp" => "hit points differ",
         "position" => "position differs",

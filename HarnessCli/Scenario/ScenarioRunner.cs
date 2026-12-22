@@ -18,7 +18,7 @@ public sealed class RunOptions {
 /// <summary>Executes one scenario file against a backend and produces a JSON report.</summary>
 public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario, string file, RunOptions options, TextWriter output) {
     public static readonly string[] StepTypes = [
-        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "arena", "unstick", "dyingPhase", "parry", "originals"
+        "waitInstances", "call", "waitFor", "waitEvent", "expectNoEvent", "assert", "sleep", "ssmpServer", "log", "screenshot", "set", "uniqueUsernames", "spawnParity", "recipe", "engage", "arena", "arenaCompare", "unstick", "dyingPhase", "parry", "originals"
     ];
 
     private const int DefaultCallTimeoutMs = 30000;
@@ -547,6 +547,9 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             "engage" => await EngageStep(step),
             // arena: on (+ otherInstance), bossName, [phase=start], [arenaMinX arenaMaxX arenaX arenaY], [arenaRef=boss|arena], [place=true], [waitMs=15000], [settleMs=800]. Both heroes into the arena, boss in view; never fails (warnings), see Flows/Arena.cs.
             "arena" => await ArenaStep(step),
+            // arenaCompare: on (host), otherInstance, [bossName], [phase=start|end], [delayMs], [againMs=5000]. Doors, battle progress and corpses on both games
+            // (plugin arena/state, Flows/ArenaSync.cs). Differences are WARNING lines and report fields; never fails.
+            "arenaCompare" => await ArenaCompareStep(step),
             // unstick: on, bossName, [graceMs=10000], [maxEvents=12], [endStates=[...]]. A boss that stays alive after graceMs (lost ZERO HP event): sends the non-denied transition events
             // of its own Control FSM once each (evidence logged); never fails (the following death wait is the verdict); see Flows/Unstick.cs.
             "unstick" => await UnstickStep(step),
@@ -982,6 +985,20 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         foreach (var l in r["lines"] as JsonArray ?? []) output.WriteLine($"         > arena {l}");
         // Never a failure: a hero that cannot be placed is a warning in the message (the boss verdict is separate).
         return StepOutcome.Pass(r, null, (string?) r["summary"]);
+    }
+
+    private async Task<StepOutcome> ArenaCompareStep(JsonObject step) {
+        var host = ResolveInstance(Targets(step)[0]);
+        if (step["otherInstance"]?.ToString() is not { Length: > 0 } other) return StepOutcome.Pass(null, null, "no second instance: nothing to compare");
+        var end = step["phase"]?.ToString() == "end";
+        var r = await Flows.ArenaSync.Run(backend, host, ResolveInstance(other), step["bossName"]?.ToString(), end, IntOf(step["delayMs"], 0), IntOf(step["againMs"], 5000), _ct);
+        var warnings = (r["warnings"] as JsonArray ?? []).Select(n => n!.ToString()).ToList();
+        foreach (var w in warnings) {
+            output.WriteLine($"         > WARNING arena ({(end ? "after the defeat" : "fight started")}): {w}");
+            Flows.FlowContext.Result.Issues.Add($"WARNING arena ({(end ? "end" : "start")}): {w}");
+        }
+
+        return StepOutcome.Pass(r, null, warnings.Count > 0 ? $"WARNING: {warnings.Count} arena difference(s): {string.Join("; ", warnings.Take(3))}" : (r["skipped"] as JsonArray)?.Count > 0 ? "arena: " + string.Join("; ", r["skipped"]!.AsArray().Select(n => n!.ToString())) : "arena: same on both");
     }
 
     private static int IntOf(JsonNode? n, int def) => n != null && int.TryParse(n.ToString(), out var v) ? v : def;

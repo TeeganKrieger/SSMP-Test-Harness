@@ -733,7 +733,7 @@ internal sealed class CompanionController : ISpotPicker {
         var data = new JObject { ["kind"] = kind.ToString(), ["reason"] = reason, ["scene"] = _scene };
         try {
             if (kind == TeleportKind.CrossScene) {
-                if (!_haveRemote || string.IsNullOrEmpty(_remote.Name)) return;
+                if (!_haveRemote || string.IsNullOrEmpty(_remote.Name) || TransitionGuard.Check() != null) return;
                 _plugin.Ssmp.SubmitChat("/tp " + _remote.Name);
                 _crossTpAt = now;
                 _tpScene = _scene;
@@ -778,7 +778,7 @@ internal sealed class CompanionController : ISpotPicker {
     }
 
     private void DoLoadExit(GM gm, string? reason) {
-        if (!_plugin.Settings.AllowCheats.Value || gm.IsInSceneTransition || string.IsNullOrEmpty(_exitScene)) return;
+        if (!_plugin.Settings.AllowCheats.Value || TransitionGuard.Check() != null || string.IsNullOrEmpty(_exitScene)) return; // never during a death/respawn
         try {
             SceneListCommands.RequireLoadable(_exitScene!);
             _plugin.Log.LogInfo($"Companion: walking out failed ({reason}); loading {_exitScene} via {_exitGate}");

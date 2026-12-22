@@ -33,8 +33,14 @@
         { "name": "skip cutscene", "maxRuns": 2, "when": { "path": "result.game.gameState", "value": "CUTSCENE" }, "command": "cutscene/skip", "timeoutMs": 60000, "args": { "untilDone": true } },
         { "name": "take control back", "maxRuns": 2,
           "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero.acceptingInput", "value": false }, { "path": "result.hero.atBench", "op": "ne", "value": true },
-                    { "path": "result.game.isInSceneTransition", "value": false } ],
-          "command": "hero/regain-control", "timeoutMs": 5000, "args": { "force": true } }
+                    { "path": "result.game.isInSceneTransition", "value": false },
+                    { "any": [ { "path": "result.game.scene", "op": "ne", "value": "Tut_01" }, { "path": "result.hero.controlRelinquished", "op": "ne", "value": true } ] } ],
+          "command": "hero/regain-control", "timeoutMs": 5000, "args": { "force": true } },
+        { "name": "bind: the opening lock of Tut_01 (hold Cast 1.5 s)", "every": 4000,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.game.scene", "value": "Tut_01" },
+                    { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false } ],
+          "command": "input", "timeoutMs": 10000, "args": { "wait": true, "timeline": [ { "action": "bind", "pressMs": 1500 } ] } }
       ],
       "timeoutMs": 20000, "intervalMs": 1000 },
     { "do": "call", "on": "${param.on}", "command": "scene/load", "name": "${param.on}: hero not ready: load ${param.scene} again with the gate ${${param._}g.n}",

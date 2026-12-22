@@ -46,7 +46,7 @@ public sealed class ManualSession {
         new(StringComparer.Ordinal) {
             ["hostInstance"] = host, ["clientInstance"] = client, ["hostSlot"] = hostSlot.ToString(), ["clientSlot"] = clientSlot.ToString(),
             ["hostUsername"] = hostUser, ["clientUsername"] = clientUser, ["port"] = port, ["importAnswer"] = "skip",
-            ["hostNewGame"] = "true", ["joinNewGame"] = "true", ["hostSkipCutscene"] = playOpening ? "false" : "true"
+            ["hostNewGame"] = "true", ["joinNewGame"] = "true", ["hostSkipCutscene"] = playOpening ? "false" : "true", ["hostBind"] = "player"
         };
 
     /// <summary>The calls that switch every test-specific thing off, in order (all best effort; an old plugin without a command is tolerated).</summary>
@@ -73,6 +73,8 @@ public sealed class ManualSession {
             if (st == null) { parts.Add($"{name}: no status"); continue; }
             if ((string?) g?["gameState"] != "PLAYING") parts.Add($"{name}: game state {(string?) g?["gameState"]}");
             else if ((bool?) g?["isInSceneTransition"] == true) parts.Add($"{name}: in a scene transition");
+            // the host is a person: standing (lying) in the opening lock counts as set up, Bind is theirs
+            else if (scene == 0 && HostInOpening(st)) continue;
             else if ((bool?) st["hero"]?["acceptingInput"] != true) parts.Add($"{name}: hero not controllable yet (scene {sc})");
         }
 
@@ -80,6 +82,9 @@ public sealed class ManualSession {
         why = string.Join("; ", parts);
         return parts.Count == 0;
     }
+
+    public static bool HostInOpening(JsonNode? st) =>
+        OpeningLock.Holds((string?) st?["game"]?["scene"], (bool?) st?["hero"]?["controlRelinquished"] == true, (bool?) st?["hero"]?["acceptingInput"] == true, (bool?) st?["hero"]?["atBench"] == true);
 
     /// <summary>The commands that put the slots back, for the printed instructions.</summary>
     public static string RestoreCommand(string snapshot, int hostSlot, int clientSlot) =>
@@ -205,7 +210,7 @@ public sealed class ManualSession {
         if (up != "passed") return Fail($"two-player-up: {up}: {FlowContext.Result.Evidence}", recovery + "\nThe games may be half way in; look at both windows, or bring both to the main menu with `harness flow to-main-menu`.");
 
         // 5. both controllable in the same room
-        _o.WriteLine("[5/6] waiting until both heroes are controllable in the same room ...");
+        _o.WriteLine("[5/6] waiting until both are in the same room, the companion controllable (the host may stay in the opening: Bind is yours) ...");
         var deadline = DateTime.UtcNow.AddMilliseconds(Hx.IntVar(_v, "readyTimeoutMs", 120000));
         string why;
         JsonNode? hs = null, cs = null;
@@ -267,7 +272,7 @@ public sealed class ManualSession {
 
         _o.WriteLine();
         _o.WriteLine("=== manual session READY ===");
-        _o.WriteLine($"  room:     {(string?) hs?["game"]?["scene"]} (both heroes controllable)");
+        _o.WriteLine($"  room:     {(string?) hs?["game"]?["scene"]} ({(HostInOpening(hs) ? "you are in the opening: press Bind (Cast) to get up; the companion is controllable" : "both heroes controllable")})");
         _o.WriteLine($"  host:     {host}  slot {hostSlot}  player '{(string?) users[host]}'  hp {hs?["hero"]?["health"]}  (the person plays this one)");
         _o.WriteLine($"  client:   {client}  slot {clientSlot}  player '{(string?) users[client]}'  hp {cs?["hero"]?["health"]}  (the companion)");
         if (windowed) foreach (var i in new[] { host, client }) _o.WriteLine($"  window:   {i}: {(string?) windows[i]?["mode"]} {windows[i]?["width"]}x{windows[i]?["height"]}, title '{(string?) windows[i]?["title"]}', title bar {(bool?) windows[i]?["hasTitleBar"]?.GetValue<bool>()}");

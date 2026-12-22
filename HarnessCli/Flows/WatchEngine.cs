@@ -12,7 +12,7 @@ internal sealed class WatchEngine {
     public readonly FindingBook Book = new();
     public readonly WatchEvents Events;
     public readonly TogetherGate Together = new();
-    private readonly EpisodeTracker _ent, _world, _health;
+    private readonly EpisodeTracker _ent, _world, _health, _arena;
     private SideSnap? _prevH, _prevC;
     private readonly HashSet<string> _aliveH = new(StringComparer.Ordinal), _aliveC = new(StringComparer.Ordinal);
     private double _prevT = -1;
@@ -44,6 +44,7 @@ internal sealed class WatchEngine {
         Client = client;
         _ent = new EpisodeTracker(cfg);
         _world = new EpisodeTracker(Copy(cfg, c => c.GapSec = Math.Max(c.GapSec, 4 * c.FlagPollSec)));
+        _arena = new EpisodeTracker(Copy(cfg, c => c.GapSec = Math.Max(c.GapSec, 4 * c.PollSec)));
         _health = new EpisodeTracker(Copy(cfg, c => c.GapSec = Math.Max(c.GapSec, 4 * c.PollSec)));
         Events = new WatchEvents(cfg, Book, host) { OnRevive = id => Emit(_ent.NoteRevive(id, _now)) };
     }
@@ -73,11 +74,11 @@ internal sealed class WatchEngine {
     /// <summary>Transient differences (seen, but gone before their threshold) by kind, over all trackers.</summary>
     public Dictionary<string, int> Transient() {
         var res = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var t in new[] { _ent, _world, _health }) foreach (var kv in t.TransientByKind) res[kv.Key] = res.GetValueOrDefault(kv.Key) + kv.Value;
+        foreach (var t in new[] { _ent, _world, _health, _arena }) foreach (var kv in t.TransientByKind) res[kv.Key] = res.GetValueOrDefault(kv.Key) + kv.Value;
         return res;
     }
 
-    public IEnumerable<Episode> OpenEpisodes => _ent.Open.Concat(_world.Open).Concat(_health.Open);
+    public IEnumerable<Episode> OpenEpisodes => _ent.Open.Concat(_world.Open).Concat(_health.Open).Concat(_arena.Open);
 
     /// <summary>One status sample of both players. <paramref name="hostRttMs"/> = how long the status call took (hang sign).</summary>
     public List<Note> OnStatus(double t, StatusObs h, StatusObs c, double hostRttMs = 0, double clientRttMs = 0) {
@@ -107,6 +108,7 @@ internal sealed class WatchEngine {
         if (Together.Changed || gate is Gate.Apart or Gate.Busy or Gate.Down) {
             if (_lastGate is Gate.Ready or Gate.Settling || Together.Changed) {
                 Emit(_ent.Interrupt(t));
+                Emit(_arena.Interrupt(t));
                 Events.Pairs.Clear();
                 _prevH = _prevC = null;
                 _aliveH.Clear(); _aliveC.Clear();
@@ -176,6 +178,21 @@ internal sealed class WatchEngine {
         foreach (var kv in c.Ents) if (kv.Value.Life == Life.Alive) _aliveC.Add(kv.Key);
         Emit(_ent.Update(t, diffs));
         _prevH = h; _prevC = c; _prevT = t;
+        return Take();
+    }
+
+    /// <summary>arena/state of both games (doors, battle progress, corpses; see <see cref="ArenaSync"/>). Only what lasts over <see cref="WatchConfig.ArenaLook"/> is reported.</summary>
+    public List<Note> OnArena(double t, JsonObject? hostRes, JsonObject? clientRes) {
+        _now = t;
+        if (_lastGate != Gate.Ready || hostRes == null || clientRes == null) return Take();
+        var scene = Together.Scene ?? "?";
+        if ((string?) hostRes["scene"] != scene || (string?) clientRes["scene"] != scene) {
+            Emit(_arena.Interrupt(t));
+            return Take();
+        }
+
+        var r = ArenaSync.Compare(hostRes, clientRes, Host, Client, false, true);
+        Emit(_arena.Update(t, r.Diffs.Select(d => new Diff("arena", d.Key, d.Key.Split('|')[0], scene, d.Text))));
         return Take();
     }
 

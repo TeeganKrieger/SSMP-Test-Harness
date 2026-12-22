@@ -479,8 +479,8 @@ internal static class WatchSelfTest {
             Check(markFiles.Length == 1 && File.ReadAllText(markFiles[0]).Contains("hostEntities") && File.ReadAllText(markFiles[0]).Contains("\"after\""), "end to end: the marker file holds both games' entity lists, the polls before and the poll after");
             Check(File.Exists(Path.Combine(runDir, "summary.json")) && !File.Exists(Path.Combine(dir, "watch-markers", "active.json")), "end to end: summary.json written, the active marker removed at the end");
             string[] cmds; lock (game.Commands) cmds = game.Commands.ToArray();
-            var allowed = new[] { "status", "entities", "playerdata/get", "scenedata/get" };
-            Check(cmds.Length > 0 && cmds.All(c => allowed.Contains(c.Split(' ')[1])), "end to end: only the read-only commands status, entities, playerdata/get and scenedata/get are ever sent");
+            var allowed = new[] { "status", "entities", "arena/state", "playerdata/get", "scenedata/get" };
+            Check(cmds.Length > 0 && cmds.All(c => allowed.Contains(c.Split(' ')[1])), "end to end: only the read-only commands status, entities, arena/state, playerdata/get and scenedata/get are ever sent");
             // the client vanishes (restart) during a run: no crash, comparison pauses
             var game2 = new FakeGame { ClientGone = true };
             var rc2 = WatchSync.RunForTest(game2, cfg, "h", "c", Path.Combine(dir, "run2"), 2).GetAwaiter().GetResult();

@@ -29,19 +29,37 @@
         { "path": "result.game.gameState", "value": "PLAYING" },
         { "path": "result.hero.atBench", "op": "ne", "value": true },
         { "path": "result.hero.acceptingInput", "value": true }
+      ],
+      // The opening lock of Tut_01 is left only by Bind: no regain-control and no /unstick there (both broke the intro).
+      "meanwhile": [
+        { "name": "bind: the opening lock of Tut_01 (hold Cast 1.5 s)", "every": 4000,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.game.scene", "value": "Tut_01" },
+                    { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false } ],
+          "command": "input", "timeoutMs": 10000, "args": { "wait": true, "timeline": [ { "action": "bind", "pressMs": 1500 } ] } }
       ], "timeoutMs": 8000, "intervalMs": 250 },
+    { "do": "call", "on": "${param.on}", "command": "status", "name": "${param.on}: still not controllable: look again", "saveAs": "${param._}now",
+      "if": { "path": "${param._}ctl", "op": "notExists" } },
     // Gameplay scene, hero idle (WAITING_TO_TRANSITION) but acceptingInput stays false: the game never gave control back (a scene loaded with no entry gate, an
     // interrupted interaction). /unstick does nothing then (no transition to recover). hero/regain-control calls HeroController.RegainControl/AcceptInput.
     { "do": "call", "on": "${param.on}", "command": "hero/regain-control", "name": "${param.on}: hero not accepting input: regain control",
-      "if": [ { "path": "${param._}ctl", "op": "notExists" } ], "optional": true },
+      "if": [ { "path": "${param._}ctl", "op": "notExists" }, { "any": [ { "path": "${param._}now.result.game.scene", "op": "ne", "value": "Tut_01" }, { "path": "${param._}now.result.hero.controlRelinquished", "op": "ne", "value": true } ] } ], "optional": true },
     { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: hero still not controllable (transition ${${param._}st.result.hero.transitionState}): /unstick",
-      "if": [ { "path": "${param._}ctl", "op": "notExists" }, { "path": "${param._}st.result.ssmp.present", "op": "ne", "value": false } ],
+      "if": [ { "path": "${param._}ctl", "op": "notExists" }, { "path": "${param._}st.result.ssmp.present", "op": "ne", "value": false },
+              { "any": [ { "path": "${param._}now.result.game.scene", "op": "ne", "value": "Tut_01" }, { "path": "${param._}now.result.hero.controlRelinquished", "op": "ne", "value": true } ] } ],
       "args": { "text": "/unstick" }, "optional": true },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: hero controllable",
       "until": [
         { "path": "result.game.gameState", "value": "PLAYING" },
         { "path": "result.hero.atBench", "op": "ne", "value": true },
         { "path": "result.hero.acceptingInput", "value": true }
-      ], "timeoutMs": 15000, "intervalMs": 250 }
+      ],
+      "meanwhile": [
+        { "name": "bind: the opening lock of Tut_01 (hold Cast 1.5 s)", "every": 4000,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.game.scene", "value": "Tut_01" },
+                    { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false } ],
+          "command": "input", "timeoutMs": 10000, "args": { "wait": true, "timeline": [ { "action": "bind", "pressMs": 1500 } ] } }
+      ], "timeoutMs": 30000, "intervalMs": 250 }
   ]
 }

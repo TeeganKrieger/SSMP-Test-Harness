@@ -60,6 +60,7 @@ public static class SelfTest {
         _failures += OriginalsSelfTest.Run();
         _failures += EngageSelfTest.Run();
         _failures += ArenaSelfTest.Run();
+        _failures += ArenaSyncSelfTest.Run();
         _failures += DefeatSelfTest.Run();
         _failures += CompanionSelfTest.Run();
         _failures += ManualSessionSelfTest.Run();

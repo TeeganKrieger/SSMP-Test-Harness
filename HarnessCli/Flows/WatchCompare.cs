@@ -16,6 +16,7 @@ internal sealed class WatchConfig : ICloneable {
     public double GapSec = 60;
     public int MinSamples = 2;
     public double DeathLook = 5, DeathCertain = 12;
+    public double ArenaLook = 5, ArenaCertain = 20;
     public double PresenceLook = 10, PresenceCertain = 30;
     public double HpLook = 8, HpCertain = 25;
     public double PosLook = 10, PosCertain = 25;

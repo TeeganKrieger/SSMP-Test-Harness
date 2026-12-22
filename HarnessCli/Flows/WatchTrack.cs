@@ -34,6 +34,7 @@ internal sealed class EpisodeTracker(WatchConfig cfg) {
         Level Ramp(double look, double certain, bool canCertain = true) => d >= certain && canCertain ? Level.Certain : d >= look ? Level.Look : Level.None;
         return e.Kind switch {
             "death" => Ramp(c.DeathLook, c.DeathCertain),
+            "arena" => Ramp(c.ArenaLook, c.ArenaCertain),
             "presence" => Ramp(c.PresenceLook, c.PresenceCertain),
             "dying" => Ramp(c.DyingLook, double.MaxValue, false),
             "hp" => Ramp(c.HpLook, c.HpCertain, e.Stable && e.Hint.Length == 0),

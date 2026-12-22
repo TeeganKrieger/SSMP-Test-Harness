@@ -5,12 +5,12 @@
 //   - cutscene (gameState CUTSCENE or scene Opening_Sequence): cutscene/skip, the game's own skip path
 //     (GameManager.SkipCutscene whenever InputHandler.SkipMode allows it; up to 3 runs), then as a fallback what
 //     worked by hand: a few 200 ms Submit presses and one 2.5 s hold;
-//   - Tut_01, no input, health <= 2: hold Cast (bind) for 1.5 s;
+//   - Tut_01, control relinquished (the opening lock): hold Cast (bind) for 1.5 s; never Submit or regain-control there;
 // repeated until gameState PLAYING with a hero that accepts input (or sits on a bench), then stand-up.
 //   harness flow get-controllable [--instance NAME] [--var controllableTimeoutMs=180000]
 {
   "name": "get-controllable",
-  "description": "Skip opening cutscenes (Submit presses/holds), bind at the Tut_01 prompt, stand up: hero controllable.",
+  "description": "Skip opening cutscenes (Submit presses/holds), bind at the Tut_01 opening lock, stand up: hero controllable.",
   "params": { "on": "game", "timeoutMs": "${controllableTimeoutMs}" },
   "vars": { "controllableTimeoutMs": 180000 },
   "steps": [
@@ -39,15 +39,19 @@
         // a scripted intro, dialogue or prompt holds the hero. First advance it with Submit presses (8 runs), then take control with hero/regain-control force=true (2 runs).
         { "name": "intro/dialogue holds the hero (relinquished): press Submit", "maxRuns": 8,
           "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
-                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false }, { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" } ],
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false }, { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" },
+                    { "path": "result.game.scene", "op": "ne", "value": "Tut_01" } ],
           "command": "input", "timeoutMs": 5000, "args": { "wait": true, "timeline": [ { "action": "submit", "atMs": 0, "pressMs": 200 } ] } },
         { "name": "still relinquished: take control (hero/regain-control force)", "maxRuns": 2,
           "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
-                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false }, { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" } ],
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false }, { "path": "result.game.scene", "op": "ne", "value": "Opening_Sequence" },
+                    { "path": "result.game.scene", "op": "ne", "value": "Tut_01" } ],
           "command": "hero/regain-control", "timeoutMs": 5000, "args": { "force": true } },
-        { "name": "bind at the Tut_01 prompt (hold Cast 1.5 s)",
-          "when": [ { "path": "result.game.scene", "value": "Tut_01" }, { "path": "result.hero.acceptingInput", "value": false },
-                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.hero.health", "op": "lte", "value": 2 } ],
+        // The opening lock (Tut_01 holds the hero until Bind): only Bind, through real input, triggered by the lock itself (health reads 5 there).
+        { "name": "bind: the opening lock of Tut_01 (hold Cast 1.5 s)", "every": 4000,
+          "when": [ { "path": "result.game.gameState", "value": "PLAYING" }, { "path": "result.game.scene", "value": "Tut_01" },
+                    { "path": "result.hero.controlRelinquished", "value": true }, { "path": "result.hero.acceptingInput", "value": false },
+                    { "path": "result.hero.atBench", "op": "ne", "value": true }, { "path": "result.game.isInSceneTransition", "value": false } ],
           "command": "input", "timeoutMs": 10000,
           "args": { "wait": true, "timeline": [ { "action": "bind", "pressMs": 1500 } ] } }
       ],
