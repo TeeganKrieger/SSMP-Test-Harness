@@ -730,7 +730,14 @@ harness visual-check --replay DIR                                       # compar
 
 Each game keeps samples (2 per second, wall clock time): camera, heroes, fade, the list of visible renderers (players, HUD and name tags left out; the client's `Name(Clone)` copy and the host's original get one key) and a 320x180 picture without HUD and overlay. Samples at most 0.3 s apart are paired. A pair is compared only with the same scene, both in play with hero control, no fade or transition. The list is compared for what is inside both views; pictures only when both cameras are (nearly) at the same place, with the tiles around heroes left out.
 
-A difference is reported only if it lasts (`--duration`, default 1.5 s; particles 3 s). Kinds: `missing` (on the host, not on the client), `extra`, `elsewhere`, `z`, `alpha`, `flip`, `scale`, `frozen` (animation runs on one side only), `sprite` (different still picture), `particles-missing`/`particles-extra`, `tiles` (picture). `--baseline DIR` takes a recording of the same rooms at rest: what it also has is listed under "Ignored" in the report, not hidden.
+A difference is reported only if it lasts (`--duration`, default 1.5 s; particles 3 s). Kinds: `missing` (on the host, not on the client), `extra`, `elsewhere`, `z`, `alpha`, `flip`, `scale`, `frozen` (animation runs on one side only), `sprite` (different still picture), `particles-missing`/`particles-extra`, `tiles` (picture). Rules against false reports (and what they can miss):
+
+- `frozen`: one side must hold a picture longer than twice the longest rest of the same object on the running side (at least 1 s), while that side changes at least twice. Shorter stops are missed, and one long rest on the running side raises the limit for the whole recording.
+- `tiles`: on a tile that changes by itself (water), the pair must differ more than that movement, or the 10 s averages must differ. Faint or short changes there are missed, as is stopped water of the same average brightness.
+- Cameras apart: an object offset by exactly the camera offset counts as following the camera. That also hides something that wrongly follows each game's own hero. Everything under `_GameCameras` is left out of the object list.
+- Differences of one kind under one parent, close together and starting and ending together, are one line naming all of them. The column "whole recording" marks what lasted from the first to the last compared pair (often personal state, but also a fault that was there all along).
+
+`--baseline DIR` takes a recording of the same rooms at rest: what it also has is listed under "Ignored" in the report, not hidden.
 
 The run folder (`visual-<time>` under the reports folder, or `--out`) holds `host.jsonl`, `client.jsonl` (about 100-200 KB per sample with picture; `--no-image` for lists only), `summary.md`, `summary.json` and `pairs/*.png` (host left, client right) for reported differences. `--hz` below 2 leaves many samples unpaired.
 

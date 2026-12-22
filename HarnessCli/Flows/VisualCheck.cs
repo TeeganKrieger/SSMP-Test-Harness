@@ -128,6 +128,8 @@ internal static class VisualCheck {
     private static int Analyse(string dir, string outDir, string? baseline, VisualConfig cfg) {
         var res = Compare(dir, cfg, out var a, out var b);
         if (baseline != null) VisualCompare.ApplyBaseline(res, Compare(baseline, cfg, out _, out _), baseline, cfg);
+        VisualCompare.Group(res.Findings, cfg);
+        VisualCompare.Group(res.Ignored, cfg);
         Directory.CreateDirectory(outDir);
         var pictures = Path.Combine(outDir, "pairs");
         if (Directory.Exists(pictures)) foreach (var f in Directory.GetFiles(pictures, "*.png")) File.Delete(f);
@@ -144,7 +146,7 @@ internal static class VisualCheck {
         var t0 = a.Count > 0 ? a[0].t : 0;
         JsonObject Json1(VisualFinding f) => new() {
             ["kind"] = f.Kind, ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
-            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored
+            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
         var doc = new JsonObject {
@@ -166,16 +168,16 @@ internal static class VisualCheck {
         void Table(string title, List<VisualFinding> list) {
             md.Append($"\n## {title} ({list.Count})\n\n");
             if (list.Count == 0) { md.Append("none\n"); return; }
-            md.Append("| kind | scene | object | seconds | at | detail | picture / reason |\n|---|---|---|---|---|---|---|\n");
+            md.Append("| kind | scene | object | seconds | at | whole recording | detail | picture / reason |\n|---|---|---|---|---|---|---|---|\n");
             foreach (var f in list)
-                md.Append($"| {f.Kind} | {f.Scene} | {Hx.Md(f.Key)} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
+                md.Append($"| {f.Kind} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
         }
 
         Table("Differences", res.Findings);
         Table("Ignored", res.Ignored);
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
         Console.WriteLine($"visual-check: {res.Findings.Count} difference(s), {res.Ignored.Count} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {f.Kind} {f.Scene} {f.Key} ({Hx.F(f.Seconds)} s): {f.Detail}");
+        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
         return 0;
     }
 

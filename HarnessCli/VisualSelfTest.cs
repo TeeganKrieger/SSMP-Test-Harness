@@ -19,6 +19,7 @@ internal static class VisualSelfTest {
         Faults();
         Gates();
         Images();
+        Noise();
         Files();
         return _failures;
     }
@@ -151,6 +152,79 @@ internal static class VisualSelfTest {
         // view half size at z=0: 14.37 x 8.08; a hero in the top left corner hides the block
         r = Cmp(block, both: s => s.heroes.Add(new VisualHero { x = 50 - 13, y = 10 + 7 }));
         Check(r.Findings.Count == 0, "visual: tiles around a hero are left out: " + Show(r));
+    }
+
+    // Each rule against false reports, both ways: the noise is gone, the real fault is still found.
+    private static void Noise() {
+        var cfg = new VisualConfig();
+        VisualResult Cmp(Action<VisualSample> host, Action<VisualSample> client, double secs = 30) =>
+            VisualCompare.Run(Side(true, secs: secs, all: host), Side(false, offset: 0.06, secs: secs, all: client), cfg);
+        static double Sec(VisualSample s) => (s.seq - 1) * 0.5;
+
+        // an idle animation that rests up to 3 s on a picture, at different moments in the two games
+        static Action<VisualSample> Idle(double shift, Func<double, bool>? stopped = null) => s => {
+            var at = Sec(s) + shift;
+            var i = s.items.First(i => i.key == "Lantern");
+            i.clip = "Idle";
+            // pictures: 3 s rest, then a change every half second
+            var step = stopped?.Invoke(Sec(s)) == true ? 99 : at % 5 < 3 ? 0 : 1 + (int) ((at % 5 - 3) * 2);
+            i.sprite = "idle" + step;
+            i.frame = step;
+        };
+        var r = Cmp(Idle(0), Idle(2.5));
+        Check(r.Findings.Count == 0, "visual: an idle animation with long rests is not frozen: " + Show(r));
+        r = Cmp(Idle(0), Idle(2.5, t => t is >= 10 and < 20));
+        Check(r.Findings is [{ Kind: "frozen" }] && r.Findings[0].Detail.Contains("on the client"), "visual: an animator stopped for 10 s is still found: " + Show(r));
+        r = Cmp(Idle(0), Idle(2.5, _ => true));
+        Check(r.Findings is [{ Kind: "frozen", Whole: true }], "visual: something that never moves on the client is frozen for the whole recording: " + Show(r));
+
+        // water in the bottom row: the same waves, out of phase
+        static Action<VisualSample> Water(double shift, int level = 0, Func<double, bool>? broken = null) => s => {
+            var phase = (Sec(s) + shift) * 2;
+            var bad = broken?.Invoke(Sec(s)) == true;
+            var p = Picture((x, y) => y >= 20 ? (byte) 60 : (byte) ((bad ? 0 : level) + ((x / 20 + (int) phase) % 2 == 0 ? 80 : 140)));
+            s.img = Convert.ToBase64String(VisualCompare.Pack(p));
+            s.imgW = VisualCompare.ImgW;
+            s.imgH = VisualCompare.ImgH;
+        };
+        r = Cmp(Water(0), Water(0.5));
+        Check(r.Findings.Count == 0 && r.ImageCompared > 40, "visual: moving water out of phase is no tile difference: " + Show(r));
+        r = Cmp(Water(0), Water(0.5, 60));
+        Check(r.Findings is [{ Kind: "tiles", Whole: true }] && r.Findings[0].Tiles.Count == 16, "visual: a tile that is always different is found although it moves: " + Show(r));
+        var still = Image((x, y) => (byte) 60);
+        var block = Image((x, y) => x < 40 && y < 20 ? (byte) 200 : (byte) 60);
+        r = Cmp(still, s => { if (Sec(s) is >= 10 and < 13) block(s); else still(s); });
+        Check(r.Findings is [{ Kind: "tiles" }] && r.Findings[0].Tiles.Count == 2, "visual: 3 s of a changed tile on a still background is found: " + Show(r));
+
+        // client camera 2 units to the right
+        static Action<VisualSample> Follow(double dx, double extra = 0, string key = "Ocean/layer") => s => {
+            s.camX += dx;
+            s.items.Add(new VisualItem { key = key, x = 50 + dx + extra, y = 7, cx = 50 + dx + extra, cy = 7 });
+        };
+        r = Cmp(Follow(0), Follow(2));
+        Check(r.Findings.Count == 0, "visual: what follows the camera is not elsewhere: " + Show(r));
+        r = Cmp(Follow(0), Follow(2, 3));
+        Check(r.Findings is [{ Kind: "elsewhere", Key: "Ocean/layer" }], "visual: an offset other than the camera's is still found: " + Show(r));
+        r = Cmp(Follow(0, key: "_GameCameras/Mask"), Follow(2, 3, "_GameCameras/Mask"));
+        Check(r.Findings.Count == 0, "visual: the camera rig is left out: " + Show(r));
+
+        // a board of 4 parts on the client only, and one more object elsewhere in the room
+        static void Board(VisualSample s) {
+            void Add(string key, double x, double y) => s.items.Add(new VisualItem { key = key, x = x, y = y, cx = x, cy = y });
+            Add("town/post/Board/Left/Badge", 44, 12);
+            Add("town/post/Board/Left/Badge/Text", 44, 12);
+            Add("town/post/Board/Right/Badge", 46, 12);
+            Add("town/post/Board/Plink", 45, 13);
+            Add("town/well/Rope", 60, 5);
+        }
+        r = Cmp(_ => { }, Board);
+        VisualCompare.Group(r.Findings, cfg);
+        var g = r.Findings.FirstOrDefault(f => f.Count > 1);
+        Check(r.Findings.Count == 2 && g is { Count: 4, Key: "town/post/Board", Kind: "extra", Whole: true } && g.Detail.Contains("Right/Badge") && g.Detail.Contains("Left/Badge/Text"),
+            "visual: neighbours under one parent are one finding naming all, the far one stays: " + Show(r));
+        r = Cmp(_ => { }, s => { Board(s); if (Sec(s) < 10) s.items.RemoveAll(i => i.key == "town/post/Board/Plink"); });
+        VisualCompare.Group(r.Findings, cfg);
+        Check(r.Findings.Any(f => f.Key == "town/post/Board/Plink" && f.Count == 0 && !f.Whole), "visual: what starts at another time is a finding of its own: " + Show(r));
     }
 
     private static void Files() {

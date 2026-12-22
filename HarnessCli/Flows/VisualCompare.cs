@@ -23,6 +23,14 @@ internal sealed class VisualConfig {
     /// <summary>A tile differs when the mean difference of its cells (luminance 0..255) is above this.</summary>
     public double TileTol = 18;
     public double HeroRadius = 2.5;
+    /// <summary>Frozen: one picture held longer than this times the longest hold of the side that runs (at least <see cref="AnimSec"/>).</summary>
+    public double HoldFactor = 2;
+    /// <summary>Moving water and the like: a tile must differ more than it changes by itself, or in its average, within this many seconds around the pair.</summary>
+    public double TileWindowSec = 5, TileAvgTol = 14;
+    /// <summary>Cameras at least this far apart: objects offset by the camera offset (within <see cref="FollowTol"/>) follow the camera.</summary>
+    public double FollowMin = 0.5, FollowTol = 0.3;
+    /// <summary>Differences under one parent, starting and ending together and this close, are one finding.</summary>
+    public double GroupDist = 6, GroupSec = 0.6;
 }
 
 /// <summary>One lasting difference.</summary>
@@ -36,11 +44,16 @@ internal sealed class VisualFinding {
     public List<int> Tiles = new();
     public string? Ignored;
     public string? Picture;
+    /// <summary>Objects in a grouped finding (0 = not grouped).</summary>
+    public int Count;
+    /// <summary>Seen from the first to the last compared pair: likely there before the recording (personal state).</summary>
+    public bool Whole;
     public double Seconds => (LastMs - FirstMs) / 1000.0;
 }
 
 internal sealed class VisualResult {
     public List<VisualFinding> Findings = new(), Ignored = new();
+    public long FirstComparedMs, LastComparedMs;
     public int SamplesA, SamplesB, Pairs, Compared, ImageCompared, CappedPairs, ShortDifferences;
     /// <summary>Why pairs were not compared.</summary>
     public SortedDictionary<string, int> Skipped = new(StringComparer.Ordinal);
@@ -49,7 +62,16 @@ internal sealed class VisualResult {
 internal static class VisualCompare {
     internal const int ImgW = 320, ImgH = 180, TilesX = 16, TilesY = 9, Cell = 4;
 
-    private sealed record State(double Speed, long FirstSeen, long? LastChange);
+    private sealed record State(double Speed, long FirstSeen, long? LastChange, int Track);
+
+    /// <summary>One object of one side over time, and its unchanged stretches.</summary>
+    private sealed class Anim {
+        public readonly List<(long t, int sample, VisualItem item)> Seen = new();
+        public readonly List<(int from, int to)> Runs = new();
+        public double LongestSec => Runs.Count == 0 ? 0 : Runs.Max(r => (Seen[r.to].t - Seen[r.from].t) / 1000.0);
+    }
+
+    private sealed record Matched(int A, int B, VisualItem ItemA, VisualItem ItemB, int TrackA, int TrackB);
 
     private sealed record Diff(string Kind, string Key, double X, double Y, string Detail);
 
@@ -72,18 +94,22 @@ internal static class VisualCompare {
         var tiles = new Track?[TilesX * TilesY];
         var tileDone = new List<(int tile, Track t)>();
         var bi = 0;
+        var matched = new List<Matched>();
+        var cells = new Cells(a, b);
         for (var i = 0; i < a.Count; i++) {
             var s = a[i];
             var window = (long) (cfg.PairSec * 1000);
             while (bi < b.Count && b[bi].t < s.t - window) bi++;
             var best = -1;
             List<Diff>? bestDiffs = null;
+            List<Matched>? bestMatched = null;
             string? why = null;
             for (var j = bi; j < b.Count && b[j].t <= s.t + window; j++) {
                 var reason = Gate(s, b[j], settledA[i], settledB[j], cfg);
                 if (reason != null) { why ??= reason; continue; }
-                var d = Items(s, b[j], sa[i], sb[j], cfg);
-                if (bestDiffs == null || d.Count < bestDiffs.Count || (d.Count == bestDiffs.Count && Math.Abs(b[j].t - s.t) < Math.Abs(b[best].t - s.t))) { best = j; bestDiffs = d; }
+                var m = new List<Matched>();
+                var d = Items(s, b[j], sa[i], sb[j], cfg, i, j, m);
+                if (bestDiffs == null || d.Count < bestDiffs.Count || (d.Count == bestDiffs.Count && Math.Abs(b[j].t - s.t) < Math.Abs(b[best].t - s.t))) { best = j; bestDiffs = d; bestMatched = m; }
             }
 
             if (bestDiffs == null) {
@@ -91,6 +117,9 @@ internal static class VisualCompare {
                 continue;
             }
 
+            matched.AddRange(bestMatched!);
+            if (res.Pairs == 0) res.FirstComparedMs = s.t;
+            res.LastComparedMs = s.t;
             res.Pairs++;
             res.Compared++;
             if (s.capped || b[best].capped) res.CappedPairs++;
@@ -117,7 +146,7 @@ internal static class VisualCompare {
                 open.RemoveAt(k);
             }
 
-            var bad = BadTiles(s, b[best], cfg);
+            var bad = BadTiles(cells, i, best, cfg);
             if (bad == null) continue;
             res.ImageCompared++;
             for (var n = 0; n < tiles.Length; n++) {
@@ -148,6 +177,8 @@ internal static class VisualCompare {
         }
 
         TileFindings(res, tileDone, a, cfg);
+        Frozen(res, matched, Anims(a, sa, cfg), Anims(b, sb, cfg), a, cfg);
+        foreach (var f in res.Findings) f.Whole = f.FirstMs <= res.FirstComparedMs + cfg.GapSec * 1000 && f.LastMs >= res.LastComparedMs - cfg.GapSec * 1000;
         res.Findings = res.Findings.OrderBy(f => f.FirstMs).ThenBy(f => f.Key, StringComparer.Ordinal).ThenBy(f => f.Kind, StringComparer.Ordinal).ToList();
         return res;
     }
@@ -226,18 +257,21 @@ internal static class VisualCompare {
     /// <summary>Per sample and item: how fast it moves and when its picture last changed, followed by key and nearest position.</summary>
     private static List<Dictionary<VisualItem, State>> History(IReadOnlyList<VisualSample> list, VisualConfig cfg) {
         var res = new List<Dictionary<VisualItem, State>>(list.Count);
+        var tracks = 0;
         for (var i = 0; i < list.Count; i++) {
             var cur = new Dictionary<VisualItem, State>(ReferenceEqualityComparer.Instance);
             var prev = i > 0 && list[i - 1].scene == list[i].scene && list[i].t - list[i - 1].t <= cfg.GapSec * 1000 ? list[i - 1] : null;
             var matched = prev == null ? [] : Match(list[i].items, prev.items, cfg.TrackDist);
-            foreach (var it in list[i].items) cur[it] = new State(0, list[i].t, null);
+            foreach (var it in list[i].items) cur[it] = new State(0, list[i].t, null, -1);
             foreach (var (now, before) in matched) {
                 if (now == null || before == null) continue;
                 var p = res[i - 1][before];
                 var dt = (list[i].t - prev!.t) / 1000.0;
                 var speed = dt > 0.05 ? Math.Min(cfg.SpeedCap, Math.Sqrt(Sq(now.x - before.x) + Sq(now.y - before.y)) / dt) : p.Speed;
-                cur[now] = new State(speed, p.FirstSeen, Picture(now) != Picture(before) ? list[i].t : p.LastChange);
+                cur[now] = new State(speed, p.FirstSeen, Picture(now) != Picture(before) ? list[i].t : p.LastChange, p.Track);
             }
+
+            foreach (var it in list[i].items) if (cur[it].Track < 0) cur[it] = cur[it] with { Track = tracks++ };
 
             res.Add(cur);
         }
@@ -278,11 +312,15 @@ internal static class VisualCompare {
         return res;
     }
 
-    private static List<Diff> Items(VisualSample a, VisualSample b, Dictionary<VisualItem, State> sa, Dictionary<VisualItem, State> sb, VisualConfig cfg) {
+    private static List<Diff> Items(VisualSample a, VisualSample b, Dictionary<VisualItem, State> sa, Dictionary<VisualItem, State> sb, VisualConfig cfg, int ia, int ib, List<Matched> matched) {
         var res = new List<Diff>();
         bool Both(VisualItem i) => VisualView.Contains(a, i.cx, i.cy, i.z, -cfg.Inset) && VisualView.Contains(b, i.cx, i.cy, i.z, -cfg.Inset);
         var capped = a.capped || b.capped;
-        foreach (var (h, c) in Match(a.items, b.items)) {
+        double camX = b.camX - a.camX, camY = b.camY - a.camY;
+        var apart = Math.Sqrt(Sq(camX) + Sq(camY)) >= cfg.FollowMin;
+        // the camera rig's own objects (masks, overlays) sit wherever each camera is
+        static bool Scenery(VisualItem i) => !i.key.StartsWith("_GameCameras/", StringComparison.Ordinal);
+        foreach (var (h, c) in Match(a.items.Where(Scenery), b.items.Where(Scenery))) {
             if (h == null || c == null) {
                 var one = (h ?? c)!;
                 // with a capped list an absent item proves nothing; a fully transparent one is as good as absent
@@ -298,22 +336,118 @@ internal static class VisualCompare {
             var y = sb[c];
             var allow = cfg.PosTol + cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
             var dist = Math.Sqrt(Sq(h.x - c.x) + Sq(h.y - c.y));
-            if (dist > allow) res.Add(new("elsewhere", h.key, h.x, h.y, $"host ({F(h.x)}, {F(h.y)}), client ({F(c.x)}, {F(c.y)}), {F(dist)} apart"));
+            var follows = apart && Math.Sqrt(Sq(c.x - h.x - camX) + Sq(c.y - h.y - camY)) <= cfg.FollowTol + cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
+            matched.Add(new Matched(ia, ib, h, c, x.Track, y.Track));
+            if (dist > allow && !follows) res.Add(new("elsewhere", h.key, h.x, h.y, $"host ({F(h.x)}, {F(h.y)}), client ({F(c.x)}, {F(c.y)}), {F(dist)} apart"));
             if (Math.Abs(h.z - c.z) > cfg.ZTol) res.Add(new("z", h.key, h.x, h.y, $"z host {F(h.z)}, client {F(c.z)}"));
             if (Math.Abs(h.a - c.a) > cfg.AlphaTol) res.Add(new("alpha", h.key, h.x, h.y, $"alpha host {F(h.a)}, client {F(c.a)}"));
             if (Math.Sign(h.sx) != Math.Sign(c.sx) || Math.Sign(h.sy) != Math.Sign(c.sy)) res.Add(new("flip", h.key, h.x, h.y, $"facing: host scale ({F(h.sx)}, {F(h.sy)}), client ({F(c.sx)}, {F(c.sy)})"));
             else if (Ratio(h.sx, c.sx) > cfg.ScaleRatio || Ratio(h.sy, c.sy) > cfg.ScaleRatio) res.Add(new("scale", h.key, h.x, h.y, $"scale host ({F(h.sx)}, {F(h.sy)}), client ({F(c.sx)}, {F(c.sy)})"));
-            // Animation phases differ between games, so frames are never compared directly
+            // Animation phases differ between games, so frames are never compared directly (a standing one: see Frozen)
             var still = (long) (cfg.AnimSec * 1000);
             bool Still(State s, long t) => t - (s.LastChange ?? s.FirstSeen) >= still;
-            bool Moving(State s, long t) => s.LastChange is { } l && t - l < still;
-            if (Still(x, a.t) && Moving(y, b.t)) res.Add(new("frozen", h.key, h.x, h.y, $"animation stands on the host ({Picture(h)}), runs on the client"));
-            else if (Still(y, b.t) && Moving(x, a.t)) res.Add(new("frozen", h.key, h.x, h.y, $"animation stands on the client ({Picture(c)}), runs on the host"));
             // an animator clip whose loop matches the sample rate looks still: only its name counts, never the frame
-            else if (Still(x, a.t) && Still(y, b.t) && (h.clip != c.clip || (h.clip == null && h.sprite != c.sprite))) res.Add(new("sprite", h.key, h.x, h.y, $"host shows {Picture(h)}, client {Picture(c)}"));
+            if (Still(x, a.t) && Still(y, b.t) && (h.clip != c.clip || (h.clip == null && h.sprite != c.sprite))) res.Add(new("sprite", h.key, h.x, h.y, $"host shows {Picture(h)}, client {Picture(c)}"));
         }
 
         return res;
+    }
+
+    private static bool InPlay(VisualSample s) => s.gameState == "PLAYING" && !s.transition;
+
+    private static Dictionary<int, Anim> Anims(IReadOnlyList<VisualSample> list, List<Dictionary<VisualItem, State>> history, VisualConfig cfg) {
+        var res = new Dictionary<int, Anim>();
+        for (var i = 0; i < list.Count; i++) {
+            // a paused or loading game holds every picture
+            if (!InPlay(list[i])) continue;
+            foreach (var it in list[i].items) {
+                var id = history[i][it].Track;
+                if (!res.TryGetValue(id, out var an)) res[id] = an = new Anim();
+                an.Seen.Add((list[i].t, i, it));
+            }
+        }
+
+        foreach (var an in res.Values) {
+            var from = 0;
+            for (var k = 1; k <= an.Seen.Count; k++) {
+                if (k < an.Seen.Count && Picture(an.Seen[k].item) == Picture(an.Seen[from].item) && an.Seen[k].t - an.Seen[k - 1].t <= cfg.GapSec * 1000) continue;
+                an.Runs.Add((from, k - 1));
+                from = k;
+            }
+        }
+
+        return res;
+    }
+
+    /// <summary>
+    /// One side holds a picture while the other's animation runs, for longer than the running object ever holds one itself
+    /// (idle animations rest on pictures; a fixed time cannot tell that from a stopped animator).
+    /// </summary>
+    private static void Frozen(VisualResult res, List<Matched> matched, Dictionary<int, Anim> host, Dictionary<int, Anim> client, IReadOnlyList<VisualSample> a, VisualConfig cfg) {
+        foreach (var standsHost in new[] { true, false }) {
+            var mine = standsHost ? host : client;
+            var other = standsHost ? client : host;
+            foreach (var group in matched.GroupBy(m => standsHost ? m.TrackA : m.TrackB)) {
+                if (!mine.TryGetValue(group.Key, out var x)) continue;
+                var partners = group.Select(m => standsHost ? m.TrackB : m.TrackA).Distinct().Where(other.ContainsKey).Select(id => other[id]).ToList();
+                if (partners.Count == 0) continue;
+                var need = Math.Max(cfg.AnimSec, cfg.HoldFactor * partners.Max(p => p.LongestSec));
+                foreach (var (from, to) in x.Runs) {
+                    long start = x.Seen[from].t, end = x.Seen[to].t;
+                    if ((end - start) / 1000.0 < need) continue;
+                    var pairs = group.Where(m => (standsHost ? m.A : m.B) >= x.Seen[from].sample && (standsHost ? m.A : m.B) <= x.Seen[to].sample).OrderBy(m => m.A).ToList();
+                    if (pairs.Count == 0 || (a[pairs[^1].A].t - a[pairs[0].A].t) / 1000.0 < cfg.DurationSec - 0.05) continue;
+                    var changes = 0;
+                    foreach (var p in partners) {
+                        var seen = p.Seen.Where(e => e.t >= start && e.t <= end).ToList();
+                        for (var k = 1; k < seen.Count; k++) if (Picture(seen[k].item) != Picture(seen[k - 1].item)) changes++;
+                    }
+
+                    // one change is a switch of state, not a running animation
+                    if (changes < 2) continue;
+                    var mid = pairs[pairs.Count / 2];
+                    var at = standsHost ? mid.ItemA : mid.ItemB;
+                    var side = standsHost ? "host" : "client";
+                    res.Findings.Add(new VisualFinding {
+                        Kind = "frozen", Key = mid.ItemA.key, Scene = a[mid.A].scene, X = mid.ItemA.x, Y = mid.ItemA.y,
+                        Detail = $"animation stands on the {side} ({Picture(at)}) for {F((end - start) / 1000.0)} s, runs on the {(standsHost ? "client" : "host")} (longest rest there {F(need / cfg.HoldFactor)} s)",
+                        FirstMs = a[pairs[0].A].t, LastMs = a[pairs[^1].A].t, Samples = pairs.Count, PairA = mid.A, PairB = mid.B
+                    });
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Neighbours under one parent that differ in the same way from the same moment to the same moment become one finding naming all of them.
+    /// Call after <see cref="ApplyBaseline"/> (it matches single objects).
+    /// </summary>
+    public static void Group(List<VisualFinding> findings, VisualConfig cfg) {
+        static string Top(string key) => key.Contains('/') ? key[..key.IndexOf('/')] : "";
+        var window = cfg.GroupSec * 1000;
+        for (var i = 0; i < findings.Count; i++) {
+            var first = findings[i];
+            if (first.Kind == "tiles" || Top(first.Key).Length == 0) continue;
+            var members = new List<VisualFinding> { first };
+            for (var m = 0; m < members.Count; m++)
+                for (var j = findings.Count - 1; j > i; j--) {
+                    var f = findings[j];
+                    if (members.Contains(f) || f.Kind != first.Kind || f.Scene != first.Scene || f.Ignored != first.Ignored || Top(f.Key) != Top(first.Key)) continue;
+                    if (Math.Abs(f.FirstMs - first.FirstMs) > window || Math.Abs(f.LastMs - first.LastMs) > window) continue;
+                    if (Math.Sqrt(Sq(f.X - members[m].X) + Sq(f.Y - members[m].Y)) <= cfg.GroupDist) members.Add(f);
+                }
+
+            if (members.Count == 1) continue;
+            var parts = members.Select(f => f.Key.Split('/')).ToList();
+            var common = 0;
+            while (parts.All(p => p.Length > common + 1 && p[common] == parts[0][common])) common++;
+            var parent = string.Join("/", parts[0].Take(common));
+            var names = members.Select(f => f.Key[(parent.Length + 1)..]).OrderBy(n => n, StringComparer.Ordinal).ToList();
+            foreach (var f in members.Skip(1)) findings.Remove(f);
+            first.Count = members.Count;
+            first.Detail = $"{members.Count} objects under this parent: {string.Join(", ", names)}. First: {first.Detail}";
+            first.Key = parent;
+        }
     }
 
     private static double Ratio(double a, double b) {
@@ -339,28 +473,89 @@ internal static class VisualCompare {
         return buf;
     }
 
-    /// <summary>Per tile the mean difference; null entry = masked (a hero is there); null result = the images cannot be compared.</summary>
-    private static double?[]? BadTiles(VisualSample a, VisualSample b, VisualConfig cfg) {
-        if (a.img == null || b.img == null || !SameView(a, b, cfg)) return null;
-        var x = Rgb(a);
-        var y = Rgb(b);
-        if (x == null || y == null) return null;
-        const int cw = ImgW / Cell, ch = ImgH / Cell, per = cw / TilesX;
-        var res = new double?[TilesX * TilesY];
-        var sum = new double[res.Length];
-        for (var cy = 0; cy < ch; cy++)
-            for (var cx = 0; cx < cw; cx++) {
-                double d = 0;
-                for (var py = cy * Cell; py < (cy + 1) * Cell; py++)
-                    for (var px = cx * Cell; px < (cx + 1) * Cell; px++) {
-                        var o = (py * ImgW + px) * 3;
-                        d += 0.299 * (x[o] - y[o]) + 0.587 * (x[o + 1] - y[o + 1]) + 0.114 * (x[o + 2] - y[o + 2]);
-                    }
+    /// <summary>Luminance of the 4x4 pixel cells of each picture, computed once.</summary>
+    private sealed class Cells(IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b) {
+        public const int W = ImgW / Cell, H = ImgH / Cell;
+        public readonly IReadOnlyList<VisualSample> A = a, B = b;
+        private readonly Dictionary<VisualSample, double[]?> _cache = new(ReferenceEqualityComparer.Instance);
 
-                sum[cy / per * TilesX + cx / per] += Math.Abs(d / (Cell * Cell));
+        public double[]? Of(VisualSample s) {
+            if (_cache.TryGetValue(s, out var res)) return res;
+            var rgb = Rgb(s);
+            if (rgb != null) {
+                res = new double[W * H];
+                for (var y = 0; y < ImgH; y++)
+                    for (var x = 0; x < ImgW; x++) {
+                        var o = (y * ImgW + x) * 3;
+                        res[y / Cell * W + x / Cell] += (0.299 * rgb[o] + 0.587 * rgb[o + 1] + 0.114 * rgb[o + 2]) / (Cell * Cell);
+                    }
             }
 
-        for (var n = 0; n < res.Length; n++) res[n] = sum[n] / (per * per);
+            return _cache[s] = res;
+        }
+    }
+
+    private static double[] TileMeans(double[] x, double[] y) {
+        const int per = Cells.W / TilesX;
+        var res = new double[TilesX * TilesY];
+        for (var cy = 0; cy < Cells.H; cy++)
+            for (var cx = 0; cx < Cells.W; cx++)
+                res[cy / per * TilesX + cx / per] += Math.Abs(x[cy * Cells.W + cx] - y[cy * Cells.W + cx]) / (per * per);
+        return res;
+    }
+
+    /// <summary>
+    /// One side around one moment (same view only): per tile how much it changes from sample to sample by itself (the third largest step, so that
+    /// the onset and end of a fault do not count as its own movement), and its average picture.
+    /// </summary>
+    private static (double[] own, double[] average) Around(Cells cells, IReadOnlyList<VisualSample> list, int i, VisualConfig cfg) {
+        var window = (long) (cfg.TileWindowSec * 1000);
+        var from = i;
+        while (from > 0 && list[i].t - list[from - 1].t <= window) from--;
+        var sum = new double[Cells.W * Cells.H];
+        var steps = new List<double[]>();
+        double[]? prev = null;
+        var n = 0;
+        for (var k = from; k < list.Count && list[k].t - list[i].t <= window; k++) {
+            var s = list[k];
+            var g = s.scene == list[i].scene && InPlay(s) && SameView(s, list[i], cfg) ? cells.Of(s) : null;
+            if (g == null) { prev = null; continue; }
+            for (var c = 0; c < sum.Length; c++) sum[c] += g[c];
+            n++;
+            if (prev != null) steps.Add(TileMeans(prev, g));
+            prev = g;
+        }
+
+        var own = new double[TilesX * TilesY];
+        for (var t = 0; t < own.Length; t++) own[t] = steps.Count < 3 ? 0 : steps.Select(d => d[t]).OrderByDescending(v => v).ElementAt(2);
+        for (var c = 0; c < sum.Length; c++) sum[c] /= Math.Max(1, n);
+        return (own, sum);
+    }
+
+    /// <summary>
+    /// Per tile the difference of the pair; on tiles that move by themselves 0 or 255 (see below); null entry = masked (a hero is there);
+    /// null result = the images cannot be compared.
+    /// </summary>
+    private static double?[]? BadTiles(Cells cells, int ia, int ib, VisualConfig cfg) {
+        var a = cells.A[ia];
+        var b = cells.B[ib];
+        if (a.img == null || b.img == null || !SameView(a, b, cfg)) return null;
+        var x = cells.Of(a);
+        var y = cells.Of(b);
+        if (x == null || y == null) return null;
+        var diff = TileMeans(x, y);
+        var res = new double?[diff.Length];
+        for (var n = 0; n < res.Length; n++) res[n] = diff[n];
+        var (ownA, avgA) = Around(cells, cells.A, ia, cfg);
+        var (ownB, avgB) = Around(cells, cells.B, ib, cfg);
+        var avg = TileMeans(avgA, avgB);
+        for (var n = 0; n < res.Length; n++) {
+            var own = Math.Max(ownA[n], ownB[n]);
+            if (own <= cfg.TileTol / 2) continue; // a still tile: the difference of the pair says it all
+            // a moving one differs when the pair is further apart than the movement explains, or when the two differ on average
+            res[n] = (diff[n] > cfg.TileTol && diff[n] > own) || avg[n] > cfg.TileAvgTol ? 255 : 0;
+        }
+
         foreach (var s in new[] { a, b }) {
             if (!VisualView.Half(s, 0, out var hw, out var hh)) continue;
             foreach (var h in s.heroes) {
