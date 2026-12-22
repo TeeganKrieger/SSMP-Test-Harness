@@ -279,6 +279,8 @@ internal sealed class GameCommands {
         // never on top of a death/respawn or another transition: waits, then fails with hero_dead / busy
         yield return TransitionGuard.Wait(req);
         var from = CurrentScene();
+        // A memory is blurred until its own opening clears it: leaving earlier would keep every later room blurred
+        var blurred = CameraBlurPlane.Spacing > 0f || CameraBlurPlane.Vibrancy > 0f;
         switch (method) {
             case "transition":
                 gm.BeginSceneTransition(new GM.SceneLoadInfo {
@@ -307,6 +309,13 @@ internal sealed class GameCommands {
         // Give the transition a frame to start, then wait for it to finish entering the target scene.
         yield return null;
         while (!req.Cancelled) {
+            if (blurred && CurrentScene() == scene && from != scene) {
+                blurred = false;
+                CameraBlurPlane.Spacing = 0f;
+                CameraBlurPlane.Vibrancy = 0f;
+                CameraBlurPlane.MaskLerp = 0f;
+            }
+
             if (CurrentScene() == scene && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene &&
                 HeroController.UnsafeInstance != null) {
                 break;
