@@ -767,6 +767,36 @@ The run folder (`visual-<time>` under the reports folder, or `--out`) holds `hos
 
 Plugin commands: `visual/record` (`action=start|stop|status`, `hz=2`, `seconds=60`, `image`, `list`, `maxMinutes=30`; status reports the cost per sample and per frame), `visual/read` (`since`, `limit=4`), and the experimental `visual/view` (`x`, `y`, `zoom`, refused without `experimental=true`; not used by the check).
 
+## Late-entry room diff (`harness room-diff`, `harness late-entry`)
+
+A one-time event (boss intro, phase change) changes the room only for players who are there at that moment. `room-diff` finds what a player who came LATE is missing, by comparing the
+complete state of the room in two games. Informational only: the exit code does not depend on findings.
+
+```
+harness room-diff --host pc-a --client pc-a-2 [--baseline DIR] [--out DIR] [--gap 2]
+harness room-diff --replay DIR [--baseline DIR] [--out DIR]
+harness late-entry --host pc-a --client pc-a-2 --boss lostlace [--after 15] [--admin pc-a] [--var k=v]...
+```
+
+- **Plugin `room/state`** (read-only): every object of the loaded scenes, active or not (not DontDestroyOnLoad: hero, HUD, cameras; not SSMP's remote players): position, scale,
+  renderer enabled/alpha/sprite, NestedFadeGroup alpha, colliders, PlayMaker FSMs with bool/int/float/string variables, Animator/tk2d animation, playing particles and audio,
+  CameraLockAreas. Plus settings: darkness level, hero vignette and light, ambient light, scene colour and saturation, blur, camera zoom, screen fade, time scale, music cue,
+  audio snapshots. The walk takes about `budgetMs` (4) per frame; the result is gzip + base64.
+- **`room-diff`** takes both games twice, 2 s apart. What changed between the takes in either game is left out. A synced entity is its live copy in both games (the scene host's
+  original, the other game's "(Clone)"). Report `summary.md`/`summary.json`, sorted: settings, visible, colliders, FSM states, the rest (FSM variables, animation, audio, and
+  everything inside objects that are off in both). Children of an object that differs as a whole (active, missing, scale, fade alpha) are one finding with it.
+- **`--baseline DIR`** (an earlier `room-diff` directory where the client was there from the START): what differs there too moves to "Also without late entry". Variables and
+  animations match by name alone; everything else only with the same two values.
+- **`late-entry`**: run 1 has both players in the arena from the start (`boss-start` with `otherInstance`), run 2 starts the fight with the host alone and lets the client enter
+  `--after` seconds later, then puts it where it stood in the baseline. Snapshots 8 s and 60 s after entering (baseline: the same times after the fight start), in
+  `<out>/baseline-early|later` and `late-early|later` (report in the latter). Boss data from `data/bosses.json`; `--var` is passed to `boss-start`. It leaves the fight and god
+  mode as they are: run `boss-restore` afterwards.
+
+**Cannot see:** material properties other than the sprite texture and `_Color` alpha (shader values, property blocks, colour tints), DontDestroyOnLoad objects (HUD, camera
+children, the hero apart from the settings above), static and private C# fields, delegates and subscribed events, coroutines, FSM variables of other types, what a NestedFadeGroup
+mixer computes, audio volumes, and a mixer snapshot set before the plugin started. A walk takes many frames, so a snapshot is not one instant. Something that alternates with a
+period of the gap can look constant.
+
 ## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
 
 Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes
