@@ -61,7 +61,12 @@ internal static class VisualCheck {
             var stopped = false;
             while (true) {
                 if (!stopped && (DateTime.UtcNow >= end || stop.IsCancellationRequested)) {
-                    foreach (var s in sides) await Hx.Call(backend, s.inst, "visual/record", new JsonObject { ["action"] = "stop" }, 10000);
+                    foreach (var s in sides) {
+                        var r = await Hx.Call(backend, s.inst, "visual/record", new JsonObject { ["action"] = "stop" }, 10000);
+                        // what recording cost that game; also the answer of visual/record action=status until the next start
+                        if (Hx.Ok(r)) Console.WriteLine($"{s.file} ({s.inst}) recording cost: {Hx.R(r)!.ToJsonString(Json.Compact)}");
+                    }
+
                     stopped = true;
                     await Task.Delay(500); // the last images are still on their way from the GPU
                 }
