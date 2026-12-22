@@ -17,6 +17,7 @@ public static class SaveSnapshotSelfTest {
         _failures = 0;
         Names();
         Slots();
+        HiddenSlots();
         Folders();
         Traversal();
         ReadFileArg();
@@ -31,6 +32,46 @@ public static class SaveSnapshotSelfTest {
         foreach (var bad in new[] { "", "../x", "a/b", "a\\b", "..", ".hidden", "a..b", "-x", "name.", "a b", "C:x", "CON", "nul.txt", new string('a', 101) })
             Check(SaveSnapshotPolicy.CheckName(bad) != null, $"snapshot: name '{(bad.Length > 20 ? bad.Substring(0, 20) + "..." : bad)}' refused");
         Check(SaveSnapshotPolicy.CheckName(null) != null, "snapshot: null name refused");
+    }
+
+    private static void HiddenSlots() {
+        foreach (var s in new[] { 5, 6 }) {
+            Check(!SaveSnapshotPolicy.IsValidSlot(s) && SaveSnapshotPolicy.IsValidSlot(s, true), $"hidden: slot {s} only with the multiplayer folder active");
+            Check(SaveSnapshotPolicy.CheckSlots(new[] { s }, out _, true) == null && SaveSnapshotPolicy.CheckSlots(new[] { s }, out _) is { } e && e.Contains("multiplayer"), $"hidden: CheckSlots slot {s} both ways");
+            Check(SaveSnapshotPolicy.CheckEmptySlots(new[] { s }, false, out _, true) == null && SaveSnapshotPolicy.CheckEmptySlots(new[] { s }, false, out _) != null, $"hidden: empty-slot {s} both ways");
+            Check(SaveSnapshotPolicy.ResolveSlotFile("/saves/ssmp", s, null, out var rel, out _, true) == null && rel == $"user{s}.dat"
+                && SaveSnapshotPolicy.ResolveSlotFile("/saves/ssmp", s, null, out _, out _) != null, $"hidden: save/read file of slot {s} both ways");
+            Check(SaveSnapshotPolicy.IsSlotFile(s, $"user{s}.dat.bak1") && SaveSnapshotPolicy.IsSlotFile(s, $"Restore_Points{s}/restoreData1.dat") && SaveSnapshotPolicy.SlotOfFile($"user{s}.dat") == s,
+                $"hidden: files of slot {s} are recognised (name matching is not a permission)");
+            // the game's Platform.IsSaveSlotIndexValid
+            Check(SaveSnapshotPolicy.GameSlotValid(s, false, () => true) && !SaveSnapshotPolicy.GameSlotValid(s, false, () => false), $"hidden: the game accepts slot {s} only while the multiplayer folder is active");
+        }
+
+        foreach (var bad in new[] { -1, 0, 7, 10 }) {
+            Check(!SaveSnapshotPolicy.IsValidSlot(bad, true) && SaveSnapshotPolicy.CheckSlots(new[] { bad }, out _, true) != null, $"hidden: slot {bad} refused even with the multiplayer folder active");
+        }
+
+        foreach (var bad in new[] { -1, 7 }) Check(!SaveSnapshotPolicy.GameSlotValid(bad, false, () => true), $"hidden: the game still refuses slot {bad}");
+        var asked = false;
+        foreach (var s in new[] { 0, 1, 4 }) Check(SaveSnapshotPolicy.GameSlotValid(s, true, () => asked = true), $"hidden: the game's own slot {s} stays valid");
+        Check(!asked, "hidden: the folder is only asked about for slots 5 and 6");
+        Check(SaveSnapshotPolicy.CheckEmptySlots(new[] { 1, 5 }, false, out _, true) != null, "hidden: slot 1 protection unchanged with hidden slots on");
+
+        Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { 6, 5 }, new[] { 4, 3 }, true, out var pairs) == null && pairs.SequenceEqual(new[] { (3, 5), (4, 6) }), "map: fromSlots pairs by position, ordered by target");
+        Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { 3, 4 }, null, false, out var same) == null && same.SequenceEqual(new[] { (3, 3), (4, 4) }), "map: without fromSlots every slot restores itself");
+        Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { 3 }, new[] { 3 }, false, out _) == null, "map: fromSlots naming the slot itself is fine");
+        Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { 5 }, new[] { 1 }, true, out _) == null, "map: the 100% copy of slot 1 may be a SOURCE");
+        foreach (var (to, src) in new[] { (1, 3), (2, 5), (4, 3), (5, 0), (5, 7), (7, 3), (0, 3) })
+            Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { to }, new[] { src }, true, out _) != null, $"map: {src} -> {to} refused");
+        Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { 5 }, new[] { 3 }, false, out _) != null, "map: target 5 refused while the multiplayer folder is not active");
+        Check(SaveSnapshotPolicy.CheckRestoreMap(new[] { 5, 6 }, new[] { 3 }, true, out _) != null && SaveSnapshotPolicy.CheckRestoreMap(null, null, true, out _) != null, "map: length mismatch and missing slots refused");
+
+        Check(SaveSnapshotPolicy.MapSlotFile("user3.dat", 3, 5) == "user5.dat" && SaveSnapshotPolicy.MapSlotFile("user3.dat.bak2", 3, 5) == "user5.dat.bak2"
+            && SaveSnapshotPolicy.MapSlotFile("user3_1.1.33404.dat", 3, 5) == "user5_1.1.33404.dat" && SaveSnapshotPolicy.MapSlotFile("Restore_Points3\\NODELrestoreData3.dat", 3, 6) == "Restore_Points6/NODELrestoreData3.dat"
+            && SaveSnapshotPolicy.MapSlotFile("user3.dat", 3, 3) == "user3.dat", "map: file names follow the target slot");
+        var threw = false;
+        try { SaveSnapshotPolicy.MapSlotFile("user1.dat", 3, 5); } catch (ArgumentException) { threw = true; }
+        Check(threw, "map: a file of another slot is not renamed");
     }
 
     private static void Slots() {

@@ -1,0 +1,29 @@
+// Reusable flow: bring one more game into a RUNNING session without touching the players already in it.
+//   harness flow third-player-join [--var instance=pc-a-5] [--var slot=5] [--var port=26960] [--var hostInstance=pc-a]
+//   [--var clientInstance=pc-a-2] [--var username=NAME] [--var joinNewGame=true (the slot is EMPTY)]
+// check-pair on the running pair -> join flow on {instance} (only that game goes to the main menu) -> check-pair with three.
+// Also for a 4th..6th game: give the next instance and slot (hostInstance/clientInstance stay any two already in).
+// Pair B's session: --var hostInstance=pc-a-3 --var clientInstance=pc-a-4 --var port=26961.
+{
+  "name": "third-player-join",
+  "description": "Join {instance} (save slot {slot}) into the running session of {hostInstance}; the players in it stay connected.",
+  "multiInstance": true,
+  "params": {
+    "host": "${hostInstance}", "client": "${clientInstance}", "third": "${instance}", "slot": "${slot}", "port": "${port}",
+    "username": "${username}", "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
+  },
+  "vars": {
+    "hostInstance": "pc-a", "clientInstance": "pc-a-2", "instance": "pc-a-5", "slot": 5, "port": 26960,
+    "username": "", "importAnswer": "skip", "joinNewGame": false, "adoptStory": ""
+  },
+  "steps": [
+    { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}" } },
+    // The players already in keep their names (listed first); only the new game is renamed when its name is taken or empty.
+    { "do": "uniqueUsernames", "on": ["${param.host}", "${param.client}", "${param.third}"], "names": ["", "", "${param.username}"], "name": "unique SSMP username for ${param.third}" },
+    { "include": "join.json", "with": { "on": "${param.third}", "address": "127.0.0.1", "port": "${param.port}",
+                                         "username": "${param.username}", "slot": "${param.slot}", "importAnswer": "${param.importAnswer}",
+                                         "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
+    { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}", "third": "${param.third}",
+                                               "thirdUsername": "${param.username}" } }
+  ]
+}

@@ -78,25 +78,52 @@ public static class SaveSnapshots {
         if (Hx.Var(vars, "slots").Length > 0) {
             var slots = ParseSlots(Hx.Var(vars, "slots"));
             if (slots == null) return Fail(output, $"slots '{Hx.Var(vars, "slots")}' is not a list of numbers");
-            if (SaveSnapshotPolicy.CheckSlots(slots, out _) is { } slotErr) return Fail(output, slotErr);
+            if (SaveSnapshotPolicy.CheckSlots(slots, out _, true) is { } slotErr) return Fail(output, slotErr);
             args["slots"] = new JsonArray(slots.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
         }
 
+        if (await OpenForHiddenSlots(backend, inst, ParseSlots(Hx.Var(vars, "slots")), output) is { } openErr) return Fail(output, openErr);
         var r = await Hx.Call(backend, inst, "save/snapshot", args, 60000);
         if (!Hx.Ok(r)) return Fail(output, $"save/snapshot on {inst}: {Hx.Err(r)}");
         var res = Hx.R(r);
         output.WriteLine($"snapshot '{name}' taken by {inst}: {res?["files"]} file(s), {res?["bytes"]} bytes in {res?["dir"]}");
+        if (res?["notIncluded"] is JsonArray left) output.WriteLine($"NOTE: hidden slots {left.ToJsonString()} hold files and are NOT in this snapshot (name them in --var slots=...)");
         FlowContext.Result.Evidence = $"snapshot {name}: {res?["files"]} files";
         return 0;
     }
 
-    /// <summary>save-restore: --var name=NAME --var slots=3,4 [--var instance=pc-a] [--var dryRun=true].</summary>
+    /// <summary>
+    /// The hidden slots 5/6 exist only while the multiplayer save folder is active, which at the main menu means SSMP's multiplayer menu is open: open it and
+    /// wait for the folder. Null = fine (also when no hidden slot is named). The plugin still decides at every call.
+    /// </summary>
+    public static async Task<string?> OpenForHiddenSlots(IHarnessBackend backend, string instance, IEnumerable<int>? slots, TextWriter output) {
+        if (slots?.Any(SaveSnapshotPolicy.IsHiddenSlot) != true) return null;
+        async Task<bool> Active() {
+            var st = await Hx.Call(backend, instance, "status", null, 10000);
+            return Hx.Ok(st) && (string?) Hx.R(st)?["ssmp"]?["saveFolder"] == "multiplayer";
+        }
+
+        if (await Active()) return null;
+        output.WriteLine($"hidden slot 5/6 named: opening SSMP's multiplayer menu on {instance} (switches to the multiplayer save folder)");
+        var r = await Hx.Call(backend, instance, "ssmp/open-menu", null, 20000);
+        if (!Hx.Ok(r)) return $"ssmp/open-menu on {instance} (needed for slots 5/6): {Hx.Err(r)}";
+        for (var i = 0; i < 40; i++) {
+            if (await Active()) return null;
+            await Task.Delay(500);
+        }
+
+        return $"the multiplayer save folder did not become active on {instance} (needed for slots 5/6)";
+    }
+
+    /// <summary>save-restore: --var name=NAME --var slots=3,4 [--var fromSlots=3,4 (other source only for targets 5/6)] [--var instance=pc-a] [--var dryRun=true].</summary>
     public static async Task<int> RunRestore(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string flowInstance, TextWriter output) {
         var name = Hx.Var(vars, "name");
         if (SaveSnapshotPolicy.CheckName(name) is { } nameErr) return Fail(output, nameErr);
         var slots = ParseSlots(Hx.Var(vars, "slots"));
         if (slots == null) return Fail(output, $"slots '{Hx.Var(vars, "slots")}' is not a list of numbers");
-        if (SaveSnapshotPolicy.CheckSlots(slots, out _) is { } slotErr) return Fail(output, slotErr);
+        var from = Hx.Var(vars, "fromSlots").Length > 0 ? ParseSlots(Hx.Var(vars, "fromSlots")) : null;
+        if (Hx.Var(vars, "fromSlots").Length > 0 && from == null) return Fail(output, $"fromSlots '{Hx.Var(vars, "fromSlots")}' is not a list of numbers");
+        if (SaveSnapshotPolicy.CheckRestoreMap(slots, from, true, out _) is { } slotErr) return Fail(output, slotErr);
         var inst = await PickInstance(backend, vars, flowInstance);
         if (inst == null) return Fail(output, "no connected instance to run save/restore-snapshot on (give --var instance=NAME)");
 
@@ -105,6 +132,8 @@ public static class SaveSnapshots {
         if (blockers.Count > 0) return Fail(output, "restore refused, not every instance is idle at the main menu (use the to-main-menu flow first): " + string.Join("; ", blockers));
         var args = new JsonObject { ["name"] = name, ["slots"] = new JsonArray(slots.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["dryRun"] = Hx.BoolVar(vars, "dryRun", false) };
         if (Hx.BoolVar(vars, "moveExtra", false)) args["moveExtra"] = true;
+        if (from != null) args["fromSlots"] = new JsonArray(from.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
+        if (await OpenForHiddenSlots(backend, inst, slots.Concat(from ?? []), output) is { } openErr) return Fail(output, openErr);
         var r = await Hx.Call(backend, inst, "save/restore-snapshot", args, 120000);
         if (!Hx.Ok(r)) return Fail(output, $"save/restore-snapshot on {inst}: {Hx.Err(r)}");
         var res = Hx.R(r);
@@ -121,7 +150,7 @@ public static class SaveEmptySlot {
         slots = new List<int>();
         var parsed = SaveSnapshots.ParseSlots(slotsText);
         if (parsed == null) return $"slots '{slotsText}' is not a list of numbers";
-        var err = SaveSnapshotPolicy.CheckEmptySlots(parsed, allowSlot1, out var ordered);
+        var err = SaveSnapshotPolicy.CheckEmptySlots(parsed, allowSlot1, out var ordered, true);
         slots = ordered;
         return err;
     }
@@ -139,6 +168,7 @@ public static class SaveEmptySlot {
         }
 
         var args = new JsonObject { ["slots"] = new JsonArray(slots.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["allowSlot1"] = Hx.BoolVar(vars, "allowSlot1", false), ["dryRun"] = Hx.BoolVar(vars, "dryRun", false) };
+        if (await SaveSnapshots.OpenForHiddenSlots(backend, inst, slots, output) is { } openErr) { output.WriteLine("FAILED: " + openErr); FlowContext.Result.Issues.Add(openErr); FlowContext.Result.Evidence = openErr; return 1; }
         var r = await Hx.Call(backend, inst, "save/empty-slot", args, 120000);
         if (!Hx.Ok(r)) { var msg = $"save/empty-slot on {inst}: {Hx.Err(r)}"; output.WriteLine("FAILED: " + msg); FlowContext.Result.Issues.Add(msg); FlowContext.Result.Evidence = msg; return 1; }
         var res = Hx.R(r);

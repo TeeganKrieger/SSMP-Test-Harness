@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using SSMPTestHarness.Shared;
 
 namespace HarnessCli.Flows;
 
@@ -89,18 +90,18 @@ internal static class PlanGen {
         return m.Success ? (m.Groups[1].Success ? (int.Parse(m.Groups[1].Value) - 1) / 2 : 0) : position;
     }
 
-    /// <summary>Default save slot of the k-th (0 = host, 1 = client) instance of a pair: pair A 1/2, pair B 3/4 (slots 1-4 of the multiplayer folder; each pair its own files).</summary>
-    internal static string PairSlot(int pairIndex, int k) => ((pairIndex * 2 + k) % 4 + 1).ToString();
+    /// <summary>Default save slot of the k-th (0 = host, 1 = client) instance of a pair: pair A 1/2, pair B 3/4, pair C 5/6 (hidden test slots; multiplayer folder only; each pair its own files).</summary>
+    internal static string PairSlot(int pairIndex, int k) => ((pairIndex * 2 + k) % SaveSnapshotPolicy.LastHiddenSlot + 1).ToString();
 
     /// <summary>
-    /// Default save slot of an instance by its NAME: pc-a = 1, pc-a-2 = 2, pc-a-3 = 3, pc-a-4 = 4 (pair A 1/2, pair B 3/4), whatever else is in the plan: a plan for pair B
+    /// Default save slot of an instance by its NAME: pc-a = 1, pc-a-2 = 2, ... pc-a-6 = 6 (pair A 1/2, pair B 3/4, pair C 5/6), whatever else is in the plan: a plan for pair B
     /// alone must never touch slots 1/2 (slot 1 is the personal 100% save copy). Other names: position + 1.
     /// </summary>
     internal static string DefaultSlot(string instance, int position) {
         var m = System.Text.RegularExpressions.Regex.Match(instance, @"^pc-a(?:-(\d+))?$");
         if (m.Success) {
             var n = m.Groups[1].Success ? int.Parse(m.Groups[1].Value) : 1;
-            if (n is >= 1 and <= 4) return n.ToString();
+            if (SaveSnapshotPolicy.IsSlotNumber(n)) return n.ToString();
         }
 
         return (position + 1).ToString();
@@ -123,7 +124,7 @@ internal static class PlanGen {
 
     private static JsonObject WithPort(this JsonObject o, string? port) { if (port != null) o["port"] = port; return o; }
 
-    /// <summary>Both pairs by default (slots 1-4 are allowed; work is taken from one shared queue, so the faster pair does more).</summary>
+    /// <summary>Both pairs by default (slots 1-4; a third pair is opt-in with --pairs; work is taken from one shared queue, so the faster pair does more).</summary>
     internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
 
     private static (List<(string name, string host, string client)> pairs, List<string> all) PairsOf(Args a) {
@@ -471,7 +472,7 @@ internal static class PlanGen {
     }
 
     /// <summary>
-    /// Save slots of the boss matrix: 1-4 of the MULTIPLAYER save folder (slot 1 is a test copy of the owner's 100% save, used for tests
+    /// Save slots of the boss matrix: 1-6 (5/6 hidden test slots) of the MULTIPLAYER save folder (slot 1 is a test copy of the owner's 100% save, used for tests
     /// from the start; flags are restored afterwards from a snapshot), never the default single-player folder (SaveGuard refuses it in the plugin).
     /// Default: 1,2,3,4 (two pairs: host 1 / client 2, host 3 / client 4).
     /// </summary>
@@ -481,21 +482,21 @@ internal static class PlanGen {
         var slots = new List<string>();
         for (var i = 0; i < instances; i++) slots.Add(SlotOf(a, all, i));
         foreach (var s in slots) {
-            if (!int.TryParse(s, out var n) || n < 1 || n > 4) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 1-4 of the multiplayer save folder may be used, never the default single-player saves");
+            if (!int.TryParse(s, out var n) || !SaveSnapshotPolicy.IsSlotNumber(n)) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 1-6 of the multiplayer save folder may be used, never the default single-player saves");
         }
 
         for (var p = 0; p + 1 < instances; p += 2) {
             if (slots[p] == slots[p + 1]) throw new CliError($"boss-matrix: host and client of a pair must use different slots ({slots[p]})");
         }
 
-        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (the multiplayer folder has 4 slots); the instances that share a slot load the same throw-away copy.");
+        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (the multiplayer folder has 6 slots); the instances that share a slot load the same throw-away copy.");
         return (string.Join(",", slots), warnings);
     }
 
     private static bool AreaMatches(string? area, string filter) => area != null && filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(f => area.Contains(f, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-4.
+    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-6.
     /// Options: --pairs, --slots, --killers nonhost,scenehost, --bosses-only id,id, --area A,B (substring of the area), --dlc-only, --no-dlc, --no-minibosses,
     /// --start-only (boss-start steps only), --no-restore (omit the boss-restore cleanup step), --include-slow, --include-guesses, --reset-encountered, --start-at ID, --order area|file, --bosses FILE.
     /// </summary>
@@ -733,7 +734,7 @@ internal static class PlanGen {
         string Slot(int i) => i < explicitSlots || !perPair || System.Text.RegularExpressions.Regex.IsMatch(all[i], @"^pc-a(-\d+)?$") ? SlotOf(a, all, i) : PairSlot(pairIndex, i);
         var host = Slot(0);
         var pick = a.Option("rejoin-slot") ?? Slot(1);
-        if (pick == host) pick = Enumerable.Range(1, 4).Select(n => n.ToString()).Concat(Enumerable.Range(0, instances).Select(Slot)).First(s => s != host && int.TryParse(s, out var n) && n is >= 1 and <= 4);
+        if (pick == host) pick = Enumerable.Range(1, 4).Select(n => n.ToString()).Concat(Enumerable.Range(0, instances).Select(Slot)).First(s => s != host && int.TryParse(s, out var n) && SaveSnapshotPolicy.IsSlotNumber(n));
         return pick;
     }
 

@@ -113,7 +113,7 @@ internal sealed class PersistenceCommands {
             "fields as values; absent in the file = the game's default), match? (regex on PlayerData field names, simple fields), scenes? [scene names] and " +
             "ids? [item ids] (SceneData persistent bools/ints of those scenes; items missing from the file are listed in missingItems for ids given as 'Scene|id'). " +
             "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value; the last type wins}, itemsTyped {'Scene|id|bool' / 'Scene|id|int': value}, counts; at most 1500 entries (truncated=true). " +
-            "Older copies (slot 1..4 only, no other path input): file=NAME (a file of that slot: user<N>.dat.bak*, user<N>_<version>.dat, Restore_Points<N>/[NODEL]restoreData<M>.dat; default user<N>.dat), snapshot=NAME (the same file from a harness snapshot, sha256 checked against its manifest), " +
+            "Older copies (slot 1..4, hidden 5/6 while the multiplayer folder is active; no other path input): file=NAME (a file of that slot: user<N>.dat.bak*, user<N>_<version>.dat, Restore_Points<N>/[NODEL]restoreData<M>.dat; default user<N>.dat), snapshot=NAME (the same file from a harness snapshot, sha256 checked against its manifest), " +
             "list=true (the slot's files with size and mtimeUtc, from the multiplayer folder or the snapshot instead of decoding), dump=true (ALL PlayerData fields in playerData and every persistent scene item of EVERY scene in sceneItems {scene: {'id|bool': v}}, no 1500 limit; for the save-diff flow). " +
             "Restore points / version backups wrap the save (RestorePointFileWrapper.data -> RestorePointData.saveGameData): unwrapped automatically, result.layers says how.",
             SaveRead);
@@ -149,7 +149,8 @@ internal sealed class PersistenceCommands {
         JObject? manifest = null;
         string? snapFilesDir = null;
         if (fileArg != null || snapName != null || list) {
-            if (!SSMPTestHarness.Shared.SaveSnapshotPolicy.IsValidSlot(slot)) throw new HarnessException("bad_args", "file / snapshot / list need a slot 1..4");
+            var hidden = HiddenSlots.Active(_plugin.Ssmp);
+            if (SSMPTestHarness.Shared.SaveSnapshotPolicy.CheckSlot(slot, hidden) is { } slotErr) throw new HarnessException("bad_args", "file / snapshot / list: " + slotErr);
             var baseDir = mpFull;
             if (snapName != null) {
                 var nameErr = SSMPTestHarness.Shared.SaveSnapshotPolicy.CheckName(snapName);
@@ -183,7 +184,7 @@ internal sealed class PersistenceCommands {
                 return result;
             }
 
-            var pathErr = SSMPTestHarness.Shared.SaveSnapshotPolicy.ResolveSlotFile(baseDir, slot, fileArg, out var relName, out var resolved);
+            var pathErr = SSMPTestHarness.Shared.SaveSnapshotPolicy.ResolveSlotFile(baseDir, slot, fileArg, out var relName, out var resolved, hidden);
             if (pathErr != null) throw new HarnessException("bad_args", "save/read: " + pathErr);
             if (manifest != null && !((manifest["slots"]?[slot.ToString()] as JArray) ?? new JArray()).Any(f => (string?) f["path"] == relName))
                 throw new HarnessException("not_found", $"snapshot '{snapName}' holds no file '{relName}' for slot {slot} (list=true snapshot=... shows them)");

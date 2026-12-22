@@ -55,7 +55,7 @@ internal sealed class GameCommands {
         d.RegisterSync("input/actions", "List injectable action names.",
             _ => new JArray(InputInjector.ActionNames.Cast<object>().ToArray()));
         d.Register("save/load",
-            "Load a save slot from the main menu. Args: slot (1-4), via=ui|gm, wait=true, skipIfInGame=false, ensureMultiplayer=true " +
+            "Load a save slot from the main menu. Args: slot (1-4; hidden test slots 5/6 while SSMP's multiplayer folder is active), via=ui|gm, wait=true, skipIfInGame=false, ensureMultiplayer=true " +
             "(opens SSMP's multiplayer menu to swap to the multiplayer save folder first), allowDefaultSaves=false (refused with " +
             "default_saves_protected unless the multiplayer folder is active).", SaveLoad);
         d.Register("menu/main", "Return to the main menu. Args: save=true, wait=true. Never saves while the default save folder is active (save forced false, default_save_loaded logged).", MainMenu);
@@ -660,7 +660,7 @@ internal sealed class GameCommands {
 
     private IEnumerator SaveLoad(CommandRequest req) {
         var slot = req.Int("slot") ?? throw new HarnessException("bad_args", "Missing 'slot' (1-4)");
-        if (slot < 1 || slot > 4) throw new HarnessException("bad_args", "slot must be 1-4");
+        if (!SSMPTestHarness.Shared.SaveSnapshotPolicy.IsSlotNumber(slot)) throw new HarnessException("bad_args", "slot must be 1-4 (hidden test slots: 5-6)");
         var gm = RequireGm();
         if ((req.Bool("skipIfInGame") ?? false) && gm.GameState != GameState.MAIN_MENU && HeroController.UnsafeInstance != null) {
             req.Result = new JObject { ["alreadyInGame"] = true, ["scene"] = CurrentScene(), ["hero"] = HeroStatus() };
@@ -681,6 +681,8 @@ internal sealed class GameCommands {
         yield return null;
         yield return null;
         SaveGuard.Require(_plugin.Ssmp, req, _plugin.Log);
+        // 5/6: decided now (after the folder swap), also when allowDefaultSaves let the guard pass with the default folder.
+        HiddenSlots.RequireSlot(_plugin.Ssmp, slot);
         var via = (req.Str("via") ?? "ui").ToLowerInvariant();
         switch (via) {
             case "ui":
