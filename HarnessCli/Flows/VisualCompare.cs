@@ -24,6 +24,13 @@ internal sealed class VisualConfig {
     /// <summary>A tile differs when the mean difference of its cells (luminance 0..255) is above this.</summary>
     public double TileTol = 18;
     public double HeroRadius = 2.5;
+    /// <summary>Importance map (see <see cref="VisualCompare.Weight"/>): picture differences count times the weight of their tile.</summary>
+    public bool Importance;
+    public double WeightFloor = 0.3, WeightNear = 3, WeightFar = 12;
+    /// <summary>With the map only the hero itself is masked; out to <see cref="HeroRadius"/> tiles are compared with a tolerance for small shifts.</summary>
+    public double HeroCore = 1;
+    /// <summary>This share of differing tiles is reported whatever the weights.</summary>
+    public double LargeShare = 0.25;
     /// <summary>Vertical limit for slow things, all levels: water height is synced and moves only about one unit.</summary>
     public double HeightTol = 0.5;
     /// <summary>Scenery: only clearly elsewhere, and only standing for at least this long counts as frozen.</summary>
@@ -55,6 +62,8 @@ internal sealed class VisualFinding {
     public int Count;
     /// <summary>Seen from the first to the last compared pair: likely there before the recording (personal state).</summary>
     public bool Whole;
+    /// <summary>Importance of the place (1 = at a hero or enemy), for sorting.</summary>
+    public double Weight;
     public double Seconds => (LastMs - FirstMs) / 1000.0;
 }
 
@@ -193,6 +202,9 @@ internal static class VisualCompare {
 
         TileFindings(res, tileDone, a, cfg);
         Frozen(res, matched, Anims(a, sa, cfg), Anims(b, sb, cfg), a, cfg);
+        foreach (var f in res.Findings) f.Weight = f.Kind == "tiles"
+            ? f.Tiles.Max(n => TileWeight(a[f.PairA], b[f.PairB], n, cfg))
+            : Weight(f.X, f.Y, Important(a[f.PairA], b[f.PairB]), cfg);
         foreach (var f in res.Findings) f.Whole = f.FirstMs <= res.FirstComparedMs + cfg.GapSec * 1000 && f.LastMs >= res.LastComparedMs - cfg.GapSec * 1000;
         res.Findings = res.Findings.OrderBy(f => f.FirstMs).ThenBy(f => f.Key, StringComparer.Ordinal).ThenBy(f => f.Kind, StringComparer.Ordinal).ToList();
         return res;
@@ -530,6 +542,55 @@ internal static class VisualCompare {
         }
     }
 
+    /// <summary>Where the important things are: heroes, synced entities and items marked gameplay (not the merely unknown ones).</summary>
+    private static List<(double x, double y)> Important(VisualSample a, VisualSample b) {
+        var res = new List<(double, double)>();
+        foreach (var s in new[] { a, b }) {
+            res.AddRange(s.heroes.Select(h => (h.x, h.y)));
+            res.AddRange(s.items.Where(i => i.role == "gameplay" || i.key.StartsWith("entity:", StringComparison.Ordinal)).Select(i => (i.cx, i.cy)));
+        }
+
+        return res;
+    }
+
+    /// <summary>1 within <see cref="VisualConfig.WeightNear"/> units of something important, falling smoothly to the floor at <see cref="VisualConfig.WeightFar"/>.</summary>
+    internal static double Weight(double x, double y, List<(double x, double y)> important, VisualConfig cfg) {
+        var d = important.Count == 0 ? double.MaxValue : Math.Sqrt(important.Min(p => Sq(p.x - x) + Sq(p.y - y)));
+        var t = Math.Clamp((cfg.WeightFar - d) / (cfg.WeightFar - cfg.WeightNear), 0, 1);
+        return cfg.WeightFloor + (1 - cfg.WeightFloor) * t * t * (3 - 2 * t);
+    }
+
+    private static double TileWeight(VisualSample a, VisualSample b, int n, VisualConfig cfg, List<(double x, double y)>? important = null) {
+        if (!VisualView.Half(a, 0, out var hw, out var hh)) return 1;
+        return Weight(a.camX + ((n % TilesX + 0.5) / TilesX * 2 - 1) * hw, a.camY + ((n / TilesX + 0.5) / TilesY * 2 - 1) * hh, important ?? Important(a, b), cfg);
+    }
+
+    /// <summary>Per tile how far the cells lie outside the range of the other picture's neighbouring cells (both directions): a few pixels of lag cost nothing.</summary>
+    private static double[] ShiftedMeans(double[] x, double[] y) {
+        const int per = Cells.W / TilesX;
+        double[] Near(double[] from, double[] to) {
+            var res = new double[TilesX * TilesY];
+            for (var cy = 0; cy < Cells.H; cy++)
+                for (var cx = 0; cx < Cells.W; cx++) {
+                    double low = double.MaxValue, high = double.MinValue;
+                    for (var ny = Math.Max(0, cy - 1); ny <= Math.Min(Cells.H - 1, cy + 1); ny++)
+                        for (var nx = Math.Max(0, cx - 1); nx <= Math.Min(Cells.W - 1, cx + 1); nx++)
+                        {
+                            low = Math.Min(low, to[ny * Cells.W + nx]);
+                            high = Math.Max(high, to[ny * Cells.W + nx]);
+                        }
+                    var v = from[cy * Cells.W + cx];
+                    res[cy / per * TilesX + cx / per] += Math.Max(0, Math.Max(low - v, v - high)) / (per * per);
+                }
+
+            return res;
+        }
+
+        var ab = Near(x, y);
+        var ba = Near(y, x);
+        return ab.Select((v, i) => Math.Max(v, ba[i])).ToArray();
+    }
+
     private static double[] TileMeans(double[] x, double[] y) {
         const int per = Cells.W / TilesX;
         var res = new double[TilesX * TilesY];
@@ -584,20 +645,35 @@ internal static class VisualCompare {
         var (ownA, avgA) = Around(cells, cells.A, ia, cfg);
         var (ownB, avgB) = Around(cells, cells.B, ib, cfg);
         var avg = TileMeans(avgA, avgB);
+        var ring = cfg.Importance ? NearHeroes(a, b, cfg.HeroRadius) : [];
+        var shifted = ring.Count > 0 ? ShiftedMeans(x, y) : diff;
         for (var n = 0; n < res.Length; n++) {
             var own = Math.Max(ownA[n], ownB[n]);
+            var d = ring.Contains(n) ? shifted[n] : diff[n];
+            res[n] = d;
             if (own <= cfg.TileTol / 2) continue; // a still tile: the difference of the pair says it all
             // a moving one differs when the pair is further apart than the movement explains, or when the two differ on average
-            res[n] = (diff[n] > cfg.TileTol && diff[n] > own) || avg[n] > cfg.TileAvgTol ? 255 : 0;
+            var average = avg[n] > cfg.TileAvgTol ? avg[n] * cfg.TileTol / cfg.TileAvgTol : 0;
+            res[n] = Math.Max(d > cfg.TileTol && d > own ? d : 0, average);
         }
 
+        foreach (var n in NearHeroes(a, b, cfg.Importance ? cfg.HeroCore : cfg.HeroRadius)) res[n] = null;
+        // a difference over much of the picture counts as it is
+        if (!cfg.Importance || res.Count(v => v > cfg.TileTol) >= cfg.LargeShare * res.Length) return res;
+        var important = Important(a, b);
+        for (var n = 0; n < res.Length; n++) if (res[n] is { } v) res[n] = v * TileWeight(a, b, n, cfg, important);
+        return res;
+    }
+
+    private static HashSet<int> NearHeroes(VisualSample a, VisualSample b, double radius) {
+        var res = new HashSet<int>();
         foreach (var s in new[] { a, b }) {
             if (!VisualView.Half(s, 0, out var hw, out var hh)) continue;
             foreach (var h in s.heroes) {
                 int Tile(double world, double cam, double half, int n) => (int) Math.Floor(((world - cam) / half + 1) / 2 * n);
-                for (var ty = Math.Max(0, Tile(h.y - cfg.HeroRadius, s.camY, hh, TilesY)); ty <= Math.Min(TilesY - 1, Tile(h.y + cfg.HeroRadius, s.camY, hh, TilesY)); ty++)
-                    for (var tx = Math.Max(0, Tile(h.x - cfg.HeroRadius, s.camX, hw, TilesX)); tx <= Math.Min(TilesX - 1, Tile(h.x + cfg.HeroRadius, s.camX, hw, TilesX)); tx++)
-                        res[ty * TilesX + tx] = null;
+                for (var ty = Math.Max(0, Tile(h.y - radius, s.camY, hh, TilesY)); ty <= Math.Min(TilesY - 1, Tile(h.y + radius, s.camY, hh, TilesY)); ty++)
+                    for (var tx = Math.Max(0, Tile(h.x - radius, s.camX, hw, TilesX)); tx <= Math.Min(TilesX - 1, Tile(h.x + radius, s.camX, hw, TilesX)); tx++)
+                        res.Add(ty * TilesX + tx);
             }
         }
 

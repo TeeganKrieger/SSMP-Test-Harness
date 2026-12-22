@@ -14,13 +14,13 @@ namespace HarnessCli.Flows;
 /// Informational only: the exit code does not depend on findings.
 /// </summary>
 internal static class VisualCheck {
-    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE]\n" +
-                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE]";
+    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance]\n" +
+                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance]";
 
     private static readonly JsonSerializerOptions Options = new() { IncludeFields = true };
 
     public static async Task<int> Command(Args a) {
-        var cfg = new VisualConfig();
+        var cfg = new VisualConfig { Importance = a.Flag("importance") };
         if (double.TryParse(a.Option("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d >= 0) cfg.DurationSec = d;
         var replay = a.Option("replay");
         if (replay != null) return Analyse(replay, a.Option("out") ?? replay, a.Option("baseline"), a.Option("accepted"), cfg);
@@ -146,7 +146,7 @@ internal static class VisualCheck {
         VisualCompare.Group(res.Findings, cfg);
         VisualCompare.Group(res.Ignored, cfg);
         Directory.CreateDirectory(outDir);
-        res.Findings = res.Findings.OrderBy(f => f.Scenery).ToList(); // gameplay first, each in time order
+        res.Findings = res.Findings.OrderBy(f => f.Scenery).ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs).ToList(); // gameplay first, each most important first
         var pictures = Path.Combine(outDir, "pairs");
         if (Directory.Exists(pictures)) foreach (var f in Directory.GetFiles(pictures, "*.png")) File.Delete(f);
         for (var i = 0; i < res.Findings.Count; i++) {
@@ -162,7 +162,7 @@ internal static class VisualCheck {
         var t0 = a.Count > 0 ? a[0].t : 0;
         JsonObject Json1(VisualFinding f) => new() {
             ["kind"] = f.Kind, ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
-            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored
+            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
         var doc = new JsonObject {
@@ -176,7 +176,7 @@ internal static class VisualCheck {
         File.WriteAllText(Path.Combine(outDir, "summary.json"), doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         var md = new StringBuilder("# Visual sync check\n\n");
-        md.Append($"Recording: {dir}\n\nSamples: host {res.SamplesA}, client {res.SamplesB}; compared {res.Compared} (images {res.ImageCompared}); short differences not reported: {res.ShortDifferences}.\n");
+        md.Append($"Importance map: {(cfg.Importance ? "on" : "off")}\n\nRecording: {dir}\n\nSamples: host {res.SamplesA}, client {res.SamplesB}; compared {res.Compared} (images {res.ImageCompared}); short differences not reported: {res.ShortDifferences}.\n");
         if (cost.Count > 0) md.Append($"Sample cost in the games: mean {Hx.F(cost.Average())} ms, max {Hx.F(cost.Max())} ms.\n");
         if (res.CappedPairs > 0) md.Append($"CAPPED item list in {res.CappedPairs} compared pair(s): missing/extra were not checked there.\n");
         if (!a.Concat(b).Any(s => s.items.Any(i => i.role != null)))
@@ -186,9 +186,9 @@ internal static class VisualCheck {
         void Table(string title, List<VisualFinding> list) {
             md.Append($"\n## {title} ({list.Count})\n\n");
             if (list.Count == 0) { md.Append("none\n"); return; }
-            md.Append("| kind | scene | object | seconds | at | whole recording | detail | picture / reason |\n|---|---|---|---|---|---|---|---|\n");
+            md.Append("| kind | scene | object | weight | seconds | at | whole recording | detail | picture / reason |\n|---|---|---|---|---|---|---|---|---|\n");
             foreach (var f in list)
-                md.Append($"| {f.Kind} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
+                md.Append($"| {f.Kind} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Weight)} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
         }
 
         Table("Gameplay differences", res.Findings.Where(f => !f.Scenery).ToList());

@@ -732,6 +732,10 @@ Each game keeps samples (2 per second, wall clock time): camera, heroes, fade, t
 
 A difference is reported only if it lasts (`--duration`, default 1.5 s; particles 3 s). Kinds: `missing` (on the host, not on the client), `extra`, `elsewhere`, `z`, `alpha`, `flip`, `scale`, `frozen` (animation runs on one side only), `sprite` (different still picture), `particles-missing`/`particles-extra`, `tiles` (picture). Two levels, in separate tables. **Gameplay** (what can be fought, hit by, stood on or used; also everything of unknown level) gets all rules. **Scenery** is reported only when missing, extra, more than 2 units elsewhere, at another depth, or standing still for at least 5 s. At both levels a slow object more than 0.5 higher or lower is `elsewhere` (water height). The plugin does not mark levels yet, so today only synced entities are known and everything is listed as gameplay.
 
+Findings are listed most important first. The weight is 1 within 3 units of a hero or synced entity and falls smoothly to 0.3 at 12 units.
+
+`--importance` (**off by default**) also applies that weight to the picture: a tile counts if difference x weight is above the limit, unless a quarter of the picture differs. It masks only the hero itself and compares the ring around it with a tolerance for small shifts. Measured on three recordings it removed no false report, lost 4 of 6 made-up faint or medium faults away from the heroes and gained one next to them.
+
 `data/visual-accepted.json` lists differences that were decided to be fine (scene or `*`, object path with `*`, kinds, reason, who, date). They move to "Ignored" with the reason. An entry covers only the named kinds on the named object. `--accepted FILE` uses another list.
 
 Rules against false reports (and what they can miss):

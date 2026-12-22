@@ -22,6 +22,7 @@ internal static class VisualSelfTest {
         Noise();
         Levels();
         Accepted();
+        ImportanceMap();
         Files();
         return _failures;
     }
@@ -295,6 +296,42 @@ internal static class VisualSelfTest {
         r = new VisualResult { Findings = [F("extra", badge)] };
         VisualCompare.ApplyAccepted(r, [new VisualAccepted { scene = "Other_*", @object = "*", kinds = ["extra"] }]);
         Check(r.Findings.Count == 1, "visual: an entry for another scene accepts nothing");
+    }
+
+    private static void ImportanceMap() {
+        var w = new VisualConfig();
+        var hero = new List<(double x, double y)> { (0, 0) };
+        Check(VisualCompare.Weight(1, 0, hero, w) == 1 && VisualCompare.Weight(7.5, 0, hero, w) is > 0.6 and < 0.7 && VisualCompare.Weight(40, 0, hero, w) == 0.3 && VisualCompare.Weight(0, 0, [], w) == 0.3,
+            "visual: weight 1 at a hero, falling smoothly to the floor, never 0");
+
+        // camera (50,10), 320x180 for 28.7x16.2 units, hero at the left edge; a block of the given brightness step at (x0..x1 pixels)
+        VisualResult Block(bool map, int x0, int x1, int y0, int y1, int step, double heroX = 38) {
+            void Hero(VisualSample s) => s.heroes.Add(new VisualHero { x = heroX, y = 10 });
+            var plain = Image((_, _) => 60);
+            var other = Image((x, y) => x >= x0 && x < x1 && y >= y0 && y < y1 ? (byte) (60 + step) : (byte) 60);
+            return VisualCompare.Run(Side(true, all: s => { plain(s); Hero(s); }), Side(false, offset: 0.06, all: s => { other(s); Hero(s); }), new VisualConfig { Importance = map });
+        }
+
+        var off = Block(false, 280, 320, 80, 100, 30);
+        var on = Block(true, 280, 320, 80, 100, 30);
+        Check(off.Findings is [{ Kind: "tiles" }] && on.Findings.Count == 0, "visual: a faint difference far from everything is dropped by the map only: " + Show(off) + " / " + Show(on));
+        on = Block(true, 280, 320, 80, 100, 90);
+        Check(on.Findings is [{ Kind: "tiles", Weight: 0.3 }], "visual: a strong difference far away is still found: " + Show(on));
+        on = Block(true, 0, 320, 0, 80, 30, heroX: -100);
+        Check(on.Findings is [{ Kind: "tiles" }] && on.Findings[0].Tiles.Count == 64, "visual: a faint difference over much of the picture is found whatever the weights: " + Show(on));
+        // hero at x 50 = pixel 160: a block 1.6 units beside it lies inside the old mask, outside the hero itself
+        off = Block(false, 180, 200, 80, 100, 90, heroX: 50);
+        on = Block(true, 180, 200, 80, 100, 90, heroX: 50);
+        Check(off.Findings.Count == 0 && on.Findings is [{ Kind: "tiles", Weight: 1 }], "visual: with the map the ring around a hero is compared: " + Show(off) + " / " + Show(on));
+        // a figure 3 pixels further in one game: next to a hero that is lag, not a difference
+        Action<VisualSample> Figure(int at) => s => { Image((x, y) => x >= at && x < at + 8 && y >= 70 && y < 110 ? (byte) 220 : (byte) 60)(s); s.heroes.Add(new VisualHero { x = 50, y = 10 }); };
+        var lag = VisualCompare.Run(Side(true, all: Figure(184)), Side(false, offset: 0.06, all: Figure(187)), new VisualConfig { Importance = true });
+        Check(lag.Findings.Count == 0, "visual: a few pixels of lag next to a hero are no difference: " + Show(lag));
+
+        var r = Pair(l => { l.RemoveAll(i => i.key == "Banner"); l.RemoveAll(i => i.key == "Lantern"); }, s => s.heroes.Add(new VisualHero { x = 45, y = 9 }),
+            l => { });
+        var doc = r.Findings.OrderByDescending(f => f.Weight).Select(f => f.Key).ToList();
+        Check(doc is ["Lantern", "Banner"] && r.Findings.First(f => f.Key == "Lantern").Weight > r.Findings.First(f => f.Key == "Banner").Weight, "visual: findings carry the weight of their place: " + string.Join(", ", r.Findings.Select(f => $"{f.Key} {f.Weight:0.##}")));
     }
 
     private static void Files() {
