@@ -23,7 +23,7 @@ public sealed class VisualItem {
     public int frame = -1;
     /// <summary>Colour alpha.</summary>
     public double a = 1;
-    /// <summary>"gameplay" (can be fought, hit by, stood on or used) or "scenery"; null = unknown, treated as gameplay. The plugin does not fill it yet.</summary>
+    /// <summary>"gameplay" (can be fought, hit by, stood on or used) or "scenery"; null = unknown (old recordings), treated as gameplay.</summary>
     public string? role;
     /// <summary>World scale, negative when flipped.</summary>
     public double sx = 1, sy = 1;

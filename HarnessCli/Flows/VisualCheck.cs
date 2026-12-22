@@ -146,6 +146,7 @@ internal static class VisualCheck {
         VisualCompare.Group(res.Findings, cfg);
         VisualCompare.Group(res.Ignored, cfg);
         VisualCompare.Explain(res, a, b, cfg);
+        VisualCompare.Join(res, cfg);
         Directory.CreateDirectory(outDir);
         res.Findings = Ordered(res.Findings);
         res.Ignored = Ordered(res.Ignored);
@@ -162,9 +163,21 @@ internal static class VisualCheck {
         }
 
         var t0 = a.Count > 0 ? a[0].t : 0;
+        // where to draw the finding on each side of its picture pair (host left, client right, each 320x180; the client starts at x 324 in the file)
+        JsonNode? Boxes(VisualFinding f) {
+            if (f.PairA < 0) return null;
+            var o = new JsonObject();
+            foreach (var (name, s, other) in new[] { ("host", a[f.PairA], b[f.PairB]), ("client", b[f.PairB], a[f.PairA]) }) {
+                if (VisualCompare.Box(f, s, other) is not var (box, present)) continue;
+                o[name] = new JsonObject { ["rect"] = new JsonArray(box.Select(v => (JsonNode) v).ToArray()), ["drawn"] = present };
+            }
+
+            return o;
+        }
+
         JsonObject Json1(VisualFinding f) => new() {
             ["kind"] = f.Kind, ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
-            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored, ["explainedBy"] = f.Explainer is { } e ? $"{e.Kind} {e.Key}" : null
+            ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["times"] = f.Times, ["box"] = Boxes(f), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored, ["explainedBy"] = f.Explainer is { } e ? $"{e.Kind} {e.Key}" : null
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
         var doc = new JsonObject {
@@ -188,9 +201,9 @@ internal static class VisualCheck {
         void Table(string title, List<VisualFinding> list) {
             md.Append($"\n## {title} ({list.Count(f => f.Explainer == null)})\n\n");
             if (list.Count == 0) { md.Append("none\n"); return; }
-            md.Append("| kind | scene | object | weight | seconds | at | whole recording | detail | picture / reason |\n|---|---|---|---|---|---|---|---|---|\n");
+            md.Append("| kind | scene | object | weight | times | seconds | first | last | whole recording | detail | picture / reason |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
             foreach (var f in list)
-                md.Append($"| {(f.Explainer != null ? "- tiles, explained by the line above" : f.Kind)} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Weight)} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
+                md.Append($"| {(f.Explainer != null ? "- tiles, explained by the line above" : f.Kind)} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Weight)} | {f.Times} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | +{Hx.F((f.LastMs - t0) / 1000.0)} s | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
         }
 
         Table("Gameplay differences", res.Findings.Where(f => !(f.Explainer ?? f).Scenery).ToList());
@@ -198,7 +211,7 @@ internal static class VisualCheck {
         Table("Ignored", res.Ignored);
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
         Console.WriteLine($"visual-check: {res.Findings.Count(f => f.Explainer == null)} difference(s), {res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {(f.Explainer != null ? "  explains: " : "")}{f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
+        foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {(f.Explainer != null ? "  explains: " : "")}{f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Times > 1 ? $" in {f.Times} times" : "")}{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
         return 0;
     }
 

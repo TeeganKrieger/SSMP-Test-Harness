@@ -25,6 +25,8 @@ internal static class VisualSelfTest {
         ImportanceMap();
         RoomSettings();
         Explanations();
+        OwnChanges();
+        Joined();
         Files();
         return _failures;
     }
@@ -291,9 +293,9 @@ internal static class VisualSelfTest {
         var list = VisualCheck.ReadAccepted(null);
         const string badge = "town/post/Quest_Board Bay Variant/wishwall/Sign Left/Quest Badge (3)";
         static VisualFinding F(string kind, string key) => new() { Kind = kind, Key = key, Scene = "Bay_01" };
-        var r = new VisualResult { Findings = [F("extra", badge), F("missing", badge + "/Text"), F("elsewhere", badge), F("z", badge), F("extra", "town/post/Bay Gull Smeebug Variant"), F("missing", "town/post/Quest_Board Bay Variant")] };
+        var r = new VisualResult { Findings = [F("extra", badge), F("missing", badge + "/Text"), F("elsewhere", badge), F("z", badge), F("extra", "town/post/Bay Gull Smeebug Variant"), F("missing", "town/post/Quest_Board Bay Variant"), F("extra", "town/post/Quest_Board Bay Variant/Plink")] };
         VisualCompare.ApplyAccepted(r, list);
-        Check(r.Ignored.Count == 2 && r.Ignored.All(f => f.Ignored!.Contains("quests are personal") && f.Ignored.Contains("2026-12-22")), "visual: accepted quest board notices go to the ignored section with the reason");
+        Check(r.Ignored.Count == 3 && r.Ignored.All(f => f.Ignored!.Contains("quests are personal") && f.Ignored.Contains("2026-12-22")), "visual: accepted quest board notices go to the ignored section with the reason");
         Check(r.Findings.Select(f => f.Kind).SequenceEqual(["elsewhere", "z", "extra", "missing"]), "visual: another kind, the gull and the board itself are still reported");
         r = new VisualResult { Findings = [F("extra", badge)] };
         VisualCompare.ApplyAccepted(r, [new VisualAccepted { scene = "Other_*", @object = "*", kinds = ["extra"] }]);
@@ -394,6 +396,78 @@ internal static class VisualSelfTest {
         Check(tiles is [{ Kind: "tiles" }] && tiles[0].Explainer is { Kind: "setting" }, "visual: a differing setting explains the picture");
         (res, tiles) = Explained(lantern, NoLantern, [new VisualAccepted { @object = "Lantern*", kinds = ["missing"], reason = "x", by = "x", date = "x" }]);
         Check(tiles.Count == 0 && res.Ignored.Any(f => f.Explainer != null && f.Tiles.Count > 0), "visual: what an accepted difference explains is ignored with it");
+    }
+
+    private static void OwnChanges() {
+        var cfg = new VisualConfig();
+        // one object whose value follows f(time); the two games use different f
+        VisualResult Cmp(Action<VisualItem, double> host, Action<VisualItem, double> client) {
+            Action<VisualSample> Add(Action<VisualItem, double> f) => s => {
+                var i = new VisualItem { key = "Fall/water", x = 52, y = 9 };
+                f(i, (s.t - 1_000_000) / 1000.0);
+                i.cx = i.x;
+                i.cy = i.y;
+                s.items.Add(i);
+            };
+            return VisualCompare.Run(Side(true, secs: 30, all: Add(host)), Side(false, offset: 0.06, secs: 30, all: Add(client)), cfg);
+        }
+
+        static double Rnd(double t, int seed) => new Random((int) Math.Round(t * 2) * 31 + seed).NextDouble();
+        Action<VisualItem, double> Sizes(int seed) => (i, t) => i.sx = 2 + 4 * Rnd(t, seed);
+        var r = Cmp(Sizes(1), Sizes(2));
+        Check(r.Findings.Count == 0, "visual: random sizes on both sides are noise: " + Show(r));
+        r = Cmp(Sizes(1), (i, t) => i.sx = 9 + 4 * Rnd(t, 2));
+        Check(r.Findings is [{ Kind: "scale" }], "visual: sizes outside the other side's range are found: " + Show(r));
+        r = Cmp((i, t) => i.sx = 4 + 2 * Math.Sin(t * 0.4), (i, _) => i.sx = 3);
+        Check(r.Findings.Any(f => f.Kind == "scale"), "visual: a size that stays fixed while the other side's changes is found: " + Show(r));
+        r = Cmp((i, t) => i.a = Rnd(t, 1), (i, t) => i.a = Rnd(t, 2));
+        Check(r.Findings.Count == 0, "visual: random alpha on both sides is noise: " + Show(r));
+        r = Cmp((i, t) => i.sx = Rnd(t, 1) < 0.5 ? -1 : 1, (i, t) => i.sx = Rnd(t, 2) < 0.5 ? -1 : 1);
+        Check(r.Findings.Count == 0, "visual: flipping by itself on both sides is noise: " + Show(r));
+        Action<VisualItem, double> Strand(int seed) => (i, t) => i.y = 9 + 0.8 * Rnd(t, seed);
+        r = Cmp(Strand(1), Strand(2));
+        Check(r.Findings.Count == 0, "visual: a strand that jitters is noise: " + Show(r));
+        // a slow sea (amplitude 1) half a cycle out of step covers the same range but is not its own jitter
+        Action<VisualItem, double> Sea(double phase) => (i, t) => i.y = 9 + 0.5 * Math.Sin(t * 0.8 + phase);
+        r = Cmp(Sea(0), Sea(Math.PI));
+        Check(r.Findings.Count > 0 && r.Findings.All(f => f.Kind == "elsewhere"), "visual: a sea out of step is still found: " + Show(r));
+        r = Cmp((i, t) => { i.role = "gameplay"; i.sx = 2 + 4 * Rnd(t, 1); }, (i, t) => { i.role = "gameplay"; i.sx = 2 + 4 * Rnd(t, 2); });
+        Check(r.Findings.Any(f => f.Kind == "scale"), "visual: the rule never applies to known gameplay objects: " + Show(r));
+
+        // several static strands at random places, one 0.6 lower: not a water level
+        VisualResult Strands(int count) {
+            Action<VisualSample> Add(double down) => s => {
+                for (var k = 0; k < count; k++) s.items.Add(new VisualItem { key = "Strand", x = 48 + 3 * k, y = 9 - (k == 0 ? down : 0), cx = 48 + 3 * k, cy = 9 });
+            };
+            return VisualCompare.Run(Side(true, all: Add(0)), Side(false, offset: 0.06, all: Add(0.6)), cfg);
+        }
+
+        var many = Strands(4);
+        var one = Strands(1);
+        Check(many.Findings.Count == 0 && one.Findings is [{ Kind: "elsewhere" }], "visual: 0.6 lower counts for a single object, not for one of several static ones: " + Show(many) + " / " + Show(one));
+    }
+
+    private static void Joined() {
+        var cfg = new VisualConfig();
+        var b = Side(false, offset: 0.06, secs: 30, all: s => {
+            // the flame is gone twice
+            if (s.seq is >= 10 and <= 18 or >= 30 and <= 50) s.items.RemoveAll(i => i.key == "Lantern/flame");
+        });
+        var a = Side(true, secs: 30);
+        var r = VisualCompare.Run(a, b, cfg);
+        var before = r.Findings.Count;
+        VisualCompare.Group(r.Findings, cfg);
+        VisualCompare.Join(r, cfg);
+        Check(before == 2 && r.Findings is [{ Kind: "missing", Times: 2, Seconds: > 13 and < 15 }], $"visual: repeats join into one line with times and total seconds: {before} -> {Show(r)}");
+        var f = r.Findings[0];
+        var box = VisualCompare.Box(f, a[f.PairA], b[f.PairB]);
+        var there = VisualCompare.Box(f, b[f.PairB], a[f.PairA]);
+        // camera (50,10), flame at (45,10): 5 units left of the middle of a 28.7 unit wide picture, size not recorded (1 unit assumed)
+        Check(box is var (rect, drawn) && drawn && rect is [> 85 and < 95, > 76 and < 82, > 107 and < 118, > 98 and < 104] && there is var (_, shown) && !shown,
+            "visual: the box of a finding in each picture, marked where the object is not drawn: " + (box is var (q, _) ? string.Join(",", q) : "none"));
+        var two = VisualCompare.Run(a, Side(false, l => { l.RemoveAll(i => i.key == "Lantern/flame"); l.RemoveAll(i => i.key == "Pod"); }, 0.06, secs: 30), cfg);
+        VisualCompare.Join(two, cfg);
+        Check(two.Findings.Count(x => x.Kind == "missing") == 3, "visual: different objects, also two of one key, stay apart: " + Show(two));
     }
 
     private static void Files() {

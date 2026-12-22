@@ -34,6 +34,7 @@ internal sealed class VisualCommands {
     private readonly System.Random _random = new();
     private readonly Queue<Entry> _ring = new();
     private readonly Dictionary<int, (Transform? parent, string key)> _keys = new();
+    private readonly Dictionary<int, (Transform? parent, string role)> _roles = new();
     private Coroutine? _loop;
     private VisualGrabber? _grabber;
     private RenderTexture? _half, _small;
@@ -267,6 +268,7 @@ internal sealed class VisualCommands {
     private void Collect(VisualSample s, Transform? hero) {
         if (s.scene != _keyScene) {
             _keys.Clear();
+            _roles.Clear();
             _keyScene = s.scene;
         }
 
@@ -300,6 +302,7 @@ internal sealed class VisualCommands {
                 x = R(pos.x), y = R(pos.y), z = R(pos.z), cx = R(centre.x), cy = R(centre.y), ex = R(ext.x), ey = R(ext.y)
             };
             if (!particles) Describe(item, r, t);
+            item.role = item.key.StartsWith("entity:", StringComparison.Ordinal) ? "gameplay" : Role(t);
             var dx = centre.x - (float) s.camX;
             var dy = centre.y - (float) s.camY;
             found.Add((dx * dx + dy * dy, item));
@@ -313,6 +316,38 @@ internal sealed class VisualCommands {
         }
 
         foreach (var f in found) s.items.Add(f.item);
+    }
+
+    /// <summary>
+    /// "gameplay" (fought, hit by, stood on, used) if the object, an ancestor, or a direct child of the object or of its parent (the other parts of its
+    /// prefab) has such a component or a solid terrain collider; else "scenery". Cached per object: a collider switched off later does not change it.
+    /// </summary>
+    private string Role(Transform t) {
+        var id = t.GetInstanceID();
+        if (_roles.TryGetValue(id, out var cached) && cached.parent == t.parent) return cached.role;
+        var gameplay = false;
+        for (var p = t; p != null && !gameplay; p = p.parent) gameplay = Matters(p);
+        foreach (var from in new[] { t, t.parent }) {
+            if (from == null) continue;
+            // a container with very many children is a folder, not a prefab
+            if (from.childCount > 40) continue;
+            for (var i = 0; i < from.childCount && !gameplay; i++) gameplay = Matters(from.GetChild(i));
+        }
+
+        var role = gameplay ? "gameplay" : "scenery";
+        _roles[id] = (t.parent, role);
+        return role;
+    }
+
+    private static bool Matters(Transform t) {
+        if (t.TryGetComponent<HealthManager>(out _) || t.TryGetComponent<DamageHero>(out _) || t.TryGetComponent<TransitionPoint>(out _) ||
+            t.TryGetComponent<Lever>(out _) || t.TryGetComponent<Lever_tk2d>(out _) || t.TryGetComponent<BridgeLever>(out _) ||
+            t.TryGetComponent<Breakable>(out _) || t.TryGetComponent<BreakableHolder>(out _) || t.TryGetComponent<BreakablePole>(out _)) return true;
+        // NPCs are interactable too, but they are scenery
+        if (t.TryGetComponent<InteractableBase>(out var use) && use is not NPCControlBase) return true;
+        var go = t.gameObject;
+        return (go.layer == (int) GlobalEnums.PhysLayers.TERRAIN || go.layer == (int) GlobalEnums.PhysLayers.SOFT_TERRAIN) &&
+               t.TryGetComponent<Collider2D>(out var c) && c.enabled && !c.isTrigger;
     }
 
     private string Key(Transform t, Dictionary<GameObject, (ushort id, string role, string type)> entities) {
