@@ -14,13 +14,13 @@ namespace HarnessCli.Flows;
 /// Informational only: the exit code does not depend on findings.
 /// </summary>
 internal static class VisualCheck {
-    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--timing]\n" +
-                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--timing]";
+    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing]\n" +
+                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing]";
 
     private static readonly JsonSerializerOptions Options = new() { IncludeFields = true };
 
     public static async Task<int> Command(Args a) {
-        var cfg = new VisualConfig { Importance = a.Flag("importance"), Timing = a.Flag("timing") };
+        var cfg = new VisualConfig { Importance = a.Flag("importance"), Timing = !a.Flag("no-timing") };
         if (double.TryParse(a.Option("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d >= 0) cfg.DurationSec = d;
         var replay = a.Option("replay");
         if (replay != null) return Analyse(replay, a.Option("out") ?? replay, a.Option("baseline"), a.Option("accepted"), cfg);

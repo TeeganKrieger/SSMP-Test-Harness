@@ -534,8 +534,8 @@ internal static class VisualSelfTest {
     };
 
     private static void Timing() {
-        Check(!new VisualConfig().Timing, "visual: the out-of-step rule is off unless asked for");
-        var cfg = new VisualConfig { Timing = true };
+        Check(new VisualConfig().Timing, "visual: the out-of-step rule is on by default");
+        var cfg = new VisualConfig();
         VisualResult Cmp(Action<VisualSample> client, Action<VisualSample>? host = null) =>
             VisualCompare.Run(Side(true, secs: 30, all: host ?? Rocks(_ => 0)), Side(false, offset: 0.23, secs: 30, all: client), cfg);
         List<VisualFinding> Off(VisualResult r) => r.Findings.Where(f => f.Kind == "out-of-step").ToList();
@@ -548,6 +548,32 @@ internal static class VisualSelfTest {
         Check(Off(r).Count == 0, "visual: rocks with 0.2 s jitter are fine: " + Show(r) + " " + string.Join("|", Off(r).Select(f => f.Detail)));
         r = Cmp(s => { Rocks(_ => 1.0)(s); s.heroes.Add(new VisualHero { name = "local", x = 52, y = 15 }); }, s => { Rocks(_ => 0)(s); s.heroes.Add(new VisualHero { name = "local", x = 52, y = 15 }); });
         Check(Off(r).All(f => f.Times < 9), "visual: appearances at a hero are left out as their own effects: " + Show(r));
+
+        // the client is only in the room from second 8: what it brings along is not an appearance, and nothing before 3 s later counts
+        r = Cmp(s => { Rocks(_ => 0)(s); if (s.seq <= 16) s.scene = "Other"; }, Rocks(_ => 0));
+        Check(Off(r).Count == 0, "visual: what happened before both had settled in the room does not count: " + Show(r));
+        static Action<VisualSample> As(Action<VisualSample> rocks, Action<VisualItem> change) => s => {
+            rocks(s);
+            foreach (var i in s.items.Where(i => i.sprite == "rock")) change(i);
+        };
+        r = Cmp(As(Rocks(_ => 1.0), i => i.role = "scenery"), As(Rocks(_ => 0), i => i.role = "scenery"));
+        Check(Off(r).Count == 0, "visual: scenery has no timing: " + Show(r));
+        r = Cmp(As(Rocks(_ => 1.0), i => i.key = "Slash Impact R"), As(Rocks(_ => 0), i => i.key = "Slash Impact R"));
+        Check(Off(r).Count == 0, "visual: a player's own hit effects do not count: " + Show(r));
+        // still things that blink: no roles, nothing moves
+        static Action<VisualSample> Blink(double late) => s => {
+            var sec = (s.t - 1_000_000) / 1000.0 - late;
+            if (sec > 2 && sec % 6 < 1) s.items.Add(new VisualItem { key = "Moss/patch", x = 45, y = 8, cx = 45, cy = 8 });
+        };
+        r = Cmp(Blink(1.5), Blink(0));
+        Check(Off(r).Count == 0, "visual: without roles a thing that neither moves nor animates is taken for scenery: " + Show(r));
+        // one place flickering on and off in quick succession on both sides
+        static Action<VisualSample> Flicker(int seed) => s => {
+            var sec = (s.t - 1_000_000) / 1000.0;
+            if (new Random((int) (sec * 2) * 7 + seed).NextDouble() < 0.5) s.items.Add(new VisualItem { key = "Fx/spark", clip = "spark", x = 45, y = 8, cx = 45, cy = 8 });
+        };
+        r = Cmp(Flicker(2), Flicker(1));
+        Check(Off(r).Count == 0, "visual: quick flicker at one place is not a timing: " + Show(r));
     }
 
     private static void Coverage() {

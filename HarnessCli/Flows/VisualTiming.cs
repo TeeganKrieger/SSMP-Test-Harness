@@ -29,6 +29,57 @@ internal static class VisualTiming {
 
     private static double Sq(double d) => d * d;
 
+    /// <summary>What the players' own nails leave where they hit; each game shows its own player's.</summary>
+    private static readonly Regex OwnEffect = new(@"Slash Impact|Strike Nail|Nail Strike|Slash Effect|Hit Flash|Black Hit|Nail Imp", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Light and haze that belong to something else; the thing itself is judged under its own name.</summary>
+    private static readonly Regex Glow = new(@"(^|/)[^/]*(Haze|Vignette|Light|Glow)[^/]*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Shown at one place over and over in quick succession (looping or random flicker): which one is on at a moment is nobody's business.</summary>
+    private static bool Churns(Appearance p, List<Appearance> all, VisualConfig cfg) {
+        var here = all.Where(o => o.Scene == p.Scene && Math.Abs(o.First.x - p.First.x) <= 0.2 && Math.Abs(o.First.y - p.First.y) <= 0.2).Select(o => o.Start).OrderBy(t => t).ToList();
+        if (here.Count < cfg.ChurnTimes) return false;
+        var gaps = here.Skip(1).Zip(here, (b, a) => (b - a) / 1000.0).OrderBy(g => g).ToList();
+        return gaps[gaps.Count / 2] <= cfg.ChurnSec;
+    }
+
+    /// <summary>So many of one kind at once that no telling which is whose partner.</summary>
+    private static bool Swarms(List<Appearance> all, VisualConfig cfg) =>
+        all.SelectMany(p => p.Path.Select(q => (p.Scene, q.t))).GroupBy(x => x).Any(g => g.Count() > cfg.Swarm);
+
+    /// <summary>How far a mover gets between two samples: its first sighting is that uncertain.</summary>
+    private static double Reach(Appearance p) {
+        var most = 0.0;
+        for (var k = 1; k < Math.Min(3, p.Path.Count) && !p.Falls; k++)
+            most = Math.Max(most, Math.Sqrt(Sq(p.Path[k].x - p.Path[k - 1].x) + Sq(p.Path[k].y - p.Path[k - 1].y)) / Math.Max(0.1, (p.Path[k].t - p.Path[k - 1].t) / 1000.0));
+        return Math.Min(10, most * 0.5);
+    }
+
+    /// <summary>A synced entity itself: it is there all along and the pair comparison follows it; its effects are judged here.</summary>
+    private static bool Body(string key) => key.StartsWith("entity:", StringComparison.Ordinal) && key.IndexOf('/') < 0;
+
+    /// <summary>Per sample: since when this game has been in this room and in play without a break.</summary>
+    private static long[] RoomSince(IReadOnlyList<VisualSample> list, VisualConfig cfg) {
+        var res = new long[list.Count];
+        var since = long.MaxValue;
+        for (var i = 0; i < list.Count; i++) {
+            var s = list[i];
+            if (s.gameState != "PLAYING" || s.transition || s.fade > cfg.FadeMax) since = long.MaxValue;
+            else if (since == long.MaxValue || list[i - 1].scene != s.scene) since = s.t;
+            res[i] = since;
+        }
+
+        return res;
+    }
+
+    /// <summary>The other game's room start at time t, long.MaxValue when it was not in that room then.</summary>
+    private static long SinceAt(IReadOnlyList<VisualSample> list, long[] since, string scene, long t, VisualConfig cfg) {
+        var best = -1;
+        for (var k = 0; k < list.Count && list[k].t <= t + cfg.PairSec * 1000; k++)
+            if (best < 0 || Math.Abs(list[k].t - t) < Math.Abs(list[best].t - t)) best = k;
+        return best < 0 || list[best].scene != scene || Math.Abs(list[best].t - t) > cfg.GapSec * 1000 ? long.MaxValue : since[best];
+    }
+
     private static Dictionary<(string scene, string kind), List<Appearance>> Appearances(IReadOnlyList<VisualSample> list, long start, long end, VisualConfig cfg) {
         var res = new Dictionary<(string, string), List<Appearance>>();
         for (var i = 0; i < list.Count; i++) {
@@ -37,12 +88,13 @@ internal static class VisualTiming {
             var taken = new HashSet<Appearance>();
             var before = i > 0 && s.t - list[i - 1].t <= cfg.GapSec * 1000 ? list[i - 1].t : s.t;
             foreach (var it in s.items) {
-                if (it.kind != "s" || it.a < 0.05 || it.key.StartsWith("_GameCameras/", StringComparison.Ordinal)) continue;
+                if (it.kind != "s" || it.a < 0.05 || it.key.StartsWith("_GameCameras/", StringComparison.Ordinal) || OwnEffect.IsMatch(it.key) || Glow.IsMatch(it.key) || Body(it.key)) continue;
                 var id = (s.scene, Kind(it.key));
-                if (res.TryGetValue(id, out var seen) && taken.Any(p => seen.Contains(p) && Math.Abs(p.Path[^1].x - it.x) <= cfg.PlaceTol && Math.Abs(p.Path[^1].y - it.y) <= cfg.PlaceTol)) continue;
+                if (res.TryGetValue(id, out var seen) && taken.Any(p => seen.Contains(p) && Math.Abs(p.Path[^1].x - it.x) <= cfg.SameTol && Math.Abs(p.Path[^1].y - it.y) <= cfg.PlaceTol)) continue;
                 if (!res.TryGetValue(id, out var all)) res[id] = all = new List<Appearance>();
-                // the same object goes on: seen just before, about the same x, not risen
-                var cur = all.Where(p => !taken.Contains(p) && s.t - p.Path[^1].t <= cfg.GapSec * 1000 && Math.Abs(p.Path[^1].x - it.x) <= cfg.PlaceTol && Math.Abs(p.Path[^1].y - it.y) <= cfg.FallStep)
+                // the same object goes on: seen just before, at about that x (effects stand close by each other; entities walk), not much higher or lower
+                var reach = it.key.StartsWith("entity:", StringComparison.Ordinal) ? 2 * cfg.TrackDist : cfg.SameTol;
+                var cur = all.Where(p => !taken.Contains(p) && s.t - p.Path[^1].t <= cfg.GapSec * 1000 && Math.Abs(p.Path[^1].x - it.x) <= reach && Math.Abs(p.Path[^1].y - it.y) <= cfg.FallStep)
                     .MinBy(p => Sq(p.Path[^1].x - it.x) + Sq(p.Path[^1].y - it.y));
                 if (cur == null) all.Add(cur = new Appearance { Scene = s.scene, First = it, Sample = i, Start = (before + s.t) / 2 });
                 cur.Path.Add((s.t, it.x, it.y));
@@ -52,6 +104,13 @@ internal static class VisualTiming {
 
         return res;
     }
+
+    private static double Moved(Appearance p) => Math.Sqrt(Sq(p.Path[^1].x - p.Path[0].x) + Sq(p.Path[^1].y - p.Path[0].y));
+
+    /// <summary>The other side has it standing at that place all along: nothing appeared there, it is only drawn differently.</summary>
+    private static bool Stays(List<Appearance> others, Appearance p, VisualConfig cfg) =>
+        others.Any(o => o.Path[^1].t - o.Path[0].t > cfg.ShortSec * 1000 && o.Path[0].t <= p.Path[0].t && o.Path[^1].t >= p.Path[^1].t &&
+                        Math.Abs(o.First.x - p.First.x) <= cfg.PlaceTol && Math.Abs(o.First.y - p.First.y) <= cfg.PlaceTol);
 
     /// <summary>Did it come and go in view? What scrolls in or out of the picture, or is there when the recording starts or stops, has no start of its own.</summary>
     private static bool AppearsAndGoes(IReadOnlyList<VisualSample> list, Appearance p, VisualConfig cfg) {
@@ -113,19 +172,39 @@ internal static class VisualTiming {
             return -1;
         }
 
+        var sinceA = RoomSince(a, cfg);
+        var sinceB = RoomSince(b, cfg);
+        // both games have been in the room for a while: what a room brings along when it loads is not an appearance
+        bool Settled(IReadOnlyList<VisualSample> list, long[] since, Appearance p) {
+            var other = list == a ? b : a;
+            var later = Math.Max(since[p.Sample], SinceAt(other, list == a ? sinceB : sinceA, p.Scene, p.Start, cfg));
+            return later != long.MaxValue && p.Start >= later + cfg.RoomSec * 1000;
+        }
+
+        // Without roles only what acts counts: entities, animated things, and kinds that move somewhere in the recording
+        bool Acts((string scene, string kind) id, List<Appearance> hosts, List<Appearance> clients) =>
+            id.kind.StartsWith("entity:", StringComparison.Ordinal) ||
+            hosts.Concat(clients).Any(p => p.First.role == "gameplay" || p.First.clip != null || Moved(p) > cfg.MoveMin);
+
         // personal effects happen at the hero who makes them; what lasts is left to the pair comparison
         bool Judged(IReadOnlyList<VisualSample> list, Appearance p) =>
-            p.Path[^1].t - p.Path[0].t <= cfg.ShortSec * 1000 && AppearsAndGoes(list, p, cfg) && !list[p.Sample].heroes.Any(h => Math.Sqrt(Sq(h.x - p.First.x) + Sq(h.y - p.First.y)) <= cfg.OwnDist);
+            p.Path[^1].t - p.Path[0].t <= cfg.ShortSec * 1000 && p.First.role != "scenery" && AppearsAndGoes(list, p, cfg) &&
+            Settled(list, list == a ? sinceA : sinceB, p) && !list[p.Sample].heroes.Any(h => Math.Sqrt(Sq(h.x - p.First.x) + Sq(h.y - p.First.y)) <= cfg.OwnDist);
+
+        double PlaceTol(Appearance x, Appearance y) => cfg.PlaceTol + Math.Max(Reach(x), Reach(y));
 
         var found = new List<(string scene, string kind, List<(Appearance? host, Appearance? client, double later, double apart, bool far, int partner)> off, int total)>();
+        var told = res.Findings.Where(f => f.Kind == "one-sided").SelectMany(f => f.Members.Select(m => Kind(m.key))).ToHashSet(StringComparer.Ordinal);
         foreach (var (id, hosts) in mine) {
+            if (told.Contains(id.kind)) continue;
             if (!theirs.TryGetValue(id, out var clients)) continue; // never on one side: the one-sided rule
+            if (!Acts(id, hosts, clients) || Swarms(hosts, cfg) || Swarms(clients, cfg)) continue;
             var falls = hosts.Concat(clients).Any(p => p.Falls);
             var cand = new List<(int elsewhere, double dt, int i, int j)>();
             for (var i = 0; i < hosts.Count; i++)
                 for (var j = 0; j < clients.Count; j++) {
                     var dt = Math.Abs(Later(hosts[i], clients[j]));
-                    if (dt <= cfg.MatchSec) cand.Add((Apart(hosts[i], clients[j], falls) > cfg.PlaceTol ? 1 : 0, dt, i, j));
+                    if (dt <= cfg.MatchSec) cand.Add((Apart(hosts[i], clients[j], falls) > PlaceTol(hosts[i], clients[j]) ? 1 : 0, dt, i, j));
                 }
 
             var partnerOf = new Dictionary<int, int>();
@@ -136,19 +215,22 @@ internal static class VisualTiming {
             }
 
             var off = new List<(Appearance?, Appearance?, double, double, bool, int)>();
+            var churnA = hosts.Where(p => Churns(p, hosts, cfg)).ToHashSet();
+            var churnB = clients.Where(p => Churns(p, clients, cfg)).ToHashSet();
             var total = 0;
             var matched = 0;
             for (var i = 0; i < hosts.Count; i++) {
                 var h = hosts[i];
-                if (!Judged(a, h)) continue;
+                if (!Judged(a, h) || churnA.Contains(h)) continue;
                 var far = HeroesApart(a[h.Sample]) > cfg.HeroesFar;
                 if (partnerOf.TryGetValue(i, out var j)) {
                     total++;
                     matched++;
                     var later = Later(h, clients[j]);
                     var apart = Apart(h, clients[j], falls);
-                    if (Math.Abs(later) > cfg.TimeTol || apart > cfg.PlaceTol) off.Add((h, clients[j], later, apart, far, clients[j].Sample));
-                } else if (Seen(b, h, cfg) is var k and >= 0) {
+                    if (apart <= PlaceTol(h, clients[j])) apart = 0;
+                    if (Math.Abs(later) > cfg.TimeTol || apart > 0) off.Add((h, clients[j], later, apart, far, clients[j].Sample));
+                } else if (Seen(b, h, cfg) is var k and >= 0 && !Stays(clients, h, cfg)) {
                     total++;
                     off.Add((h, null, 0, 0, far, k));
                 }
@@ -156,7 +238,7 @@ internal static class VisualTiming {
 
             for (var j = 0; j < clients.Count; j++) {
                 var c = clients[j];
-                if (used.Contains(j) || !Judged(b, c) || Seen(a, c, cfg) is not (var k and >= 0)) continue;
+                if (used.Contains(j) || !Judged(b, c) || churnB.Contains(c) || Stays(hosts, c, cfg) || Seen(a, c, cfg) is not (var k and >= 0)) continue;
                 total++;
                 off.Add((null, c, 0, 0, HeroesApart(b[c.Sample]) > cfg.HeroesFar, k));
             }
@@ -171,7 +253,7 @@ internal static class VisualTiming {
             var main = parts[0];
             var both = parts.SelectMany(f => f.off).Where(o => o.host != null && o.client != null).ToList();
             var times = both.Select(o => Math.Abs(o.later)).Where(d => d > cfg.TimeTol).ToList();
-            var places = both.Select(o => o.apart).Where(d => d > cfg.PlaceTol).ToList();
+            var places = both.Select(o => o.apart).Where(d => d > 0).ToList();
             var alone = parts.Sum(f => f.off.Count(o => o.host == null || o.client == null));
             var say = new List<string>();
             if (times.Count > 0)
@@ -180,7 +262,7 @@ internal static class VisualTiming {
             if (alone > 0) say.Add($"{alone} without a partner");
             var farOnes = parts.SelectMany(f => f.off).Where(o => o.far).ToList();
             if (farOnes.Count > 0)
-                say.Add($"while the heroes were far apart: {farOnes.Count} of these, {farOnes.Count(o => o.apart > cfg.PlaceTol)} at another place");
+                say.Add($"while the heroes were far apart: {farOnes.Count} of these, {farOnes.Count(o => o.apart > 0)} at another place");
             var first = main.off.OrderBy(o => (o.host ?? o.client)!.Start).First();
             var item = (first.host ?? first.client)!.First;
             var spans = main.off.Select(o => (o.host ?? o.client)!).Select(p => (from: p.Path[0].t, to: p.Path[^1].t)).OrderBy(s => s.from).ToList();

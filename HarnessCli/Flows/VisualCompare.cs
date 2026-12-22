@@ -28,10 +28,11 @@ internal sealed class VisualConfig {
     public double EpisodeGap = 1.5, TwinDist = 2;
     public int Episodes = 3;
     public bool OneSidedSprites = true;
-    /// <summary>Out-of-step appearances (<see cref="VisualTiming"/>; off by default, it reports too much that is harmless): off by more than this in seconds or units; partners at most MatchSec apart; only things
+    /// <summary>Out-of-step appearances (<see cref="VisualTiming"/>): off by more than this in seconds or units; partners at most MatchSec apart; only things
     /// visible up to ShortSec, further than OwnDist from any hero; at least OffShare of a kind's appearances off.</summary>
-    public bool Timing;
-    public double TimeTol = 0.6, PlaceTol = 1.5, FallStep = 12, MatchSec = 3, ShortSec = 4, OwnDist = 3, OffShare = 0.34, HeroesFar = 10;
+    public bool Timing = true;
+    public double TimeTol = 0.6, PlaceTol = 1.5, FallStep = 12, MatchSec = 3, ShortSec = 4, OwnDist = 3, OffShare = 0.34, HeroesFar = 10, RoomSec = 3, MoveMin = 0.5, ChurnSec = 3, SameTol = 0.6;
+    public int ChurnTimes = 4, Swarm = 6;
     /// <summary>Largest difference of the camera zoom for which a hero without input still sees a normal view; below this share of compared pairs the result is incomplete.</summary>
     public double ZoomTol = 0.05, MinCompared = 0.5, InputOffShare = 0.9;
     /// <summary>Own-movement rule (see <see cref="VisualCompare.Items"/>): a position is within this of the other side's range.</summary>
