@@ -25,7 +25,7 @@
     { "id": "${param._}js", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ${param.slot}",
       "if": { "left": "${param.slot}", "op": "lt", "value": 5 },
       "args": { "text": "/joinslot ${param.slot}" } },
-    { "id": "${param._}js", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ask (hidden slot ${param.slot} is picked by the harness)",
+    { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ask (hidden slot ${param.slot} is picked by the harness)",
       "if": { "left": "${param.slot}", "op": "gte", "value": 5 },
       "args": { "text": "/joinslot ask" } },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}js", "name": "${param.on}: join_slot_set slot ${param.slot}",
