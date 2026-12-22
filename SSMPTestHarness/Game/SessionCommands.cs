@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using System.Threading;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
+using SSMPTestHarness.Shared;
+using SSMPTestHarness.Ssmp;
 using UnityEngine;
 
 namespace SSMPTestHarness.Game;
@@ -127,6 +129,10 @@ internal sealed class SessionCommands {
                 if (v < 0 || v > 1000) throw new HarnessException("bad_args", "perf/fps-cap value must be 0 (off) or 1..1000");
                 return FpsCap.Set(v.Value, "command");
             });
+        d.RegisterSync("saves/backups",
+            "List the backups of the default (single-player) saves (kept outside the save folder), newest first. " +
+            "There is no restore command: copy files back by hand.",
+            _ => Backups());
         d.Register("saves/hash",
             "Save files of a folder with size, mtime (UTC) and SHA-256, hashed off the main thread. Args: folder=default|" +
             "multiplayer (default: the game's unswapped save folder without SSMP's 'ssmp' subfolder; multiplayer: SSMP's " +
@@ -134,11 +140,26 @@ internal sealed class SessionCommands {
             Hash);
     }
 
+    /// <summary>saves/backups: what SaveBackup made. Read only; restoring is done by hand.</summary>
+    private static JObject Backups() {
+        var list = new JArray();
+        foreach (var dir in SaveBackup.List(SaveGuard.BackupRoot)) {
+            var files = new JArray();
+            foreach (var (sha, size, name) in SaveBackup.Entries(dir)) {
+                files.Add(new JObject { ["name"] = name, ["size"] = size, ["sha256"] = sha });
+            }
+
+            list.Add(new JObject { ["path"] = dir, ["verified"] = SaveBackup.Verify(dir), ["files"] = files });
+        }
+
+        return new JObject { ["root"] = SaveGuard.BackupRoot, ["backups"] = list };
+    }
+
     /// <summary>Default (single-player) and multiplayer save folders, even while SSMP has swapped them.</summary>
-    private (string? defaultDir, string? multiplayerDir) Folders() {
+    internal static (string? defaultDir, string? multiplayerDir) Folders(SsmpBridge ssmp) {
         string? mp = null;
         try {
-            if (_plugin.Ssmp.Present) mp = (string?) _plugin.Ssmp.SaveInfo()["multiplayerSaveDir"];
+            if (ssmp.Present) mp = (string?) ssmp.SaveInfo()["multiplayerSaveDir"];
         } catch (HarnessException) {
             // SSMP not ready
         }
@@ -156,7 +177,7 @@ internal sealed class SessionCommands {
     }
 
     private IEnumerator Hash(CommandRequest req) {
-        var (def, mp) = Folders();
+        var (def, mp) = Folders(_plugin.Ssmp);
         var folder = (req.Str("folder") ?? "default").ToLowerInvariant();
         var dir = req.Str("path") ?? folder switch {
             "default" => def,

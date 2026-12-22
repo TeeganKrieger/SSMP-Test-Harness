@@ -1,25 +1,51 @@
 using System.Text.Json.Nodes;
 using HarnessCli.Client;
+using SSMPTestHarness.Shared;
 
 namespace HarnessCli.Flows;
 
 /// <summary>
-/// Save watchdog: re-hashes a PC's DEFAULT (single-player) save folder against the save-integrity baseline and prints a red
-/// warning on any change. Used by the daemon (at startup / when an instance appears, then periodically) and by the CLI after
-/// every flow. Silent when there is no baseline.
+/// Save watchdog: re-hashes a PC's DEFAULT (single-player) save folder against the save-integrity baseline and raises the
+/// <see cref="SaveAlert"/> on a changed save. Used by the daemon (when an instance appears, before its first command that
+/// is not harmless, after disconnect/quit, periodically) and by the CLI after every flow. Creates the baseline if there
+/// is none.
 /// </summary>
 internal static class SaveWatch {
     private const string Red = "\u001b[1;31m";
     private const string Reset = "\u001b[0m";
 
-    /// <summary>Changes in the default folder vs the baseline; null when there is no baseline or the hash failed.</summary>
-    public static async Task<List<string>?> Diff(Func<string, Task<JsonObject>> call, string machine, string label = "default") {
-        var file = SaveIntegrity.BaselineFile(machine, label);
-        if (!File.Exists(file)) return null;
+    public static string MachineOf(JsonObject instance) =>
+        (string?) instance["hello"]?["machine"] ?? (string?) instance["instance"] ?? "?";
+
+    /// <summary>A baseline document of the current folders; null when the default folder could not be hashed.</summary>
+    public static async Task<JsonObject?> Snapshot(Func<JsonObject, Task<JsonObject>> hash, string machine) {
+        var folders = new JsonObject();
+        foreach (var folder in new[] { "default", "multiplayer" }) {
+            var r = await hash(new JsonObject { ["folder"] = folder });
+            if ((bool?) r["ok"] == true) folders[folder] = r["result"]!.DeepClone();
+            else if (folder == "default") return null;
+        }
+
+        return new JsonObject { ["machine"] = machine, ["takenAt"] = DateTime.UtcNow.ToString("o"), ["folders"] = folders };
+    }
+
+    /// <summary>One check of a machine through one of its instances; raises the alert on changed saves.</summary>
+    public static async Task Check(Func<JsonObject, Task<JsonObject>> hash, string machine, TextWriter w, string where) {
+        var file = SaveIntegrity.BaselineFile(machine, "default");
+        if (!File.Exists(file)) {
+            var doc = await Snapshot(hash, machine);
+            if (doc == null) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, doc.ToJsonString(Json.Pretty));
+            w.WriteLine($"!!! no save-integrity baseline for {machine}: created one from the CURRENT saves ({file})");
+            return;
+        }
+
+        var r = await hash(new JsonObject { ["folder"] = "default" });
+        if ((bool?) r["ok"] != true) return;
         var baseline = JsonNode.Parse(await File.ReadAllTextAsync(file));
-        var r = await call("saves/hash");
-        if ((bool?) r["ok"] != true) return null;
-        return SaveIntegrity.Compare(baseline?["folders"]?["default"], r["result"]);
+        var changes = SaveIntegrity.Compare(baseline?["folders"]?["default"], r["result"]);
+        if (changes.Count > 0) SaveAlert.Trip(w, where, machine, changes);
     }
 
     public static void Warn(TextWriter w, string where, string machine, List<string> changes) {
@@ -34,32 +60,68 @@ internal static class SaveWatch {
         }
     }
 
-    /// <summary>One check per machine of the given instances; returns the fingerprint of the warning (or "").</summary>
-    public static async Task<string> CheckInstance(IHarnessBackend backend, string instance, TextWriter w, string where) {
-        var info = (await backend.Instances()).OfType<JsonObject>().FirstOrDefault(i => (string?) i["instance"] == instance);
-        var machine = (string?) info?["hello"]?["machine"] ?? instance;
-        var changes = await Diff(c => backend.Call(instance, c, new JsonObject { ["folder"] = "default" }, 120000), machine);
-        if (changes is not { Count: > 0 }) return "";
-        Warn(w, where, machine, changes);
-        return string.Join("|", changes);
+    /// <summary>One check per machine of the connected instances.</summary>
+    public static async Task CheckAll(IHarnessBackend backend, TextWriter w, string where) {
+        foreach (var group in (await backend.Instances()).OfType<JsonObject>().GroupBy(MachineOf)) {
+            var name = (string?) group.First()["instance"];
+            if (name == null) continue;
+            await Check(a => backend.Call(name, "saves/hash", a, 120000), group.Key, w, where);
+        }
     }
 
-    /// <summary>Daemon loop: first check as soon as a machine connects (and at startup), then every 30 s.</summary>
+    /// <summary>
+    /// The daemon's check before it forwards a command (Hub.Guard): null lets it through. A game process is checked
+    /// before its first command that is not harmless; quit is checked before, disconnect after (see Hub.After).
+    /// </summary>
+    public static Func<string, string, Task<JsonObject?>> Guard(Daemon.Hub hub) {
+        var checkedProcesses = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        return async (instance, command) => {
+            var name = command.Trim().Trim('/').Replace('.', '/').ToLowerInvariant();
+            if (name == "saves/hash") return null;
+            var harmless = SaveFilePolicy.IsHarmless(command);
+            var info = hub.Instances().OfType<JsonObject>().FirstOrDefault(i => string.Equals((string?) i["instance"], instance, StringComparison.OrdinalIgnoreCase));
+            var process = (string?) info?["processId"] ?? instance;
+            if (info != null && (name == "game/quit" || (!harmless && !checkedProcesses.ContainsKey(process)))) {
+                await CheckVia(hub, info, name == "game/quit" ? "before quit" : "before first action");
+                checkedProcesses[process] = true;
+            }
+
+            return !harmless && SaveAlert.Active ? Daemon.Hub.Error(SaveAlert.Code, SaveAlert.Message()) : null;
+        };
+    }
+
+    private static async Task CheckVia(Daemon.Hub hub, JsonObject info, string where) {
+        var name = (string?) info["instance"];
+        if (name == null) return;
+        try {
+            await Check(a => hub.Call(name, "saves/hash", a, 120000), MachineOf(info), Console.Out, where);
+        } catch (Exception e) {
+            Console.Error.WriteLine($"save check error: {e.Message}");
+        }
+    }
+
+    public static void Attach(Daemon.Hub hub) {
+        hub.Guard = Guard(hub);
+        hub.After = async (instance, command) => {
+            if (command.Trim().Trim('/').Replace('.', '/').ToLowerInvariant() != "ssmp/disconnect") return;
+            var info = hub.Instances().OfType<JsonObject>().FirstOrDefault(i => string.Equals((string?) i["instance"], instance, StringComparison.OrdinalIgnoreCase));
+            if (info != null) await CheckVia(hub, info, "after disconnect");
+        };
+    }
+
+    /// <summary>Daemon loop: a machine is checked when its set of games changes (start, quit, crash) and every 30 s.</summary>
     public static async Task RunDaemon(Daemon.Hub hub, Action<string> log, CancellationToken ct) {
-        var last = new Dictionary<string, (DateTime At, string Fp)>();
-        log("save watchdog active: default save folder re-hashed vs the save-integrity baseline every 30 s (red warning on change)");
+        var last = new Dictionary<string, (DateTime At, string Games)>();
+        log("save watchdog active: default save folder re-hashed vs the save-integrity baseline every 30 s; a changed save raises a save alert");
+        if (SaveAlert.Active) log(SaveAlert.Message());
         while (!ct.IsCancellationRequested) {
             try {
                 await Task.Delay(5000, ct);
-                foreach (var inst in hub.Instances().OfType<JsonObject>()) {
-                    var machine = (string?) inst["hello"]?["machine"] ?? (string?) inst["instance"] ?? "?";
-                    if (last.TryGetValue(machine, out var l) && DateTime.UtcNow - l.At < TimeSpan.FromSeconds(30)) continue;
-                    var name = (string?) inst["instance"];
-                    if (name == null) continue;
-                    var changes = await Diff(c => hub.Call(name, c, new JsonObject { ["folder"] = "default" }, 120000), machine);
-                    var fp = changes is { Count: > 0 } ? string.Join("|", changes) : "";
-                    if (fp.Length > 0 && (!last.TryGetValue(machine, out var prev) || prev.Fp != fp)) Warn(Console.Out, "watchdog", machine, changes!);
-                    last[machine] = (DateTime.UtcNow, fp);
+                foreach (var group in hub.Instances().OfType<JsonObject>().ToList().GroupBy(MachineOf)) {
+                    var games = string.Join(",", group.Select(i => (string?) i["processId"]).OrderBy(p => p));
+                    if (last.TryGetValue(group.Key, out var l) && l.Games == games && DateTime.UtcNow - l.At < TimeSpan.FromSeconds(30)) continue;
+                    await CheckVia(hub, group.First(), "watchdog");
+                    last[group.Key] = (DateTime.UtcNow, games);
                 }
             } catch (OperationCanceledException) {
                 return;

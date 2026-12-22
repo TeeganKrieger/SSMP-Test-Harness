@@ -55,3 +55,44 @@ public static class SaveGuardPolicy {
     /// <summary>Whether the plugin process itself was started with the explicit default-saves override (env, not an arg).</summary>
     public static bool EnvOverride(string? env) => env is "1" or "true" or "yes";
 }
+
+/// <summary>
+/// Which default-folder files count as saves (alert and backup), and which commands stay allowed while a save alert is
+/// unacknowledged.
+/// </summary>
+public static class SaveFilePolicy {
+    // userN.dat, userN.dat.bak*, versioned userN_1.2.3.dat and the randomizer's copies.
+    private static readonly Regex SlotFile = new(@"^(randomizer_)?user\d+[^/]*\.dat([^/]*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // Restore_Points1/..., Randomizer_Restore_Points1/...
+    private static readonly Regex SaveDir = new(@"^(Restore_Points|Randomizer_)[^/]*/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>Path relative to the default save folder. modsettings*.json, shared.dat*, steam_autocloud.vdf never count.</summary>
+    public static bool IsSaveFile(string relativeName) {
+        var n = relativeName.Replace('\\', '/').TrimStart('/');
+        var file = n.Substring(n.LastIndexOf('/') + 1);
+        if (file.StartsWith("modsettings", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return false;
+        if (file.StartsWith("shared.dat", StringComparison.OrdinalIgnoreCase)) return false;
+        if (file.Equals("steam_autocloud.vdf", StringComparison.OrdinalIgnoreCase)) return false;
+        return SaveDir.IsMatch(n) || (n.IndexOf('/') < 0 && SlotFile.IsMatch(n));
+    }
+
+    /// <summary>
+    /// Reads, and the ways out of a session. An allow list, so a new command is refused until it is listed here.
+    /// </summary>
+    private static readonly string[] Harmless = [
+        "status", "help", "ping", "log", "events", "events/debug-log", "screenshot", "perf", "perf/fps-cap", "time",
+        "saves/hash", "saves/backups", "save/read", "save/snapshots", "playerdata/get", "quest/get", "quest/snapshot",
+        "scenedata/get", "scenedata/list-candidates", "scenes/list", "scene/map", "arena/state", "arena/probe",
+        "companion/status", "companion/stop", "crest/list", "tools/list", "display/state", "display/window", "entities",
+        "fsm/dump", "fsm/list", "fsm/state", "fsm/vars", "fsm/full-snapshot", "go/find", "hero/position", "input/actions",
+        "input/clear", "reflect/get", "reflect/denylist", "ssmp/status", "ssmp/players", "ssmp/disconnect",
+        "ssmp/close-menu", "menu/main", "game/force-menu", "game/quit", "ui/list", "ui/label", "ui/wait", "wait/until"
+    ];
+
+    public static bool IsHarmless(string command) {
+        var c = command.Trim().Trim('/').Replace('.', '/').ToLowerInvariant();
+        foreach (var h in Harmless) if (c == h) return true;
+        return false;
+    }
+}

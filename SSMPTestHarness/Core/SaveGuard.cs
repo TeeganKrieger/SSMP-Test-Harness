@@ -1,5 +1,7 @@
 using Newtonsoft.Json.Linq;
 using System;
+using System.IO;
+using SSMPTestHarness.Game;
 using SSMPTestHarness.Shared;
 using SSMPTestHarness.Ssmp;
 
@@ -41,6 +43,31 @@ internal static class SaveGuard {
             "Use the open-multiplayer / host / join flows (or save/load ensureMultiplayer=true).", info);
     }
 
+    public static string BackupRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ssmp-harness", "default-save-backups");
+
+    private static bool _backedUp;
+
+    /// <summary>
+    /// Before the first command of this game process that is not harmless: back up the default folder's saves (read
+    /// only there). Refuses the command while that fails.
+    /// </summary>
+    private static void RequireBackup(SsmpBridge ssmp, BepInEx.Logging.ManualLogSource? log) {
+        if (_backedUp) return;
+        try {
+            var (def, mp) = SessionCommands.Folders(ssmp);
+            if (def == null) throw new IOException("the default save folder is unknown");
+            var result = SaveBackup.Run(def, mp, BackupRoot, DateTime.UtcNow);
+            _backedUp = true;
+            log?.LogInfo(result.Created
+                ? $"default saves backed up: {result.Files} file(s) to {result.Path}"
+                : $"default saves backup up to date ({result.Files} file(s) {result.Path})");
+        } catch (Exception e) {
+            throw new HarnessException("default_backup_failed",
+                $"refused: the default (single-player) saves could not be backed up: {e.Message}");
+        }
+    }
+
     /// <summary>
     /// Central command-level enforcement, run by the dispatcher before ANY handler: every command that can load, start or
     /// write a save (<see cref="SaveGuardPolicy.IsSaveTouching"/>) needs the stable multiplayer folder regardless of its
@@ -50,6 +77,7 @@ internal static class SaveGuard {
     /// </summary>
     public static void Central(SsmpBridge ssmp, CommandRequest req, bool atMainMenu, BepInEx.Logging.ManualLogSource? log) {
         var cmd = req.Command;
+        if (!SaveFilePolicy.IsHarmless(cmd)) RequireBackup(ssmp, log);
         if (SaveGuardPolicy.IsSaveTouching(cmd)) {
             var ensure = CommandDispatcher.Normalize(cmd) == "save/load" && (req.Bool("ensureMultiplayer") ?? true);
             if (!ensure) Require(ssmp, req, log);

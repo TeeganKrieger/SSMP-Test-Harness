@@ -158,7 +158,7 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                     break;
                 }
             }
-        } catch (Exception e) when (e is HttpRequestException or HubException) {
+        } catch (Exception e) when (e is HttpRequestException or HubException or Flows.SaveAlertException) {
             result = "error";
             error = e.Message;
             output.WriteLine($"  ERROR: {e.Message}");
@@ -317,7 +317,17 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
                     continue;
                 }
 
+                // A changed single-player save stops a running flow here; teardown goes on (the daemon refuses
+                // whatever is not harmless)
+                if (phase != "teardown" && (string?) scenario["name"] != "flow to-main-menu" && Flows.SaveAlert.Active) {
+                    throw new Flows.SaveAlertException(Flows.SaveAlert.Message());
+                }
+
                 outcome = await ExecuteStep(raw);
+            } catch (Flows.SaveAlertException e) when (phase == "teardown") {
+                Record(phase, i, raw, "error", sw.ElapsedMilliseconds, e.Message, null, null);
+                ok = false;
+                continue;
             } catch (ScenarioException e) {
                 outcome = StepOutcome.Error(e.Message);
             } catch (HubException e) {
