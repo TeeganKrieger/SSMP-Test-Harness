@@ -227,6 +227,32 @@ internal static class DisplayMode {
         _events?.AddState("display_reapplied", new JObject { ["held"] = DisplayPolicy.ModeName(_wantMode), ["was"] = DisplayPolicy.ModeName(cur), ["width"] = _w, ["height"] = _h, ["totalReapplies"] = _reapplies });
     }
 
+    // Monitor -----------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>The monitors in Unity's order, and which one the window is on. <paramref name="move"/> = the index to move the window to.</summary>
+    public static JObject Monitor(int? move, bool next) {
+        var displays = new List<DisplayInfo>();
+        Screen.GetDisplayLayout(displays);
+        var here = Screen.mainWindowDisplayInfo;
+        var current = displays.FindIndex(d => d.Equals(here));
+        if (next && displays.Count > 0) move = (Math.Max(current, 0) + 1) % displays.Count;
+        if (move != null) {
+            if (move < 0 || move >= displays.Count) throw new HarnessException("bad_args", $"monitor {move} does not exist (0..{displays.Count - 1})");
+            if (move != current) {
+                Screen.MoveMainWindowTo(displays[move.Value], Vector2Int.zero);
+                _graceUntilFrame = Time.frameCount + 30;
+                _events?.AddState("display_monitor", new JObject { ["from"] = current, ["to"] = move });
+            }
+        }
+
+        var list = new JArray();
+        for (var i = 0; i < displays.Count; i++) {
+            list.Add(new JObject { ["monitor"] = i, ["name"] = displays[i].name, ["width"] = displays[i].width, ["height"] = displays[i].height, ["current"] = i == current });
+        }
+
+        return new JObject { ["was"] = current, ["movingTo"] = move == current ? null : move, ["monitors"] = list };
+    }
+
     public static JObject State() {
         var cur = Screen.currentResolution;
         var o = new JObject {
@@ -329,6 +355,10 @@ internal sealed class DisplayCommands {
             "mode=release stops holding and puts back the original mode/size/title and Unity's Screenmanager player prefs (saved before the first change in a journal file, also restored when the game quits; " +
             "gs.fullScreen / VidFullscreen of the game's options is never touched). Not saved in any setting: a restart of the game starts as before.",
             Window);
+        d.RegisterSync("display/monitor",
+            "Move the game window to another monitor, in any window mode. Args: monitor=index (0-based, Unity's order, which can differ from the numbers in the Windows settings) or next=true; " +
+            "omit both = list the monitors and which one the window is on. The move finishes a few frames later: call again without args to check. A restart may open the game on the old monitor again.",
+            req => DisplayMode.Monitor(req.Int("monitor"), req.Bool("next") ?? false));
     }
 
     private JToken Window(CommandRequest req) {

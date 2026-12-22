@@ -838,6 +838,8 @@ What `manual-session` does, in this order, and stops at the first problem: refus
 
 Windows: `harness call pc-a display/window '{"mode":"windowed","width":1280,"height":720}'` (also `borderless`, `fullscreen`; no mode reads the state, `"mode":"release"` puts the original window back). The mode is held while it is active: the game's own switch to fullscreen for videos is undone. Only the game's window is changed; the game's own video settings (`VidFullscreen`) are never written. Unity itself may save the window mode in its own screen prefs: they are saved before the first change and put back on `release` and when the game quits (not verifiable without the game: release before you quit, to be sure).
 
+Monitor: `harness call pc-a display/monitor '{"monitor":1}'` moves the window to another monitor (`{"next":true}` = the next one, no arguments = list them). The index is Unity's order, not the number in the Windows settings.
+
 Empty slots on their own: `harness flow save-empty-slot --var slots=3,4` (main menu only, multiplayer folder only). Getting everything back byte for byte: `harness flow save-restore --var name=<snapshot> --var slots=3,4 --var moveExtra=true` (the files of the new games are moved to `replaced/extra-*`, not deleted; your session's saves are also kept in a `pre-restore-*` snapshot). `harness call pc-a save/snapshots` lists all of them.
 
 ## Game commands
