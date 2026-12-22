@@ -230,7 +230,7 @@ internal static class DisplayMode {
     // Monitor -----------------------------------------------------------------------------------------------------------------------
 
     /// <summary>The monitors in Unity's order, and which one the window is on. <paramref name="move"/> = the index to move the window to.</summary>
-    public static JObject Monitor(int? move, bool next) {
+    public static JObject Monitor(int? move, bool next, string? corner = null) {
         var displays = new List<DisplayInfo>();
         Screen.GetDisplayLayout(displays);
         var here = Screen.mainWindowDisplayInfo;
@@ -238,8 +238,16 @@ internal static class DisplayMode {
         if (next && displays.Count > 0) move = (Math.Max(current, 0) + 1) % displays.Count;
         if (move != null) {
             if (move < 0 || move >= displays.Count) throw new HarnessException("bad_args", $"monitor {move} does not exist (0..{displays.Count - 1})");
-            if (move != current) {
-                Screen.MoveMainWindowTo(displays[move.Value], Vector2Int.zero);
+        }
+
+        if (corner != null) {
+            if (Screen.fullScreenMode != FullScreenMode.Windowed) throw new HarnessException("bad_state", "corner needs a windowed game (display/window mode=windowed first)");
+            move ??= Math.Max(current, 0);
+        }
+
+        if (move != null) {
+            if (move != current || corner != null) {
+                Screen.MoveMainWindowTo(displays[move.Value], corner == null ? Vector2Int.zero : CornerPosition(displays[move.Value], corner));
                 _graceUntilFrame = Time.frameCount + 30;
                 _events?.AddState("display_monitor", new JObject { ["from"] = current, ["to"] = move });
             }
@@ -251,6 +259,17 @@ internal static class DisplayMode {
         }
 
         return new JObject { ["was"] = current, ["movingTo"] = move == current ? null : move, ["monitors"] = list };
+    }
+
+    /// <summary>Where the window (with its frame) has to stand on the monitor, so that it is in that corner of the area without the taskbar.</summary>
+    private static Vector2Int CornerPosition(DisplayInfo display, string corner) {
+        var c = corner.ToLowerInvariant();
+        if (c is not ("top-left" or "top-right" or "bottom-left" or "bottom-right")) throw new HarnessException("bad_args", $"unknown corner '{corner}' (top-left | top-right | bottom-left | bottom-right)");
+        var size = WinTitle.OuterSize() ?? new Vector2Int(Screen.width, Screen.height);
+        var area = display.workArea; // relative to the desktop, like the monitors themselves; only its size counts here
+        var width = area.width > 0 ? area.width : display.width;
+        var height = area.height > 0 ? area.height : display.height;
+        return new Vector2Int(c.EndsWith("right") ? Math.Max(0, width - size.x) : 0, c.StartsWith("bottom") ? Math.Max(0, height - size.y) : 0);
     }
 
     public static JObject State() {
@@ -281,6 +300,20 @@ internal static class WinTitle {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")] private static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint threadId, EnumProc cb, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Rect4 rect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect4 { public int Left, Top, Right, Bottom; }
+
+    /// <summary>Size of the window with its frame and title bar, null when unknown.</summary>
+    public static Vector2Int? OuterSize() {
+        try {
+            var h = Find();
+            return h != IntPtr.Zero && GetWindowRect(h, out var r) ? new Vector2Int(r.Right - r.Left, r.Bottom - r.Top) : null;
+        } catch (Exception) {
+            return null;
+        }
+    }
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr hWnd, int index);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
 
@@ -357,8 +390,8 @@ internal sealed class DisplayCommands {
             Window);
         d.RegisterSync("display/monitor",
             "Move the game window to another monitor, in any window mode. Args: monitor=index (0-based, Unity's order, which can differ from the numbers in the Windows settings) or next=true; " +
-            "omit both = list the monitors and which one the window is on. The move finishes a few frames later: call again without args to check. A restart may open the game on the old monitor again.",
-            req => DisplayMode.Monitor(req.Int("monitor"), req.Bool("next") ?? false));
+            "omit both = list the monitors and which one the window is on. corner=top-left|top-right|bottom-left|bottom-right (windowed only): put the window into that corner. The move finishes a few frames later: call again without args to check. A restart may open the game on the old monitor again.",
+            req => DisplayMode.Monitor(req.Int("monitor"), req.Bool("next") ?? false, req.Str("corner")));
     }
 
     private JToken Window(CommandRequest req) {
