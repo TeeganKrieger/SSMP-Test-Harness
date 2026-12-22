@@ -19,6 +19,14 @@ internal static class VisualSelfTest {
         Faults();
         Gates();
         Images();
+        Noise();
+        Levels();
+        Accepted();
+        ImportanceMap();
+        RoomSettings();
+        Explanations();
+        OwnChanges();
+        Joined();
         Files();
         return _failures;
     }
@@ -151,6 +159,315 @@ internal static class VisualSelfTest {
         // view half size at z=0: 14.37 x 8.08; a hero in the top left corner hides the block
         r = Cmp(block, both: s => s.heroes.Add(new VisualHero { x = 50 - 13, y = 10 + 7 }));
         Check(r.Findings.Count == 0, "visual: tiles around a hero are left out: " + Show(r));
+    }
+
+    // Each rule against false reports, both ways: the noise is gone, the real fault is still found.
+    private static void Noise() {
+        var cfg = new VisualConfig();
+        VisualResult Cmp(Action<VisualSample> host, Action<VisualSample> client, double secs = 30) =>
+            VisualCompare.Run(Side(true, secs: secs, all: host), Side(false, offset: 0.06, secs: secs, all: client), cfg);
+        static double Sec(VisualSample s) => (s.seq - 1) * 0.5;
+
+        // an idle animation that rests up to 3 s on a picture, at different moments in the two games
+        static Action<VisualSample> Idle(double shift, Func<double, bool>? stopped = null) => s => {
+            var at = Sec(s) + shift;
+            var i = s.items.First(i => i.key == "Lantern");
+            i.clip = "Idle";
+            // pictures: 3 s rest, then a change every half second
+            var step = stopped?.Invoke(Sec(s)) == true ? 99 : at % 5 < 3 ? 0 : 1 + (int) ((at % 5 - 3) * 2);
+            i.sprite = "idle" + step;
+            i.frame = step;
+        };
+        var r = Cmp(Idle(0), Idle(2.5));
+        Check(r.Findings.Count == 0, "visual: an idle animation with long rests is not frozen: " + Show(r));
+        r = Cmp(Idle(0), Idle(2.5, t => t is >= 10 and < 20));
+        Check(r.Findings is [{ Kind: "frozen" }] && r.Findings[0].Detail.Contains("on the client"), "visual: an animator stopped for 10 s is still found: " + Show(r));
+        r = Cmp(Idle(0), Idle(2.5, _ => true));
+        Check(r.Findings is [{ Kind: "frozen", Whole: true }], "visual: something that never moves on the client is frozen for the whole recording: " + Show(r));
+
+        // water in the bottom row: the same waves, out of phase
+        static Action<VisualSample> Water(double shift, int level = 0, Func<double, bool>? broken = null) => s => {
+            var phase = (Sec(s) + shift) * 2;
+            var bad = broken?.Invoke(Sec(s)) == true;
+            var p = Picture((x, y) => y >= 20 ? (byte) 60 : (byte) ((bad ? 0 : level) + ((x / 20 + (int) phase) % 2 == 0 ? 80 : 140)));
+            s.img = Convert.ToBase64String(VisualCompare.Pack(p));
+            s.imgW = VisualCompare.ImgW;
+            s.imgH = VisualCompare.ImgH;
+        };
+        r = Cmp(Water(0), Water(0.5));
+        Check(r.Findings.Count == 0 && r.ImageCompared > 40, "visual: moving water out of phase is no tile difference: " + Show(r));
+        r = Cmp(Water(0), Water(0.5, 60));
+        Check(r.Findings is [{ Kind: "tiles", Whole: true }] && r.Findings[0].Tiles.Count == 16, "visual: a tile that is always different is found although it moves: " + Show(r));
+        var still = Image((x, y) => (byte) 60);
+        var block = Image((x, y) => x < 40 && y < 20 ? (byte) 200 : (byte) 60);
+        r = Cmp(still, s => { if (Sec(s) is >= 10 and < 13) block(s); else still(s); });
+        Check(r.Findings is [{ Kind: "tiles" }] && r.Findings[0].Tiles.Count == 2, "visual: 3 s of a changed tile on a still background is found: " + Show(r));
+
+        // client camera 2 units to the right
+        static Action<VisualSample> Follow(double dx, double extra = 0, string key = "Ocean/layer") => s => {
+            s.camX += dx;
+            s.items.Add(new VisualItem { key = key, x = 50 + dx + extra, y = 7, cx = 50 + dx + extra, cy = 7 });
+        };
+        r = Cmp(Follow(0), Follow(2));
+        Check(r.Findings.Count == 0, "visual: what follows the camera is not elsewhere: " + Show(r));
+        r = Cmp(Follow(0), Follow(2, 3));
+        Check(r.Findings is [{ Kind: "elsewhere", Key: "Ocean/layer" }], "visual: an offset other than the camera's is still found: " + Show(r));
+        r = Cmp(Follow(0, key: "_GameCameras/Mask"), Follow(2, 3, "_GameCameras/Mask"));
+        Check(r.Findings.Count == 0, "visual: the camera rig is left out: " + Show(r));
+
+        // a board of 4 parts on the client only, and one more object elsewhere in the room
+        static void Board(VisualSample s) {
+            void Add(string key, double x, double y) => s.items.Add(new VisualItem { key = key, x = x, y = y, cx = x, cy = y });
+            Add("town/post/Board/Left/Badge", 44, 12);
+            Add("town/post/Board/Left/Badge/Text", 44, 12);
+            Add("town/post/Board/Right/Badge", 46, 12);
+            Add("town/post/Board/Plink", 45, 13);
+            Add("town/well/Rope", 60, 5);
+        }
+        r = Cmp(_ => { }, Board);
+        VisualCompare.Group(r.Findings, cfg);
+        var g = r.Findings.FirstOrDefault(f => f.Count > 1);
+        Check(r.Findings.Count == 2 && g is { Count: 4, Key: "town/post/Board", Kind: "extra", Whole: true } && g.Detail.Contains("Right/Badge") && g.Detail.Contains("Left/Badge/Text"),
+            "visual: neighbours under one parent are one finding naming all, the far one stays: " + Show(r));
+        r = Cmp(_ => { }, s => { Board(s); if (Sec(s) < 10) s.items.RemoveAll(i => i.key == "town/post/Board/Plink"); });
+        VisualCompare.Group(r.Findings, cfg);
+        Check(r.Findings.Any(f => f.Key == "town/post/Board/Plink" && f.Count == 0 && !f.Whole), "visual: what starts at another time is a finding of its own: " + Show(r));
+    }
+
+    private static void Levels() {
+        var cfg = new VisualConfig();
+        // the same fault on the same object, once marked as scenery
+        VisualResult With(string? role, Action<VisualItem> fault, string key = "Lantern") =>
+            Pair(l => { var i = l.First(i => i.key == key); i.role = role; fault(i); }, hostEdit: l => l.First(i => i.key == key).role = role);
+        void Both(string what, Action<VisualItem> fault, bool scenery) {
+            var strict = With(null, fault);
+            var lax = With("scenery", fault);
+            Check(strict.Findings is [{ Scenery: false }] && (scenery ? lax.Findings is [{ Scenery: true }] : lax.Findings.Count == 0),
+                $"visual: {what}: reported for gameplay, {(scenery ? "also" : "not")} for scenery: {Show(strict)} / {Show(lax)}");
+        }
+
+        Both("alpha 0.3", i => i.a = 0.3, false);
+        Both("another still picture", i => i.sprite = "broken", false);
+        Both("flipped", i => i.sx = -1, false);
+        Both("1.5 units aside", i => { i.x += 1.5; i.cx += 1.5; }, false);
+        Both("3 units aside", i => { i.x += 3; i.cx += 3; }, true);
+        Both("z + 15", i => i.z += 15, true);
+        Both("0.7 units too high (water height)", i => { i.y += 0.7; i.cy += 0.7; }, true);
+        Check(With(null, i => i.y += 0.3).Findings.Count == 0, "visual: a height difference of 0.3 is within the delay");
+        // a sea that rises and falls by one unit: in step (0.06 s apart) nothing, 0.7 too high reported in one piece
+        VisualResult Sea(double raise) {
+            Action<VisualSample> Add(double up) => s => {
+                var y = 3 + up + 0.5 * Math.Sin((s.t - 1_000_000) / 1000.0 * 1.5);
+                s.items.Add(new VisualItem { key = "Sea", x = 50, y = y, cx = 50, cy = y });
+            };
+            return VisualCompare.Run(Side(true, secs: 30, all: Add(0)), Side(false, offset: 0.06, secs: 30, all: Add(raise)), cfg);
+        }
+
+        var sea = Sea(0);
+        var high = Sea(0.7);
+        Check(sea.Findings.Count == 0 && high.Findings is [{ Kind: "elsewhere", Key: "Sea", Whole: true }], "visual: a moving sea in step is fine, 0.7 too high is reported: " + Show(high));
+        var r = Pair(l => l.RemoveAll(i => i.key == "Lantern"), hostEdit: l => l.First(i => i.key == "Lantern").role = "scenery");
+        Check(r.Findings is [{ Kind: "missing", Scenery: true }], "visual: missing scenery is reported in its own level: " + Show(r));
+        var id = VisualKey.ForEntity(3, "Mossgrub", "");
+        Check(!VisualCompare.IsScenery(new VisualItem { key = id, role = "scenery" }), "visual: a synced entity is always gameplay");
+
+        // a scenery animation stops for 3 s (not reported) or for good (reported)
+        VisualResult Stop(string? role, double from, double to) {
+            var a = Side(true, secs: 30, all: s => s.items.First(i => i.key == "Banner").role = role);
+            var b = Side(false, offset: 0.06, secs: 30, all: s => {
+                var i = s.items.First(i => i.key == "Banner");
+                i.role = role;
+                if ((s.seq - 1) * 0.5 >= from && (s.seq - 1) * 0.5 < to) i.sprite = "banner0";
+            });
+            return VisualCompare.Run(a, b, cfg);
+        }
+
+        r = Stop("scenery", 10, 13.5);
+        Check(r.Findings.Count == 0 && Stop(null, 10, 13.5).Findings is [{ Kind: "frozen" }], "visual: a 3 s standstill counts for gameplay only: " + Show(r));
+        r = Stop("scenery", 10, 99);
+        Check(r.Findings is [{ Kind: "frozen", Scenery: true }], "visual: scenery that stands for good is reported: " + Show(r));
+    }
+
+    private static void Accepted() {
+        // the shipped list
+        var list = VisualCheck.ReadAccepted(null);
+        const string badge = "town/post/Quest_Board Bay Variant/wishwall/Sign Left/Quest Badge (3)";
+        static VisualFinding F(string kind, string key) => new() { Kind = kind, Key = key, Scene = "Bay_01" };
+        var r = new VisualResult { Findings = [F("extra", badge), F("missing", badge + "/Text"), F("elsewhere", badge), F("z", badge), F("extra", "town/post/Bay Gull Smeebug Variant"), F("missing", "town/post/Quest_Board Bay Variant"), F("extra", "town/post/Quest_Board Bay Variant/Plink")] };
+        VisualCompare.ApplyAccepted(r, list);
+        Check(r.Ignored.Count == 3 && r.Ignored.All(f => f.Ignored!.Contains("quests are personal") && f.Ignored.Contains("2026-12-22")), "visual: accepted quest board notices go to the ignored section with the reason");
+        Check(r.Findings.Select(f => f.Kind).SequenceEqual(["elsewhere", "z", "extra", "missing"]), "visual: another kind, the gull and the board itself are still reported");
+        r = new VisualResult { Findings = [F("extra", badge)] };
+        VisualCompare.ApplyAccepted(r, [new VisualAccepted { scene = "Other_*", @object = "*", kinds = ["extra"] }]);
+        Check(r.Findings.Count == 1, "visual: an entry for another scene accepts nothing");
+    }
+
+    private static void ImportanceMap() {
+        var w = new VisualConfig();
+        var hero = new List<(double x, double y)> { (0, 0) };
+        Check(VisualCompare.Weight(1, 0, hero, w) == 1 && VisualCompare.Weight(7.5, 0, hero, w) is > 0.6 and < 0.7 && VisualCompare.Weight(40, 0, hero, w) == 0.3 && VisualCompare.Weight(0, 0, [], w) == 0.3,
+            "visual: weight 1 at a hero, falling smoothly to the floor, never 0");
+
+        // camera (50,10), 320x180 for 28.7x16.2 units, hero at the left edge; a block of the given brightness step at (x0..x1 pixels)
+        VisualResult Block(bool map, int x0, int x1, int y0, int y1, int step, double heroX = 38) {
+            void Hero(VisualSample s) => s.heroes.Add(new VisualHero { x = heroX, y = 10 });
+            var plain = Image((_, _) => 60);
+            var other = Image((x, y) => x >= x0 && x < x1 && y >= y0 && y < y1 ? (byte) (60 + step) : (byte) 60);
+            return VisualCompare.Run(Side(true, all: s => { plain(s); Hero(s); }), Side(false, offset: 0.06, all: s => { other(s); Hero(s); }), new VisualConfig { Importance = map });
+        }
+
+        var off = Block(false, 280, 320, 80, 100, 30);
+        var on = Block(true, 280, 320, 80, 100, 30);
+        Check(off.Findings is [{ Kind: "tiles" }] && on.Findings.Count == 0, "visual: a faint difference far from everything is dropped by the map only: " + Show(off) + " / " + Show(on));
+        on = Block(true, 280, 320, 80, 100, 90);
+        Check(on.Findings is [{ Kind: "tiles", Weight: 0.3 }], "visual: a strong difference far away is still found: " + Show(on));
+        on = Block(true, 0, 320, 0, 80, 30, heroX: -100);
+        Check(on.Findings is [{ Kind: "tiles" }] && on.Findings[0].Tiles.Count == 64, "visual: a faint difference over much of the picture is found whatever the weights: " + Show(on));
+        // hero at x 50 = pixel 160: a block 1.6 units beside it lies inside the old mask, outside the hero itself
+        off = Block(false, 180, 200, 80, 100, 90, heroX: 50);
+        on = Block(true, 180, 200, 80, 100, 90, heroX: 50);
+        Check(off.Findings.Count == 0 && on.Findings is [{ Kind: "tiles", Weight: 1 }], "visual: with the map the ring around a hero is compared: " + Show(off) + " / " + Show(on));
+        // a figure 3 pixels further in one game: next to a hero that is lag, not a difference
+        Action<VisualSample> Figure(int at) => s => { Image((x, y) => x >= at && x < at + 8 && y >= 70 && y < 110 ? (byte) 220 : (byte) 60)(s); s.heroes.Add(new VisualHero { x = 50, y = 10 }); };
+        var lag = VisualCompare.Run(Side(true, all: Figure(184)), Side(false, offset: 0.06, all: Figure(187)), new VisualConfig { Importance = true });
+        Check(lag.Findings.Count == 0, "visual: a few pixels of lag next to a hero are no difference: " + Show(lag));
+
+        var r = Pair(l => { l.RemoveAll(i => i.key == "Banner"); l.RemoveAll(i => i.key == "Lantern"); }, s => s.heroes.Add(new VisualHero { x = 45, y = 9 }),
+            l => { });
+        var doc = r.Findings.OrderByDescending(f => f.Weight).Select(f => f.Key).ToList();
+        Check(doc is ["Lantern", "Banner"] && r.Findings.First(f => f.Key == "Lantern").Weight > r.Findings.First(f => f.Key == "Banner").Weight, "visual: findings carry the weight of their place: " + string.Join(", ", r.Findings.Select(f => $"{f.Key} {f.Weight:0.##}")));
+    }
+
+    private static Action<VisualSample> Room(string darkness = "0", double ambient = 0.5, double heroX = 45, double fade = 0, string effects = "CameraBlurPlane") => s => {
+        s.heroes.Add(new VisualHero { name = "local", x = heroX, y = 10 });
+        s.settings = new Dictionary<string, string> {
+            ["darknessLevel"] = darkness, ["ambientLight.r"] = ambient.ToString(System.Globalization.CultureInfo.InvariantCulture), ["camera.effects"] = effects,
+            ["fade"] = fade.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        };
+        s.fade = fade;
+    };
+
+    private static void RoomSettings() {
+        VisualResult Cmp(Action<VisualSample> client, double secs = 8) =>
+            VisualCompare.Run(Side(true, secs: secs, all: Room()), Side(false, offset: 0.06, secs: secs, all: client), new VisualConfig());
+        var r = Cmp(Room());
+        Check(r.Findings.Count == 0, "visual: equal room settings give nothing: " + Show(r));
+        r = Cmp(Room(darkness: "2"));
+        Check(r.Findings is [{ Kind: "setting", Key: "darknessLevel" }] && r.Findings[0].Detail == "host 0, client 2", "visual: a darker arena is a setting difference with both values: " + Show(r));
+        r = Cmp(Room(ambient: 0.53, effects: "BloomOptimized,CameraBlurPlane"));
+        Check(r.Findings is [{ Key: "camera.effects" }], "visual: a camera effect left on is found, a tiny light difference is not: " + Show(r));
+        r = Cmp(Room(darkness: "2", heroX: 55));
+        Check(r.Findings.Count == 0, "visual: settings are not compared while the heroes are apart: " + Show(r));
+        r = Cmp(s => Room(darkness: s.seq is 6 or 7 ? "2" : "0")(s));
+        Check(r.Findings.Count == 0, "visual: a short setting difference is not reported: " + Show(r));
+        r = Cmp(Room(fade: 1), 12);
+        Check(r.Findings is [{ Kind: "setting", Key: "fade" }] && r.Compared == 0, "visual: a screen that stays faded is found although the pairs are gated out: " + Show(r));
+        r = Cmp(s => Room(fade: s.seq is >= 4 and <= 10 ? 1 : 0)(s), 12);
+        Check(r.Findings.Count == 0, "visual: a fade of 3 s is not reported: " + Show(r));
+        r = Cmp(s => s.heroes.Add(new VisualHero { name = "local", x = 45, y = 10 }));
+        Check(r.Findings.Count == 0, "visual: a recording without settings still compares: " + Show(r));
+    }
+
+    private static void Explanations() {
+        var cfg = new VisualConfig();
+        var still = Image((_, _) => 60);
+        // the lantern at (45, 9): camera (50,10) puts it at pixel (104, 80); a second block top right has no object
+        var lantern = Image((x, y) => x >= 90 && x < 120 && y >= 70 && y < 95 ? (byte) 200 : (byte) 60);
+        var corner = Image((x, y) => x >= 90 && x < 120 && y >= 70 && y < 95 || x >= 280 && y >= 150 ? (byte) 200 : (byte) 60);
+        (VisualResult r, List<VisualFinding> tiles) Explained(Action<VisualSample> client, Action<List<VisualItem>>? edit = null, List<VisualAccepted>? accepted = null, Action<VisualSample>? host = null) {
+            var a = Side(true, all: host ?? still);
+            var b = Side(false, edit, 0.06, all: client);
+            var r = VisualCompare.Run(a, b, cfg);
+            VisualCompare.ApplyAccepted(r, accepted ?? []);
+            VisualCompare.Group(r.Findings, cfg);
+            VisualCompare.Explain(r, a, b, cfg);
+            return (r, r.Findings.Where(f => f.Tiles.Count > 0).ToList());
+        }
+
+        static void NoLantern(List<VisualItem> l) => l.RemoveAll(i => i.key.StartsWith("Lantern", StringComparison.Ordinal));
+        var (res, tiles) = Explained(corner, NoLantern);
+        var part = tiles.FirstOrDefault(f => f.Explainer != null);
+        var rest = tiles.FirstOrDefault(f => f.Kind == "unexplained");
+        Check(tiles.Count == 2 && part?.Explainer?.Key.StartsWith("Lantern", StringComparison.Ordinal) == true && rest is { Tiles.Count: > 0 } && rest.Detail.Contains("15,0") && !part.Detail.Contains("15,0"),
+            "visual: tiles on a missing object are explained by it, the others are unexplained: " + string.Join("; ", tiles.Select(f => f.Kind + " " + f.Detail)));
+        (res, tiles) = Explained(lantern);
+        Check(tiles is [{ Kind: "unexplained" }], "visual: without an object or setting finding the picture difference is unexplained");
+        (res, tiles) = Explained(s => { corner(s); Room(darkness: "2")(s); }, host: s => { still(s); Room()(s); });
+        Check(tiles is [{ Kind: "tiles" }] && tiles[0].Explainer is { Kind: "setting" }, "visual: a differing setting explains the picture");
+        (res, tiles) = Explained(lantern, NoLantern, [new VisualAccepted { @object = "Lantern*", kinds = ["missing"], reason = "x", by = "x", date = "x" }]);
+        Check(tiles.Count == 0 && res.Ignored.Any(f => f.Explainer != null && f.Tiles.Count > 0), "visual: what an accepted difference explains is ignored with it");
+    }
+
+    private static void OwnChanges() {
+        var cfg = new VisualConfig();
+        // one object whose value follows f(time); the two games use different f
+        VisualResult Cmp(Action<VisualItem, double> host, Action<VisualItem, double> client) {
+            Action<VisualSample> Add(Action<VisualItem, double> f) => s => {
+                var i = new VisualItem { key = "Fall/water", x = 52, y = 9 };
+                f(i, (s.t - 1_000_000) / 1000.0);
+                i.cx = i.x;
+                i.cy = i.y;
+                s.items.Add(i);
+            };
+            return VisualCompare.Run(Side(true, secs: 30, all: Add(host)), Side(false, offset: 0.06, secs: 30, all: Add(client)), cfg);
+        }
+
+        static double Rnd(double t, int seed) => new Random((int) Math.Round(t * 2) * 31 + seed).NextDouble();
+        Action<VisualItem, double> Sizes(int seed) => (i, t) => i.sx = 2 + 4 * Rnd(t, seed);
+        var r = Cmp(Sizes(1), Sizes(2));
+        Check(r.Findings.Count == 0, "visual: random sizes on both sides are noise: " + Show(r));
+        r = Cmp(Sizes(1), (i, t) => i.sx = 9 + 4 * Rnd(t, 2));
+        Check(r.Findings is [{ Kind: "scale" }], "visual: sizes outside the other side's range are found: " + Show(r));
+        r = Cmp((i, t) => i.sx = 4 + 2 * Math.Sin(t * 0.4), (i, _) => i.sx = 3);
+        Check(r.Findings.Any(f => f.Kind == "scale"), "visual: a size that stays fixed while the other side's changes is found: " + Show(r));
+        r = Cmp((i, t) => i.a = Rnd(t, 1), (i, t) => i.a = Rnd(t, 2));
+        Check(r.Findings.Count == 0, "visual: random alpha on both sides is noise: " + Show(r));
+        r = Cmp((i, t) => i.sx = Rnd(t, 1) < 0.5 ? -1 : 1, (i, t) => i.sx = Rnd(t, 2) < 0.5 ? -1 : 1);
+        Check(r.Findings.Count == 0, "visual: flipping by itself on both sides is noise: " + Show(r));
+        Action<VisualItem, double> Strand(int seed) => (i, t) => i.y = 9 + 0.8 * Rnd(t, seed);
+        r = Cmp(Strand(1), Strand(2));
+        Check(r.Findings.Count == 0, "visual: a strand that jitters is noise: " + Show(r));
+        // a slow sea (amplitude 1) half a cycle out of step covers the same range but is not its own jitter
+        Action<VisualItem, double> Sea(double phase) => (i, t) => i.y = 9 + 0.5 * Math.Sin(t * 0.8 + phase);
+        r = Cmp(Sea(0), Sea(Math.PI));
+        Check(r.Findings.Count > 0 && r.Findings.All(f => f.Kind == "elsewhere"), "visual: a sea out of step is still found: " + Show(r));
+        r = Cmp((i, t) => { i.role = "gameplay"; i.sx = 2 + 4 * Rnd(t, 1); }, (i, t) => { i.role = "gameplay"; i.sx = 2 + 4 * Rnd(t, 2); });
+        Check(r.Findings.Any(f => f.Kind == "scale"), "visual: the rule never applies to known gameplay objects: " + Show(r));
+
+        // several static strands at random places, one 0.6 lower: not a water level
+        VisualResult Strands(int count) {
+            Action<VisualSample> Add(double down) => s => {
+                for (var k = 0; k < count; k++) s.items.Add(new VisualItem { key = "Strand", x = 48 + 3 * k, y = 9 - (k == 0 ? down : 0), cx = 48 + 3 * k, cy = 9 });
+            };
+            return VisualCompare.Run(Side(true, all: Add(0)), Side(false, offset: 0.06, all: Add(0.6)), cfg);
+        }
+
+        var many = Strands(4);
+        var one = Strands(1);
+        Check(many.Findings.Count == 0 && one.Findings is [{ Kind: "elsewhere" }], "visual: 0.6 lower counts for a single object, not for one of several static ones: " + Show(many) + " / " + Show(one));
+    }
+
+    private static void Joined() {
+        var cfg = new VisualConfig();
+        var b = Side(false, offset: 0.06, secs: 30, all: s => {
+            // the flame is gone twice
+            if (s.seq is >= 10 and <= 18 or >= 30 and <= 50) s.items.RemoveAll(i => i.key == "Lantern/flame");
+        });
+        var a = Side(true, secs: 30);
+        var r = VisualCompare.Run(a, b, cfg);
+        var before = r.Findings.Count;
+        VisualCompare.Group(r.Findings, cfg);
+        VisualCompare.Join(r, cfg);
+        Check(before == 2 && r.Findings is [{ Kind: "missing", Times: 2, Seconds: > 13 and < 15 }], $"visual: repeats join into one line with times and total seconds: {before} -> {Show(r)}");
+        var f = r.Findings[0];
+        var box = VisualCompare.Box(f, a[f.PairA], b[f.PairB]);
+        var there = VisualCompare.Box(f, b[f.PairB], a[f.PairA]);
+        // camera (50,10), flame at (45,10): 5 units left of the middle of a 28.7 unit wide picture, size not recorded (1 unit assumed)
+        Check(box is var (rect, drawn) && drawn && rect is [> 85 and < 95, > 76 and < 82, > 107 and < 118, > 98 and < 104] && there is var (_, shown) && !shown,
+            "visual: the box of a finding in each picture, marked where the object is not drawn: " + (box is var (q, _) ? string.Join(",", q) : "none"));
+        var two = VisualCompare.Run(a, Side(false, l => { l.RemoveAll(i => i.key == "Lantern/flame"); l.RemoveAll(i => i.key == "Pod"); }, 0.06, secs: 30), cfg);
+        VisualCompare.Join(two, cfg);
+        Check(two.Findings.Count(x => x.Kind == "missing") == 3, "visual: different objects, also two of one key, stay apart: " + Show(two));
     }
 
     private static void Files() {

@@ -730,9 +730,40 @@ harness visual-check --replay DIR                                       # compar
 
 Each game keeps samples (2 per second, wall clock time): camera, heroes, fade, the list of visible renderers (players, HUD and name tags left out; the client's `Name(Clone)` copy and the host's original get one key) and a 320x180 picture without HUD and overlay. Samples at most 0.3 s apart are paired. A pair is compared only with the same scene, both in play with hero control, no fade or transition. The list is compared for what is inside both views; pictures only when both cameras are (nearly) at the same place, with the tiles around heroes left out.
 
-A difference is reported only if it lasts (`--duration`, default 1.5 s; particles 3 s). Kinds: `missing` (on the host, not on the client), `extra`, `elsewhere`, `z`, `alpha`, `flip`, `scale`, `frozen` (animation runs on one side only), `sprite` (different still picture), `particles-missing`/`particles-extra`, `tiles` (picture). `--baseline DIR` takes a recording of the same rooms at rest: what it also has is listed under "Ignored" in the report, not hidden.
+A difference is reported only if it lasts (`--duration`, default 1.5 s; particles 3 s). Kinds: `missing` (on the host, not on the client), `extra`, `elsewhere`, `z`, `alpha`, `flip`, `scale`, `frozen` (animation runs on one side only), `sprite` (different still picture), `particles-missing`/`particles-extra`, `tiles` (picture). Two levels, in separate tables. **Gameplay** (what can be fought, hit by, stood on or used; also everything of unknown level) gets all rules. **Scenery** is reported only when missing, extra, more than 2 units elsewhere, at another depth, or standing still for at least 5 s. At both levels a slow object more than 0.5 higher or lower is `elsewhere` (water height). The plugin marks each object (gameplay: synced entity, or it, an ancestor or a part of the same prefab has a health manager, hero damage, solid terrain collider, gate, lever, breakable or a non-NPC interactable; else scenery; cached per scene). In older recordings only synced entities are known and everything is listed as gameplay. The height limit applies to things that change height or exist once.
 
-The run folder (`visual-<time>` under the reports folder, or `--out`) holds `host.jsonl`, `client.jsonl` (about 100-200 KB per sample with picture; `--no-image` for lists only), `summary.md`, `summary.json` and `pairs/*.png` (host left, client right) for reported differences. `--hz` below 2 leaves many samples unpaired.
+**Room settings** (kind `setting`): each sample also holds what the object list cannot show: the darkness level and hero vignette, ambient and hero light, the scene's saturation, default light and darkness, colour correction (saturation and curves), the blur plane and camera blur, the camera effects switched on, things drawn in front of the camera, and the screen fade. They are compared while the local heroes and cameras are within 4 units of each other (a hero in a darkness region really does see another room); a fade must last 5 s. Left out as the player's own: status vignettes (health, frost, maggots), brightness/contrast, blur quality.
+
+**Picture differences are explained**: a differing tile on which a differing object is drawn (from its recorded size), or any tile while a setting differs, is listed under that finding. What nothing explains is `unexplained` and sorted first: a fault the data does not see yet. A large object or a single differing setting can claim tiles it did not cause.
+
+**Third game (design only, not built)**: `--third INSTANCE` adds a second scene client standing with the first. The two clients are the pair that should be alike. All three recordings are paired by time, giving host/client, host/third and client/third:
+
+| client/third differ | host/client differ | host/third differ | meaning |
+|---|---|---|---|
+| yes | any | any | noise of this room (random content, phase): to "Ignored" with that reason |
+| no | yes | yes | both clients differ from the host alike: a fault of the client side as such, keep |
+| no | yes | no | only this client is wrong (late join, lost message): keep, mark "one client" |
+
+"Same difference" means same scene, kind, object, place and time, so it can reuse the matching of `ApplyBaseline` with a time condition, which a baseline recorded earlier cannot give. The host alone can never be the noise reference, since there is one scene host. Limits: a third running game (same PC, more load, so check the pair delay); noise that happens to hit only one of the two clients stays; random content that is equal between clients but not with the host still looks like a fault. Exit: build it only if two-game reports are still too noisy in fights.
+
+Findings are listed most important first. The weight is 1 within 3 units of a hero or synced entity and falls smoothly to 0.3 at 12 units.
+
+`--importance` (**off by default**) also applies that weight to the picture: a tile counts if difference x weight is above the limit, unless a quarter of the picture differs. It masks only the hero itself and compares the ring around it with a tolerance for small shifts. Measured on three recordings it removed no false report, lost 4 of 6 made-up faint or medium faults away from the heroes and gained one next to them.
+
+`data/visual-accepted.json` lists differences that were decided to be fine (scene or `*`, object path with `*`, kinds, reason, who, date). They move to "Ignored" with the reason. An entry covers only the named kinds on the named object. `--accepted FILE` uses another list.
+
+Rules against false reports (and what they can miss):
+
+- Objects that change by themselves: `scale`, `flip` and `alpha` are noise when both sides' values wander and each one's value of the moment is within the other's range; `elsewhere` additionally needs the difference to be no larger than the object's own step between samples (so a slow sea out of step is still found). Never for synced entities or objects marked gameplay. Misses: two of such objects that are really out of step, and facing of anything that turns on both sides.
+- Repeats join into one line per object (or group) and kind, with the number of times and total seconds.
+- `frozen`: one side must hold a picture longer than twice the longest rest of the same object on the running side (at least 1 s), while that side changes at least twice. Shorter stops are missed, and one long rest on the running side raises the limit for the whole recording.
+- `tiles`: on a tile that changes by itself (water), the pair must differ more than that movement, or the 10 s averages must differ. Faint or short changes there are missed, as is stopped water of the same average brightness.
+- Cameras apart: an object offset by exactly the camera offset counts as following the camera. That also hides something that wrongly follows each game's own hero. Everything under `_GameCameras` is left out of the object list.
+- Differences of one kind under one parent, close together and starting and ending together, are one line naming all of them. The column "whole recording" marks what lasted from the first to the last compared pair (often personal state, but also a fault that was there all along).
+
+`--baseline DIR` takes a recording of the same rooms at rest: what it also has is listed under "Ignored" in the report, not hidden.
+
+The run folder (`visual-<time>` under the reports folder, or `--out`) holds `host.jsonl`, `client.jsonl` (about 100-200 KB per sample with picture; `--no-image` for lists only), `summary.md`, `summary.json` and `pairs/*.png` (host left, client right) for reported differences; `summary.json` gives each finding's `box`: per side the rectangle [x0, y0, x1, y1] in that side's 320x180 picture (the client's starts at x 324 in the file), `drawn: false` where the object is absent there. `--hz` below 2 leaves many samples unpaired.
 
 Plugin commands: `visual/record` (`action=start|stop|status`, `hz=2`, `seconds=60`, `image`, `list`, `maxMinutes=30`; status reports the cost per sample and per frame), `visual/read` (`since`, `limit=4`), and the experimental `visual/view` (`x`, `y`, `zoom`, refused without `experimental=true`; not used by the check).
 
