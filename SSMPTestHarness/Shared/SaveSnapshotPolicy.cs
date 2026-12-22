@@ -17,6 +17,13 @@ namespace SSMPTestHarness.Shared;
 public static class SaveSnapshotPolicy {
     public const int FirstSlot = 1;
     public const int LastSlot = 4;
+
+    /// <summary>
+    /// Last hidden test slot. Slots 5 and 6 exist only in this harness (tests with 5 or 6 games; no UI) and only while SSMP's multiplayer save folder is stably
+    /// active: the <c>hidden</c> argument of the checks below, decided by the caller at every call, never cached. File name matching (<see cref="IsSlotFile"/>)
+    /// knows them always: it is not a permission.
+    /// </summary>
+    public const int LastHiddenSlot = 6;
     public const int MaxNameLength = 100;
 
     /// <summary>Folder name of SSMP's multiplayer saves inside the game's save directory (MultiplayerSaveLocation.FolderName).</summary>
@@ -38,17 +45,39 @@ public static class SaveSnapshotPolicy {
         return null;
     }
 
-    public static bool IsValidSlot(int slot) => slot is >= FirstSlot and <= LastSlot;
+    public static bool IsHiddenSlot(int slot) => slot is > LastSlot and <= LastHiddenSlot;
+
+    /// <summary>A slot number that has files at all (1..6), whatever folder is active.</summary>
+    public static bool IsSlotNumber(int slot) => slot is >= FirstSlot and <= LastHiddenSlot;
+
+    /// <summary>1..4 always; 5 and 6 only with <paramref name="hidden"/> (multiplayer folder active now).</summary>
+    public static bool IsValidSlot(int slot, bool hidden = false) => slot >= FirstSlot && slot <= LastSlotFor(hidden);
+
+    public static int LastSlotFor(bool hidden) => hidden ? LastHiddenSlot : LastSlot;
+
+    /// <summary>Null = valid. The message for a slot that <see cref="IsValidSlot"/> refuses.</summary>
+    public static string? CheckSlot(int slot, bool hidden = false) {
+        if (IsValidSlot(slot, hidden)) return null;
+        if (slot == 0) return $"slot 0 is not a multiplayer save slot (slots are {FirstSlot}..{LastSlotFor(hidden)})";
+        if (IsHiddenSlot(slot)) return $"unknown slot {slot} while SSMP's multiplayer save folder is not active: the hidden test slots {LastSlot + 1}..{LastHiddenSlot} exist only there (open the multiplayer menu first: ssmp/open-menu)";
+        return $"unknown slot {slot} (slots are {FirstSlot}..{LastSlotFor(hidden)})";
+    }
 
     /// <summary>
-    /// Null = valid. Slots are required (no default): a non-empty list of distinct slots 1..4. Slot 0 (user.dat) and anything outside 1..4 is refused.
-    /// <paramref name="ordered"/> = the slots, ascending.
+    /// The game asks <c>Platform.IsSaveSlotIndexValid</c>: its own answer is kept, except that a hidden slot becomes valid while the multiplayer folder is active.
+    /// <paramref name="multiplayerActive"/> is only asked for slots 5 and 6.
     /// </summary>
-    public static string? CheckSlots(IReadOnlyCollection<int>? slots, out List<int> ordered) {
+    public static bool GameSlotValid(int slot, bool gameAnswer, Func<bool> multiplayerActive) => gameAnswer || (IsHiddenSlot(slot) && multiplayerActive());
+
+    /// <summary>
+    /// Null = valid. Slots are required (no default): a non-empty list of distinct slots 1..4 (1..6 with <paramref name="hidden"/>). Slot 0 (user.dat) and anything
+    /// outside is refused. <paramref name="ordered"/> = the slots, ascending.
+    /// </summary>
+    public static string? CheckSlots(IReadOnlyCollection<int>? slots, out List<int> ordered, bool hidden = false) {
         ordered = new List<int>();
         if (slots == null || slots.Count == 0) return "slots is required (a list such as [3,4]); there is no default";
         foreach (var s in slots) {
-            if (!IsValidSlot(s)) return s == 0 ? "slot 0 is not a multiplayer save slot (slots are 1..4)" : $"unknown slot {s} (slots are {FirstSlot}..{LastSlot})";
+            if (CheckSlot(s, hidden) is { } bad) return bad;
             if (ordered.Contains(s)) return $"slot {s} is listed twice";
             ordered.Add(s);
         }
@@ -174,7 +203,7 @@ public static class SaveSnapshotPolicy {
     /// Restore_Points{N}/[NODEL]restoreData{M}.dat. Never the temp files (.new, .harness-tmp), .del, other slots, shared.dat or SSMP's settings.
     /// </summary>
     public static bool IsSlotFile(int slot, string? relative) {
-        if (!IsValidSlot(slot) || string.IsNullOrEmpty(relative)) return false;
+        if (!IsSlotNumber(slot) || string.IsNullOrEmpty(relative)) return false;
         var rel = relative!.Replace('\\', '/');
         var n = slot.ToString();
         if (rel == $"user{n}.dat") return true;
@@ -185,21 +214,58 @@ public static class SaveSnapshotPolicy {
 
     /// <summary>
     /// save/read's `file` argument: null = ok. Only a file that belongs to the slot (<see cref="IsSlotFile"/>: user{N}.dat, backups, version backups, Restore_Points{N}/...) is accepted,
-    /// slot 1..4 only; the path is then resolved inside <paramref name="baseDir"/> (the multiplayer folder, or a snapshot's files folder) with <see cref="ResolveInside"/>.
+    /// slot 1..4 only (1..6 with <paramref name="hidden"/>); the path is then resolved inside <paramref name="baseDir"/> (the multiplayer folder, or a snapshot's files folder) with <see cref="ResolveInside"/>.
     /// <paramref name="rel"/> = the name with '/' separators.
     /// </summary>
-    public static string? ResolveSlotFile(string baseDir, int slot, string? file, out string rel, out string full) {
+    public static string? ResolveSlotFile(string baseDir, int slot, string? file, out string rel, out string full, bool hidden = false) {
         rel = ""; full = "";
-        if (!IsValidSlot(slot)) return "file/snapshot/list need a slot 1..4";
+        if (CheckSlot(slot, hidden) is { } bad) return "file/snapshot/list: " + bad;
         rel = string.IsNullOrEmpty(file) ? PrimaryFile(slot) : file!.Replace('\\', '/');
         if (!IsSlotFile(slot, rel)) return $"'{file}' is not a file of slot {slot} (allowed: user{slot}.dat, user{slot}.dat.bak*, user{slot}_<version>.dat, Restore_Points{slot}/[NODEL]restoreData<N>.dat; list=true shows them)";
         return ResolveInside(baseDir, rel, out full);
     }
 
-    /// <summary>Which slot a snapshot file name belongs to (1..4), 0 when none.</summary>
+    /// <summary>Which slot a snapshot file name belongs to (1..6), 0 when none.</summary>
     public static int SlotOfFile(string? relative) {
-        for (var s = FirstSlot; s <= LastSlot; s++) if (IsSlotFile(s, relative)) return s;
+        for (var s = FirstSlot; s <= LastHiddenSlot; s++) if (IsSlotFile(s, relative)) return s;
         return 0;
+    }
+
+    // Restore into another slot ---------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The slot pairs of a restore. <paramref name="targets"/> = the slots written (checked like <see cref="CheckSlots"/>), <paramref name="from"/> = null (every slot
+    /// from itself) or the snapshot's slot for each target, in the order the targets were given. A slot may only be filled from ANOTHER slot when it is a hidden
+    /// slot (5/6): real slots 1..4 never receive another slot's files. <paramref name="pairs"/> is ordered by target.
+    /// </summary>
+    public static string? CheckRestoreMap(IReadOnlyList<int>? targets, IReadOnlyList<int>? from, bool hidden, out List<(int From, int To)> pairs) {
+        pairs = new List<(int From, int To)>();
+        var err = CheckSlots(targets?.ToList(), out _, hidden);
+        if (err != null) return err;
+        if (from != null && from.Count != targets!.Count) return $"fromSlots needs one entry per slot ({targets.Count}), got {from.Count}";
+        for (var i = 0; i < targets!.Count; i++) {
+            var to = targets[i];
+            var source = from?[i] ?? to;
+            if (source != to) {
+                if (!IsHiddenSlot(to)) return $"slot {to} can only be restored from itself: copying slot {source} into another slot is allowed for the hidden targets {LastSlot + 1}..{LastHiddenSlot} only";
+                if (CheckSlot(source, hidden) is { } bad) return "fromSlots: " + bad;
+            }
+
+            pairs.Add((source, to));
+        }
+
+        pairs.Sort((a, b) => a.To.CompareTo(b.To));
+        return null;
+    }
+
+    /// <summary>The name a slot file of slot <paramref name="from"/> has in slot <paramref name="to"/>. <paramref name="rel"/> must be <see cref="IsSlotFile"/> of <paramref name="from"/>.</summary>
+    public static string MapSlotFile(string rel, int from, int to) {
+        var r = rel.Replace('\\', '/');
+        if (!IsSlotFile(from, r)) throw new ArgumentException($"'{rel}' is not a file of slot {from}", nameof(rel));
+        var folder = RestorePointsFolder(from) + "/";
+        return r.StartsWith(folder, StringComparison.Ordinal)
+            ? RestorePointsFolder(to) + "/" + r.Substring(folder.Length)
+            : $"user{to}" + r.Substring($"user{from}".Length);
     }
 
     // Emptying slots / restore of slots that were empty ---------------------------------------------------------------------------
@@ -208,8 +274,8 @@ public static class SaveSnapshotPolicy {
     /// Null = valid. Like <see cref="CheckSlots"/>, plus: slot 1 holds a copy of the user's 100% save in the harness setup and is refused unless
     /// <paramref name="allowSlot1"/> is given explicitly.
     /// </summary>
-    public static string? CheckEmptySlots(IReadOnlyCollection<int>? slots, bool allowSlot1, out List<int> ordered) {
-        var err = CheckSlots(slots, out ordered);
+    public static string? CheckEmptySlots(IReadOnlyCollection<int>? slots, bool allowSlot1, out List<int> ordered, bool hidden = false) {
+        var err = CheckSlots(slots, out ordered, hidden);
         if (err != null) return err;
         if (ordered.Contains(1) && !allowSlot1) return "slot 1 holds a copy of the 100% save: it is only emptied with the explicit extra argument allowSlot1=true";
         return null;

@@ -33,12 +33,12 @@ public sealed class ManualSession {
 
     // Pure parts (selftested) ------------------------------------------------------------------------------------------------------
 
-    /// <summary>Null = fine. Host and client must differ, slots 1..4 and different, slot 1 only with allowSlot1.</summary>
+    /// <summary>Null = fine. Host and client must differ, slots 1..6 (5/6 hidden test slots) and different, slot 1 only with allowSlot1.</summary>
     public static string? Validate(string host, string client, int hostSlot, int clientSlot, bool allowSlot1) {
         if (host.Length == 0 || client.Length == 0) return "host and client instance names are required";
         if (string.Equals(host, client, StringComparison.OrdinalIgnoreCase)) return "host and client must be two different instances";
         if (hostSlot == clientSlot) return $"host and client cannot use the same slot ({hostSlot}): one multiplayer folder is shared";
-        return SaveSnapshotPolicy.CheckEmptySlots(new[] { hostSlot, clientSlot }, allowSlot1, out _);
+        return SaveSnapshotPolicy.CheckEmptySlots(new[] { hostSlot, clientSlot }, allowSlot1, out _, true);
     }
 
     /// <summary>Vars of the two-player-up flow for a manual session (new games on both sides, the host's opening skipped unless playOpening).</summary>
@@ -154,6 +154,7 @@ public sealed class ManualSession {
 
         // 1. verified snapshot of every slot (the first thing that touches the save folder, and it only reads)
         _o.WriteLine($"[1/6] snapshot '{snapshot}' of every multiplayer slot ...");
+        if (await SaveSnapshots.OpenForHiddenSlots(_b, host, new[] { hostSlot, clientSlot }, _o) is { } openErr) return Fail(openErr);
         var snap = await Hx.Call(_b, host, "save/snapshot", new JsonObject { ["name"] = snapshot, ["replace"] = false }, 120000);
         var snapNothing = !Hx.Ok(snap) && (string?) snap["error"]?["code"] == "nothing_to_snapshot";
         if (!Hx.Ok(snap) && !snapNothing) return Fail($"save/snapshot '{snapshot}': {Hx.Err(snap)} (nothing was changed)");

@@ -151,7 +151,7 @@ public static class ManualSessionSelfTest {
         Check(ManualSession.Validate("pc-a", "pc-a-2", 3, 4, false) == null, "manual-session: default pair accepted");
         Check(ManualSession.Validate("pc-a", "pc-a", 3, 4, false) != null && ManualSession.Validate("pc-a", "pc-a-2", 3, 3, false) != null, "manual-session: same instance / same slot refused");
         Check(ManualSession.Validate("pc-a", "pc-a-2", 1, 4, false) is { } s1 && s1.Contains("allowSlot1") && ManualSession.Validate("pc-a", "pc-a-2", 3, 1, false) != null && ManualSession.Validate("pc-a", "pc-a-2", 1, 4, true) == null, "manual-session: slot 1 only with allowSlot1");
-        Check(ManualSession.Validate("pc-a", "pc-a-2", 0, 4, true) != null && ManualSession.Validate("pc-a", "pc-a-2", 3, 5, true) != null, "manual-session: slot 0 and slot 5 refused");
+        Check(ManualSession.Validate("pc-a", "pc-a-2", 0, 4, true) != null && ManualSession.Validate("pc-a", "pc-a-2", 3, 7, true) != null, "manual-session: slot 0 and slot 7 refused");
         var failedState = new System.Text.Json.Nodes.JsonObject { ["startedUtc"] = "x", ["endedUtc"] = null, ["phase"] = "slots emptied" };
         ManualSession.MarkFailed(failedState, "host slot_not_empty");
         Check(failedState["endedUtc"] != null && (string?) failedState["phase"] == "failed" && (string?) failedState["failure"] == "host slot_not_empty", "manual-session: a failed run ends its record (the next start needs no force)");

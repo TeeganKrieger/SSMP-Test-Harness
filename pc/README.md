@@ -22,6 +22,9 @@ test kit, report status, capture the launch command, update itself. Nothing else
      Without `PROFILES` the kit goes into `<game dir>/BepInEx/plugins`.
    * `INSTANCES`: `pc-a`, `pc-a-2`, `pc-a-3`, `pc-a-4` (the names the plugins use; the launcher passes
      `--harness-instance=<name>`). Entry format `name|profile|game dir|exe|extra args` for per-instance overrides.
+   For tests with five or six games add `pc-a-5` and `pc-a-6` with a profile each, e.g. `"pc-a-5|p1"` and `"pc-a-6|p2"` (three
+   games per profile). The launcher has no limit on instances or copies per profile; `deploy` to a profile needs all of its
+   instances stopped. BepInEx gives only the first five copies of one profile a log file, so do not put all six on one.
 4. **Capture how the game is started.** Start ONE game the way you normally do (Gale's launch button), then in Git Bash:
    `bash ssmp-launcher.sh capture` (or `harness pc capture-launch` on the server). The command line is stored in
    `launch-template.conf`. `start <instance>` then replays exactly that command with `--harness-instance=<name>` appended; when

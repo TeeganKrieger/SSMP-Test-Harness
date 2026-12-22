@@ -51,7 +51,7 @@ internal sealed class SsmpCommands {
             CloseMenu);
         d.Register("ssmp/connect",
             "Connect to an SSMP server. Args: address, port=26960, username, transport=Udp, path=ui|direct, " +
-            "slot? (save slot to pick when SSMP shows its slot selection, i.e. server without full sync), wait=true, " +
+            "slot? (save slot to pick when SSMP shows its slot selection; 5/6 = hidden test slots, see README), newGame=false (the picked slot is empty: start a new game in it), wait=true, " +
             "skipIfConnected=true. path=ui (default) runs SSMP's Connect-button handler (save folder gating included).",
             Connect);
         d.Register("ssmp/host",
@@ -116,6 +116,15 @@ internal sealed class SsmpCommands {
         return ui != null && ui.menuState == MainMenuState.SAVE_PROFILES;
     }
 
+    /// <summary>Slot 5/6 have no button: LoadedStats when user{N}.dat exists in the multiplayer folder, else Empty. Throws when the folder is unknown.</summary>
+    private SaveSlotButton.SaveFileStates HiddenSlotState(int slot) {
+        var mp = (string?) Ssmp.SaveInfo()["multiplayerSaveDir"];
+        if (string.IsNullOrWhiteSpace(mp)) throw new HarnessException(SaveGuard.Code, $"slot {slot}: SSMP's multiplayer save folder is unknown");
+        return System.IO.File.Exists(System.IO.Path.Combine(mp!, SaveSnapshotPolicy.PrimaryFile(slot)))
+            ? SaveSlotButton.SaveFileStates.LoadedStats
+            : SaveSlotButton.SaveFileStates.Empty;
+    }
+
     private static SaveSlotButton? SlotButton(int slot) {
         var ui = UIManager._instance;
         if (ui == null) return null;
@@ -172,7 +181,10 @@ internal sealed class SsmpCommands {
                 }
 
                 yield return new WaitForSecondsRealtime(0.5f);
-                var state = button != null ? button.saveFileState : SaveSlotButton.SaveFileStates.LoadedStats;
+                // The hidden slots have no button: the primary file on disk decides.
+                var state = button != null ? button.saveFileState
+                    : SaveSnapshotPolicy.IsHiddenSlot(slot) ? HiddenSlotState(slot)
+                    : SaveSlotButton.SaveFileStates.LoadedStats;
                 if (newGame) {
                     // Only an empty slot starts a new game; a slot with a save is never overwritten.
                     if (state != SaveSlotButton.SaveFileStates.Empty) {
@@ -203,6 +215,7 @@ internal sealed class SsmpCommands {
                     }
 
                     SaveGuard.Require(Ssmp, req, _plugin.Log);
+                    HiddenSlots.RequireSlot(Ssmp, slot);
                     if (AtMainMenu()) {
                         // what SSMP's own join with an empty slot does (UiManager.JoinWithSlotOverride): the game's StartNewGame hook then reports the slot as selected
                         GameManager.SilentInstance.profileID = slot;
@@ -222,6 +235,7 @@ internal sealed class SsmpCommands {
                 }
 
                 SaveGuard.Require(Ssmp, req, _plugin.Log);
+                HiddenSlots.RequireSlot(Ssmp, slot);
                 if (AtMainMenu()) UIManager._instance.UIContinueGame(slot);
                 yield break;
             }
@@ -250,6 +264,7 @@ internal sealed class SsmpCommands {
         var transport = req.Str("transport") ?? "Udp";
         var slot = req.Int("slot");
         var path = (req.Str("path") ?? "ui").ToLowerInvariant();
+        var newGame = req.Bool("newGame") ?? false;
 
         if ((req.Bool("skipIfConnected") ?? true) && SafeConnected()) {
             var already = Ssmp.Status();
@@ -258,6 +273,7 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
+        if (slot.HasValue) HiddenSlots.RequireSlot(Ssmp, slot.Value);
         if (path == "ui") Ssmp.ConnectViaUi(address, port, username, transport);
         else if (path == "direct") Ssmp.Connect(address, port, username, transport);
         else throw new HarnessException("bad_args", "path must be 'ui' or 'direct'");
@@ -271,7 +287,7 @@ internal sealed class SsmpCommands {
 
         // Without full synchronisation SSMP shows its save slot selection after connecting; pick the slot if given.
         if (slot.HasValue && AtMainMenu()) {
-            yield return PickSlotWhenShown(req, slot.Value, 20f);
+            yield return PickSlotWhenShown(req, slot.Value, 20f, newGame);
         }
 
         var result = Ssmp.Status();
@@ -296,6 +312,7 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
+        if (slot.HasValue) HiddenSlots.RequireSlot(Ssmp, slot.Value);
         var fullSync = req.Bool("fullSync");
         if (fullSync.HasValue) Ssmp.SetFullSync(fullSync.Value);
 

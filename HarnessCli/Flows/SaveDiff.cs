@@ -1,3 +1,4 @@
+using SSMPTestHarness.Shared;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -127,7 +128,7 @@ internal sealed class SaveDiff(IHarnessBackend backend, IReadOnlyDictionary<stri
 
     public async Task<int> Run() {
         if (string.IsNullOrEmpty(instance)) throw new CliError("save-diff needs an instance (--instance pc-a): the files are read through its plugin");
-        if (!int.TryParse(Var("slot"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var slot) || slot is < 1 or > 4) throw new CliError("save-diff needs --var slot=1..4");
+        if (!int.TryParse(Var("slot"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var slot) || !SaveSnapshotPolicy.IsSlotNumber(slot)) throw new CliError("save-diff needs --var slot=1..4 (hidden test slots 5/6 while the multiplayer folder is active)");
         var slotA = int.TryParse(Var("slotA"), out var sa) ? sa : slot;
         var slotB = int.TryParse(Var("slotB"), out var sb) ? sb : slot;
         var a = ParseSource(Var("a", "current"), slotA);

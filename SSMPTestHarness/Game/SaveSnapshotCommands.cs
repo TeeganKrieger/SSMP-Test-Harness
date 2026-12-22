@@ -22,7 +22,7 @@ namespace SSMPTestHarness.Game;
 /// Safety, all enforced here (no override flag, no arg can widen them):
 /// * only SSMP's multiplayer save folder (`&lt;default save dir&gt;/ssmp`) is read or written: refused when SSMP cannot resolve it, when it is not the `ssmp` subfolder of the default
 ///   save folder or equals / contains it (the save/read pattern); the snapshot folder must lie outside both save folders;
-/// * restore only at the main menu, not connected / hosting, no save running, only for the slots named in the call (required, 1..4, no default), only slots the snapshot holds;
+/// * restore only at the main menu, not connected / hosting, no save running, only for the slots named in the call (required, 1..4, hidden 5/6 while the multiplayer folder is active, no default), only slots the snapshot holds;
 /// * before anything is overwritten the current files of those slots are copied to a pre-restore backup (itself a normal snapshot named pre-restore-STAMP-NAME);
 ///   writes go to a temp file next to the target (hash-checked) and are swapped in with File.Replace / File.Move, then hash-checked again;
 /// * a snapshot is never deleted or overwritten: an existing name is refused (replace=true moves the old one to replaced/ instead); the temp folder of a failed snapshot is the only thing removed;
@@ -39,19 +39,20 @@ internal sealed class SaveSnapshotCommands {
     public void Register(CommandDispatcher d) {
         d.Register("save/snapshot",
             "Copy the multiplayer slot files byte for byte to a snapshot folder outside the save folders (user{N}.dat, its .bak backups, version backups and Restore_Points{N}), sha256 checked before and after. " +
-            "Args: name (required; letters, digits . _ -), slots? ([1..4]; default: every slot that has a user{N}.dat), replace=false (an existing name is refused; replace=true moves the old snapshot to replaced/, nothing is ever deleted). " +
+            "Args: name (required; letters, digits . _ -), slots? ([1..4], hidden 5/6 while the multiplayer folder is active (ssmp/open-menu); default: every slot that has a user{N}.dat), replace=false (an existing name is refused; replace=true moves the old snapshot to replaced/, nothing is ever deleted). " +
             "Only SSMP's multiplayer save folder is read (refused when it cannot be resolved or equals the default folder). Works in game too (the game replaces slot files atomically). " +
             "Result: name, dir, slots {N: [{path, size, sha256, sha256Copy, sourceUnchanged}]}, emptySlots, files, bytes. Snapshot folder: config Saves.SnapshotDirectory / env SSMP_HARNESS_SNAPSHOT_DIR, default %LOCALAPPDATA%/ssmp-harness/save-snapshots.",
             Snapshot);
         d.Register("save/restore-snapshot",
-            "Put a snapshot's slot files back (byte for byte). Args: name (required), slots (REQUIRED list, e.g. [3,4]; slot 0 and anything outside 1..4 refused; only the slots named are touched; each must exist in the snapshot). " +
+            "Put a snapshot's slot files back (byte for byte). Args: name (required), slots (REQUIRED list, e.g. [3,4]; slot 0 and anything outside 1..4 refused (hidden slots 5/6 only while the multiplayer folder is active); only the slots named are touched; each source slot must exist in the snapshot). " +
+            "fromSlots? (one per entry of slots, same order): take slots[i] from the snapshot's slot fromSlots[i], renaming the files; a different source is allowed for targets 5/6 only, e.g. slots=[5,6] fromSlots=[3,4]. " +
             "moveExtra=true (the restore after save/empty-slot or after a new game in the slot): files of the slot that the snapshot does not contain are MOVED to replaced/extra-STAMP-NAME (never deleted), and a slot the snapshot recorded as empty is accepted (its files are moved away). " +
             "Only at the main menu while not connected / hosting and with no save running. Before overwriting, the current files of those slots are copied to a pre-restore backup (a normal snapshot named pre-restore-STAMP-NAME, in the result); " +
             "files are written atomically (temp + replace) and sha256-verified before and after; files of the slot that the snapshot does not contain stay in place (leftInPlace). dryRun=true checks everything and writes nothing. " +
             "Only SSMP's multiplayer save folder is written, never the default folder; no override. Result: name, slots, backup, files [{path, sha256Snapshot, sha256Before, sha256After, ok}], leftInPlace, verified.",
             Restore);
         d.Register("save/empty-slot",
-            "Make multiplayer slots EMPTY so a new game can start in them, without deleting anything. Args: slots (REQUIRED list, e.g. [3,4]; 1..4), allowSlot1=false (slot 1 holds a copy of the 100% save: refused unless allowSlot1=true is given explicitly). " +
+            "Make multiplayer slots EMPTY so a new game can start in them, without deleting anything. Args: slots (REQUIRED list, e.g. [3,4]; 1..4, hidden 5/6 while the multiplayer folder is active), allowSlot1=false (slot 1 holds a copy of the 100% save: refused unless allowSlot1=true is given explicitly). " +
             "Only at the main menu while not connected / hosting and with no save running. Order: (1) a verified snapshot of those slots (pre-empty-STAMP-slotsN, in the result; sha256 checked before and after), " +
             "(2) the slot files (user{N}.dat, .bak, version backups, Restore_Points{N}/) are MOVED, sha256 checked, to replaced/emptied-STAMP-slotsN/files (the primary user{N}.dat last). Only SSMP's multiplayer folder is touched, never the default folder, shared.dat or SSMP's settings. " +
             "save/restore-snapshot name=<snapshot> slots=... moveExtra=true brings it all back byte for byte. dryRun=true lists what would be moved. Result: snapshot, movedTo, slots {N: [{path, sha256}]}, emptiedSlots, alreadyEmpty.",
@@ -174,7 +175,7 @@ internal sealed class SaveSnapshotCommands {
         if (nameErr != null) throw new HarnessException("bad_args", nameErr);
         List<int>? slots = null;
         if (req.Args["slots"] != null && req.Args["slots"]!.Type != JTokenType.Null) {
-            var perr = SaveSnapshotPolicy.CheckSlots(ParseSlots(req.Args["slots"]), out var ordered);
+            var perr = SaveSnapshotPolicy.CheckSlots(ParseSlots(req.Args["slots"]), out var ordered, HiddenSlots.Active(_plugin.Ssmp));
             if (perr != null) throw new HarnessException("bad_args", perr);
             slots = ordered;
         }
@@ -184,7 +185,13 @@ internal sealed class SaveSnapshotCommands {
         FileStream? lockFs = null;
         yield return AcquireLock(f.Root, req, fs => lockFs = fs);
         try {
-            req.Result = TakeSnapshot(f, name!, slots ?? Enumerable.Range(SaveSnapshotPolicy.FirstSlot, SaveSnapshotPolicy.LastSlot).ToList(), slots != null, replace, "snapshot", null);
+            var hidden = HiddenSlots.Active(_plugin.Ssmp); // under the lock: decided for this snapshot
+            req.Result = TakeSnapshot(f, name!, slots ?? Enumerable.Range(SaveSnapshotPolicy.FirstSlot, SaveSnapshotPolicy.LastSlotFor(hidden)).ToList(), slots != null, replace, "snapshot", null);
+            if (slots == null && !hidden) {
+                // say so: "every slot" leaves out hidden slots that hold files
+                var left = Enumerable.Range(SaveSnapshotPolicy.LastSlot + 1, SaveSnapshotPolicy.LastHiddenSlot - SaveSnapshotPolicy.LastSlot).Where(s => SlotFiles(f.Mp, s).Count > 0).ToList();
+                if (left.Count > 0) req.Result["notIncluded"] = new JArray(left);
+            }
         } finally {
             lockFs?.Dispose();
         }
@@ -337,8 +344,11 @@ internal sealed class SaveSnapshotCommands {
         var name = req.Str("name");
         var nameErr = SaveSnapshotPolicy.CheckName(name);
         if (nameErr != null) throw new HarnessException("bad_args", nameErr);
-        var slotErr = SaveSnapshotPolicy.CheckSlots(req.Args["slots"] == null || req.Args["slots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["slots"]), out var slots);
+        var targets = req.Args["slots"] == null || req.Args["slots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["slots"]);
+        var from = req.Args["fromSlots"] == null || req.Args["fromSlots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["fromSlots"]);
+        var slotErr = SaveSnapshotPolicy.CheckRestoreMap(targets, from, HiddenSlots.Active(_plugin.Ssmp), out var pairs);
         if (slotErr != null) throw new HarnessException("bad_args", slotErr);
+        var slots = pairs.Select(p => p.To).ToList();
         var dry = req.Bool("dryRun") ?? false;
         var moveExtra = req.Bool("moveExtra") ?? false;
         var f = ResolveFolders(req.Command, true);
@@ -348,17 +358,19 @@ internal sealed class SaveSnapshotCommands {
         JObject result;
         try {
             RequireMainMenuOffline(req.Command); // again under the lock
-            result = DoRestore(f, name!, slots, dry, moveExtra);
+            if (SaveSnapshotPolicy.CheckRestoreMap(targets, from, HiddenSlots.Active(_plugin.Ssmp), out _) is { } again) throw new HarnessException("bad_args", again);
+            result = DoRestore(f, name!, pairs, dry, moveExtra);
         } finally {
             lockFs?.Dispose();
         }
 
         if (!dry) ClearSlotCaches();
         req.Result = result;
-        _plugin.Events.AddState("save.restore-snapshot", new JObject { ["name"] = name, ["slots"] = result["slots"], ["backup"] = result["backup"], ["verified"] = result["verified"] });
+        _plugin.Events.AddState("save.restore-snapshot", new JObject { ["name"] = name, ["slots"] = result["slots"], ["fromSlots"] = result["fromSlots"], ["backup"] = result["backup"], ["verified"] = result["verified"] });
     }
 
-    private JObject DoRestore(Folders f, string name, List<int> slots, bool dry, bool moveExtra) {
+    private JObject DoRestore(Folders f, string name, List<(int From, int To)> pairs, bool dry, bool moveExtra) {
+        var slots = pairs.Select(p => p.To).ToList();
         var snapDir = Dir(f.Root, "snapshots", name);
         var manifestPath = Path.Combine(snapDir, "manifest.json");
         if (!File.Exists(manifestPath)) throw new HarnessException("snapshot_not_found", $"no snapshot '{name}' in {Path.Combine(f.Root, "snapshots")} (save/snapshots lists them)");
@@ -370,9 +382,10 @@ internal sealed class SaveSnapshotCommands {
         }
 
         var slotObj = manifest["slots"] as JObject ?? throw new HarnessException("snapshot_corrupt", $"manifest of '{name}' has no slots");
-        var inSnapshot = slots.Where(s => slotObj[s.ToString()] is JArray).ToList();
+        var sources = pairs.Select(p => p.From).Distinct().ToList();
+        var inSnapshot = sources.Where(s => slotObj[s.ToString()] is JArray).ToList();
         var recordedEmpty = (manifest["emptySlots"] as JArray)?.Select(t => (int) t).ToList() ?? new List<int>();
-        var missing = SaveSnapshotPolicy.RestoreMissingSlots(slots, inSnapshot, recordedEmpty, moveExtra);
+        var missing = SaveSnapshotPolicy.RestoreMissingSlots(sources, inSnapshot, recordedEmpty, moveExtra);
         if (missing.Count > 0)
             throw new HarnessException("slot_not_in_snapshot", $"snapshot '{name}' holds no slot {string.Join(",", missing)} (it holds {string.Join(",", slotObj.Properties().Select(p => p.Name))}" +
                 $"{(recordedEmpty.Count > 0 ? "; it recorded slot " + string.Join(",", recordedEmpty) + " as empty: restore that with moveExtra=true" : "")}); nothing was changed");
@@ -380,19 +393,20 @@ internal sealed class SaveSnapshotCommands {
         // 1. verify the snapshot files (sha256 before): nothing is written when one is damaged or the manifest names something that is not a slot file
         var filesDir = Path.Combine(snapDir, "files");
         var plan = new List<(int Slot, string Rel, string Source, byte[] Bytes, string Sha, string Target)>();
-        foreach (var slot in slots) {
-            if (slotObj[slot.ToString()] is not JArray slotFiles) continue; // recorded as empty (moveExtra): nothing to write back
+        foreach (var (source0, slot) in pairs) {
+            if (slotObj[source0.ToString()] is not JArray slotFiles) continue; // recorded as empty (moveExtra): nothing to write back
             foreach (var entry in slotFiles.OfType<JObject>()) {
                 var rel = (string?) entry["path"] ?? "";
                 var sha = (string?) entry["sha256"] ?? "";
-                if (!SaveSnapshotPolicy.IsSlotFile(slot, rel)) throw new HarnessException("snapshot_corrupt", $"manifest of '{name}' lists '{rel}' for slot {slot}, which is not a file of that slot");
-                var err = SaveSnapshotPolicy.ResolveInside(filesDir, rel, out var source) ?? SaveSnapshotPolicy.ResolveInside(f.Mp, rel, out var target0);
+                if (!SaveSnapshotPolicy.IsSlotFile(source0, rel)) throw new HarnessException("snapshot_corrupt", $"manifest of '{name}' lists '{rel}' for slot {source0}, which is not a file of that slot");
+                var targetRel = SaveSnapshotPolicy.MapSlotFile(rel, source0, slot);
+                var err = SaveSnapshotPolicy.ResolveInside(filesDir, rel, out var source) ?? SaveSnapshotPolicy.ResolveInside(f.Mp, targetRel, out var target0);
                 if (err != null) throw new HarnessException("snapshot_corrupt", err);
-                SaveSnapshotPolicy.ResolveInside(f.Mp, rel, out var target);
+                SaveSnapshotPolicy.ResolveInside(f.Mp, targetRel, out var target);
                 if (!File.Exists(source)) throw new HarnessException("snapshot_corrupt", $"snapshot file {source} is missing");
                 var bytes = File.ReadAllBytes(source);
                 if (Sha(bytes) != sha) throw new HarnessException("snapshot_corrupt", $"snapshot file {rel} does not match its recorded sha256: the snapshot is damaged, nothing was changed");
-                plan.Add((slot, rel, source, bytes, sha, target));
+                plan.Add((slot, targetRel, source, bytes, sha, target));
             }
         }
 
@@ -407,7 +421,7 @@ internal sealed class SaveSnapshotCommands {
             leftInPlace = new JArray(); // moved away below (or listed by a dry run), not left
         }
 
-        var result = new JObject { ["name"] = name, ["slots"] = new JArray(slots), ["dryRun"] = dry, ["leftInPlace"] = leftInPlace, ["snapshotDir"] = snapDir, ["moveExtra"] = moveExtra };
+        var result = new JObject { ["name"] = name, ["slots"] = new JArray(slots), ["fromSlots"] = new JArray(pairs.Select(p => p.From)), ["dryRun"] = dry, ["leftInPlace"] = leftInPlace, ["snapshotDir"] = snapDir, ["moveExtra"] = moveExtra };
         if (dry) {
             if (moveExtra) result["wouldMoveAway"] = new JArray(extraRels.Select(x => (object) x.Rel).ToArray());
             result["files"] = new JArray(plan.Select(p => new JObject { ["slot"] = p.Slot, ["path"] = p.Rel, ["sha256Snapshot"] = p.Sha, ["exists"] = File.Exists(p.Target) }));
@@ -466,7 +480,7 @@ internal sealed class SaveSnapshotCommands {
     // Empty slots ---------------------------------------------------------------------------------------------------------------------
 
     private IEnumerator EmptySlot(CommandRequest req) {
-        var slotErr = SaveSnapshotPolicy.CheckEmptySlots(req.Args["slots"] == null || req.Args["slots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["slots"]), req.Bool("allowSlot1") ?? false, out var slots);
+        var slotErr = SaveSnapshotPolicy.CheckEmptySlots(req.Args["slots"] == null || req.Args["slots"]!.Type == JTokenType.Null ? null : ParseSlots(req.Args["slots"]), req.Bool("allowSlot1") ?? false, out var slots, HiddenSlots.Active(_plugin.Ssmp));
         if (slotErr != null) throw new HarnessException("bad_args", slotErr);
         var dry = req.Bool("dryRun") ?? false;
         var f = ResolveFolders(req.Command, true);
