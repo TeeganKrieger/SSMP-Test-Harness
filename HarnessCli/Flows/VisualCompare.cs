@@ -108,6 +108,8 @@ internal sealed class VisualResult {
     public int Unsure;
     /// <summary>Why the pictures of compared pairs were not compared.</summary>
     public SortedDictionary<string, int> NoImage = new(StringComparer.Ordinal);
+    /// <summary>Client camera minus host camera where the pictures were not compared for it.</summary>
+    public List<(double x, double y)> CameraGaps = new();
 }
 
 internal static class VisualCompare {
@@ -247,8 +249,9 @@ internal static class VisualCompare {
             var bad = BadTiles(cells, i, best, cfg);
             if (bad == null) {
                 Count(res.NoImage, s.img == null || b[best].img == null ? "no picture recorded"
-                    : !SameView(s, b[best], cfg) ? $"the cameras are not at the same place (host {F(s.camX)}, {F(s.camY)}; client {F(b[best].camX)}, {F(b[best].camY)})"
+                    : !SameView(s, b[best], cfg) ? "the cameras are not at the same place"
                     : "a picture could not be read");
+                if (!SameView(s, b[best], cfg)) res.CameraGaps.Add((b[best].camX - s.camX, b[best].camY - s.camY));
                 continue;
             }
             res.ImageCompared++;

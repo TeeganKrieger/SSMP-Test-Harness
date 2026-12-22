@@ -213,29 +213,31 @@ internal static class VisualCheck {
         Table("Scenery differences", res.Findings.Where(f => (f.Explainer ?? f).Scenery).ToList());
         Table("Ignored", res.Ignored);
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
-        Console.WriteLine($"visual-check: {res.Findings.Count(f => f.Explainer == null)} difference(s), {res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} pair(s) compared. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var w in warnings) Console.WriteLine(w);
+        var counts = $"{res.Findings.Count(f => f.Explainer == null)} difference(s), {res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} of {res.SamplesA} pair(s) compared";
+        Console.WriteLine($"visual-check: {(warnings.Count > 0 ? "NOT A FULL CHECK (see the last line): " : "")}{counts}. Report: {Path.Combine(outDir, "summary.md")}");
         foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {(f.Explainer != null ? "  explains: " : "")}{f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Times > 1 ? $" in {f.Times} times" : "")}{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
-        foreach (var w in warnings) Console.WriteLine($"visual-check: {w}");
+        if (warnings.Count > 0) Console.WriteLine($"visual-check: {string.Join(" ", warnings)} [{counts}]");
         return 0;
     }
 
     /// <summary>What keeps a result from meaning "no differences": too few pairs compared, or the pictures never.</summary>
     internal static List<string> Warnings(VisualResult res, VisualConfig cfg) {
         static string Main(SortedDictionary<string, int> why) => string.Join("; ", why.OrderByDescending(k => k.Value).Take(2).Select(k => $"{k.Value} x {k.Key}"));
+        static string Median(IEnumerable<double> v) => Hx.F(v.OrderBy(x => x).ElementAt(v.Count() / 2));
         var res2 = new List<string>();
         if (res.Compared == 0 || res.Compared < cfg.MinCompared * res.SamplesA)
             res2.Add($"INCOMPLETE: only {res.Compared} of {res.SamplesA} pairs compared ({(res.SamplesA > 0 ? 100 * res.Compared / res.SamplesA : 0)}%); "
                      + $"finding nothing does not mean there is nothing. Not compared: {(res.Skipped.Count > 0 ? Main(res.Skipped) : "no samples")}.");
         if (res.ImageCompared == 0)
-            res2.Add($"PICTURES NOT COMPARED: {(res.NoImage.Count > 0 ? Main(res.NoImage) : "no pair was compared")}.");
+            res2.Add($"PICTURES NOT COMPARED: {(res.NoImage.Count > 0 ? Main(res.NoImage) : "no pair was compared")}"
+                     + (res.CameraGaps.Count > 0 ? $" (client camera minus host camera, typically x {Median(res.CameraGaps.Select(g => g.x))}, y {Median(res.CameraGaps.Select(g => g.y))})" : "") + ".");
         return res2;
     }
 
-    /// <summary>Unexplained picture differences first, then by importance; each explained one right under its cause.</summary>
+    /// <summary>Unexplained picture differences first, then repeated one-sided or out-of-step things, then by importance; each explained one right under its cause.</summary>
     private static List<VisualFinding> Ordered(List<VisualFinding> list) {
         var res = new List<VisualFinding>();
-        foreach (var f in list.Where(f => f.Explainer == null).OrderBy(f => f.Kind != "unexplained").ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs)) {
+        foreach (var f in list.Where(f => f.Explainer == null).OrderBy(f => f.Kind != "unexplained").ThenBy(f => f.Kind is not ("one-sided" or "out-of-step")).ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs)) {
             res.Add(f);
             res.AddRange(list.Where(p => p.Explainer == f));
         }
