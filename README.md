@@ -841,6 +841,20 @@ children, the hero apart from the settings above), static and private C# fields,
 mixer computes, audio volumes, and a mixer snapshot set before the plugin started. A walk takes many frames, so a snapshot is not one instant. Something that alternates with a
 period of the gap can look constant.
 
+## Memory over a long session (`harness memory-loop`)
+
+```
+harness memory-loop --host pc-a --client pc-a-2 [--rooms A,B/gate,C] [--rounds 5] [--fixed Bay_01] [--dwell 5] [--settle 3] [--out DIR]
+```
+
+`perf/memory` (one game, `harness call pc-a perf/memory`; `collect=false` to skip the collection) runs `GC.Collect` and `Resources.UnloadUnusedAssets` first, which
+hitches the game, and reads managed, Mono and Unity memory, how many objects of the usual leaking kinds are loaded, the most frequent GameObject and Material names
+and the harness's own buffers. `memory-loop` reads it in one fixed room, walks both games (host first) through rooms with enemies and reads it there again after each
+round. `summary.md` has one table per game; "rises every round" counts from the first round on, because the first visit fills caches. Readings: `memory.jsonl`.
+While it runs, save writes are blocked (`save/block`) and god mode is on; rooms, god mode and saving are put back at the end, also after Ctrl+C. After a hard kill:
+`save/block on=false` and `hero/godmode on=false`. No boss is started (`noRecipes`). The harness has no switch for its event buffer (20000 events at most, config
+`Events.EventBufferSize`); its count and text size are in the table.
+
 ## Fights step by step (`harness fight-batch`) and the ledger
 
 ```

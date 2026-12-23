@@ -93,6 +93,8 @@ public static class Program {
               late-entry per boss with boss-restore after each, one summary table; the same --out again goes on where it stopped.
           harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed] [--ledger --by X]
               Each boss's fight step by step (start, fight, damage, death, takeover, kills, re-entry): PASS/FAIL/NOT TESTED.
+          harness memory-loop --host INSTANCE --client INSTANCE [--rooms A,B/gate,C] [--rounds 5] [--fixed Bay_01] [--dwell 5] [--settle 3] [--out DIR]
+              Walk both games through rooms with enemies and read perf/memory (after a collection) in the same room after each round; lists what keeps rising.
           harness fight-batch|late-batch --stop --host INSTANCE
               Ask that host's running batch to end once its current boss is put back (never pkill: it hits other runs).
           harness selftest
@@ -142,6 +144,7 @@ public static class Program {
                 "late-entry" => await Flows.RoomDiff.LateEntry(args),
                 "late-batch" => await Flows.LateBatch.Command(args),
                 "fight-batch" => await Flows.FightBatch.Command(args),
+                "memory-loop" => await Flows.MemoryLoop.Command(args),
                 "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
                 "saves" => await Saves(args),
