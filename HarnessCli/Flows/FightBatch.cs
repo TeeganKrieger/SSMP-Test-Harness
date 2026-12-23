@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using HarnessCli.Client;
 using SSMPTestHarness.Shared;
 using static HarnessCli.Flows.FightRules;
@@ -14,7 +15,8 @@ namespace HarnessCli.Flows;
 /// </summary>
 internal static class FightBatch {
     private const string Usage = "usage: harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,ID,... [--out DIR (again: resume)] [--retry-failed] " +
-                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]]";
+                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]]\n" +
+                                 "       harness fight-batch --recheck DIR [--out FILE] [--track track.py]   (what the still-boss rules change in an earlier run; writes nothing)";
     private const int Damaging = 5, DamageWindowMs = 30000;
 
     internal static readonly string[] Columns = ["start", "fight", "damage", "death", "takeover", "killhost", "exithost", "killclient", "exitclient", "room", "reward"];
@@ -44,6 +46,7 @@ internal static class FightBatch {
     internal sealed class CouldNotRun(string message) : Exception(message);
 
     public static async Task<int> Command(Args a) {
+        if (a.Option("recheck") is { } old) return await FightRecheck.Run(old, a);
         var host = a.Option("host") ?? throw new UsageException(Usage);
         var client = a.Option("client") ?? throw new UsageException(Usage);
         var list = a.Option("bosses") ?? throw new UsageException(Usage);
@@ -77,7 +80,7 @@ internal static class FightBatch {
 
         var rows = await Batch<Row>.Run(bosses, dir, "summary.json", a.Flag("retry-failed"), RunOne,
             boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)), r => "# Fights, all bosses\n\n" + Table(r),
-            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))), baseline.Drain);
+            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss), host, client)), baseline.Drain);
         Console.WriteLine();
         Console.Write(Table(rows));
         Console.WriteLine($"fight-batch: {Path.Combine(dir, "summary.md")}");
@@ -107,7 +110,7 @@ internal static class FightBatch {
     }
 
     /// <summary>PASS is ok, or partly when only part was seen or the start was forced; FAIL is broken; NOT TESTED is not written (it would wipe what others saw).</summary>
-    internal static List<BossLedger.Entry> LedgerEntries(Row row, string dir) => Columns
+    internal static List<BossLedger.Entry> LedgerEntries(Row row, string dir, string? host = null, string? client = null) => Columns
         // the ledger has no check of its own for leaving the room: a player stuck after a kill makes that kill broken
         .Where(c => !c.StartsWith("exit", StringComparison.Ordinal))
         .Select(c => (c, exit: row.Steps.GetValueOrDefault(c.Replace("kill", "exit"))))
@@ -115,9 +118,19 @@ internal static class FightBatch {
         .Where(x => x.s != null && x.s.Status != NotTested)
         .Select(x => {
             var (c, s) = (x.c, x.s!);
-            return new BossLedger.Entry(c, s.Status == Fail ? "broken" : s.Partial ? "partly" : "ok", char.ToUpperInvariant(s.Note.FirstOrDefault(' ')) + s.Note[Math.Min(1, s.Note.Length)..],
+            var note = LedgerNote(s.Note, host, client);
+            return new BossLedger.Entry(c, s.Status == Fail ? "broken" : s.Partial ? "partly" : "ok", note,
                 Path.Combine(dir, "steps.json"), s.Status == Pass && s.Partial);
         }).ToList();
+
+    /// <summary>A step's note as a reader of the ledger can follow it: "host" and "client" for the instance names.</summary>
+    internal static string LedgerNote(string note, string? host, string? client) {
+        foreach (var (name, role) in new[] { (host, "host"), (client, "client") })
+            if (!string.IsNullOrEmpty(name)) note = Regex.Replace(note, $@"(?<![\w-]){Regex.Escape(name)}(?![\w-])", role);
+        note = Regex.Replace(note, @"^(host|client) dies and returns, boss health (\d+) to \2 on both; (host|client) dies and returns, boss health (\d+) to \4 on both$",
+            "host and client each die and return; the boss keeps its health on both");
+        return note.Length == 0 ? note : char.ToUpperInvariant(note[0]) + note[1..];
+    }
 
     /// <summary>The vars of the flows for one boss: those of `gen-plan boss-matrix`.</summary>
     internal sealed class BossPlan {
@@ -427,18 +440,40 @@ internal static class FightBatch {
                 return _steps;
             }
 
+            string? asleep = null;
             await Step("fight", async () => {
                 await EnsureFight();
                 await God(p.Host, true);
                 await God(p.Client, true);
-                var samples = new List<(Side, Side)>();
-                for (var i = 0; i < 10; i++) {
-                    samples.Add(await LookBoth($"watch {i}"));
-                    await Sleep(2);
+                async Task<List<(Side, Side)>> Samples() {
+                    var samples = new List<(Side, Side)>();
+                    for (var i = 0; i < 10; i++) {
+                        samples.Add(await LookBoth($"watch {i}"));
+                        await Sleep(2);
+                    }
+
+                    return samples;
                 }
 
-                return Fight(samples);
+                var samples = await Samples();
+                if (StillState(samples.Select(s => Real(s.Item1, s.Item2)).ToList()) is not { } state) return Fight(samples);
+                Note($"the boss stands still (state '{state}'): trying to wake it");
+                var (woke, forced) = await Wake();
+                if (woke != null) {
+                    asleep = woke;
+                    return NeverWoke(woke);
+                }
+
+                if (forced && _steps["start"] is { Status: Pass } start) (start.Note, start.Partial) = ("forced start (the boss slept until sent events), boss on both", true);
+                return Fight(await Samples());
             });
+            // a boss that never fought: nothing that was or would be seen of it counts
+            if (asleep != null) {
+                foreach (var name in Columns) _steps[name] = NeverWoke(asleep);
+                File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(_steps, new JsonSerializerOptions { WriteIndented = true }));
+                return _steps;
+            }
+
             await Step("damage", async () => Both(await Hits(p.Host), await Hits(p.Client)));
             await Step("death", async () => Both(await Guarded(() => Death(p.Client, p.Host)), await Guarded(() => Death(p.Host, p.Client))));
             await Step("takeover", Takeover);
@@ -464,10 +499,62 @@ internal static class FightBatch {
                 if (!await restore()) throw new CouldNotRun("the boss could not be put back");
                 if (!(await StartFight()).fighting) return Skip("the fight did not start a second time");
                 await InArena();
+                // this second fight must be awake by itself or be woken, like the first
+                if (await Still("second fight") != null && (await Wake()).state is { } state) return NeverWoke(state);
                 return await Kill("client");
             });
             await Step("exitclient", () => Leave("killclient"));
             return _steps;
+        }
+
+        /// <summary>Looks at the boss as its scene host runs it until it moves, at most <see cref="StillSeconds"/>. The state it stands still in, else null.</summary>
+        private async Task<string?> Still(string label, int seconds = StillSeconds) {
+            var samples = new List<Boss>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true) {
+                var (h, c) = await LookBoth($"{label}: still?");
+                samples.Add(Real(h, c));
+                if (samples.Count > 1 && !Frozen(samples)) return null;
+                if (clock.Elapsed.TotalSeconds >= seconds && samples.Count >= 3) return StillState(samples);
+                await Sleep(1.5);
+            }
+        }
+
+        /// <summary>
+        /// A sleeping boss: both heroes walk past it from both sides, then the start events its state machines wait for are sent. state: what it still stands still
+        /// in (null: awake); forced: events were sent.
+        /// </summary>
+        private async Task<(string? state, bool forced)> Wake() {
+            var (h, c) = await LookBoth("waking");
+            var at = Real(h, c).X;
+            foreach (var offset in new[] { -8.0, 8.0, 0.0 })
+                await Task.WhenAll(new[] { p.Host, p.Client }.Select(inst =>
+                    Hx.Call(backend, inst, "hero/goto", new JsonObject { ["x"] = Math.Round(at + offset, 1), ["failIfNotReached"] = false, ["stuckAction"] = "drop" }, 10000)));
+            var state = await Still("after walking");
+            if (state == null) return (null, false);
+
+            (h, c) = await LookBoth("waking");
+            var runner = c.SceneHost && !h.SceneHost ? p.Client : p.Host;
+            var match = $"Battle Scene|Boss Scene|{Regex.Escape(p.BossName)}";
+            var tried = new HashSet<string>();
+            var forced = false;
+            for (var round = 0; round < 3 && state != null; round++) {
+                var list = await Hx.Call(backend, runner, "fsm/list", new JsonObject { ["match"] = match, ["includeInactive"] = false }, 15000);
+                var candidates = Engage.Candidates(Hx.R(list)?["fsms"] as JsonArray ?? [], p.BossName, tried).Take(4).ToList();
+                if (candidates.Count == 0) break;
+                foreach (var x in candidates) {
+                    tried.Add($"{x.Path}|{x.Fsm}|{x.State}|{x.Event}");
+                    var sent = await Hx.Call(backend, runner, "fsm/send", new JsonObject { ["path"] = x.Path, ["fsm"] = x.Fsm, ["event"] = x.Event }, 15000);
+                    if (!Hx.Ok(sent)) continue;
+                    forced = true;
+                    Note($"sent '{x.Event}' to {x.Path} [{x.Fsm}]");
+                    state = await Still("after the event", 5);
+                    if (state == null) break;
+                }
+            }
+
+            // a short look after an event is not proof that it sleeps
+            return (state == null ? null : await Still("after waking"), forced);
         }
 
         private async Task<Step> Guarded(Func<Task<Step>> run) {
@@ -501,6 +588,7 @@ internal static class FightBatch {
         private async Task<Step> Death(string victim, string other) {
             await EnsureFight();
             await God(other, true);
+            if (await Still($"before {victim} dies") is { } before) return Skip($"the boss already stood still before {victim} died (state '{before}')");
             var (h, c) = await LookBoth($"before {victim} dies");
             var hp = (victim == p.Host ? c : h).Boss.Hp;
             await God(victim, false);
@@ -522,8 +610,19 @@ internal static class FightBatch {
             }
 
             var respawned = false;
+            string? stillAway = null, stillAfter = null;
             if (died) {
-                var r = await Hx.Call(backend, victim, "hero/respawn-wait", new JsonObject(), 60000);
+                var waiting = Hx.Call(backend, victim, "hero/respawn-wait", new JsonObject(), 60000);
+                // the boss meanwhile, on the game that stayed
+                var away = new List<Boss>();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!waiting.IsCompleted) {
+                    away.Add((await Look(other)).Boss);
+                    await Task.WhenAny(waiting, Sleep(1.5));
+                }
+
+                if (clock.Elapsed.TotalSeconds >= StillSeconds) stillAway = StillState(away);
+                var r = await waiting;
                 respawned = Hx.Ok(r);
                 if (!respawned && (string?) r["error"]?["code"] is "transport" or "unknown_command") throw new CouldNotRun($"hero/respawn-wait on {victim}: {Hx.Err(r)}");
                 Note($"{victim} died; respawned: {respawned}{(respawned ? "" : " " + Hx.Err(r))}");
@@ -540,9 +639,10 @@ internal static class FightBatch {
                 (h, c) = await LookBoth($"{victim} back");
                 (after, stayed) = victim == p.Host ? (h, c) : (c, h);
                 doors = await ArenaDiffs(false);
+                if (after.Boss.Alive && stayed.Boss.Alive) stillAfter = await Still($"{victim} back");
             }
 
-            return FightRules.Death(victim, hp, died, respawned, after, stayed, doors);
+            return FightRules.Death(victim, hp, died, respawned, after, stayed, doors, stillAway, stillAfter);
         }
 
         private async Task<double?> Traffic(string inst) => Hx.Num((await Ask(inst, "perf"))["net"]?["entityOut"]);
@@ -551,6 +651,7 @@ internal static class FightBatch {
             await EnsureFight();
             await God(p.Host, true);
             await God(p.Client, true);
+            if (await Still("before the host leaves") is { } standing) return Skip($"the boss stood still before the host left (state '{standing}')");
             var (h, c) = await LookBoth("before the host change");
             if (h.SceneHost == c.SceneHost) return h.SceneHost ? Bad("both games run the boss") : Bad("neither game runs the boss");
             var (leaver, stayer) = h.SceneHost ? (p.Host, p.Client) : (p.Client, p.Host);

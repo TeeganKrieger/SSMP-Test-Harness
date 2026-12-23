@@ -34,6 +34,7 @@ internal static class FightSelfTest {
         ArenaBox();
         Leaving();
         Stopping();
+        Asleep();
         return _failures;
     }
 
@@ -271,6 +272,57 @@ internal static class FightSelfTest {
             FlowContext.Ct = outer;
             Directory.Delete(dir, true);
         }
+    }
+
+    /// <summary>The runs of 2026-12-23 where a boss that did not fight got PASS.</summary>
+    private static void Asleep() {
+        var dormant = B(x: 46, state: "Dormant");
+        Check(StillState([dormant, dormant, dormant]) == "Dormant" && StillState([dormant with { State = "" }, dormant, dormant]) == "Dormant" &&
+              StillState([dormant, dormant, B(x: 47, state: "Dormant")]) == null && StillState([dormant, dormant]) == null &&
+              StillState([B(state: "Summon"), B(state: "Summon"), B(state: "Dive")]) == null, "still: same place and state; a resting boss that goes on is not");
+        var watch = Enumerable.Range(0, 10).Select(_ => (H(dormant), C(dormant with { State = "" }))).ToList();
+        Check(Fight(watch) is { Status: NotTested, Note: "boss never woke (stood in state 'Dormant')" }, "still: a sleeping boss never woke");
+        var stuck = Death("a", 500, true, true, H(), C(), None, null, "Hornet Dead");
+        Check(stuck.Status == Fail && stuck.Note.Contains("'Hornet Dead'") && Death("a", 500, true, true, H(), C(), None, "Suck", null).Status == Fail &&
+              Death("a", 500, true, true, H(), C(), None).Status == Pass, "still: a boss that stands still after a death and return fails that death");
+
+        Check(FightBatch.LedgerNote("pc-a-5's hits count on both; pc-a-6's hits count on both", "pc-a-5", "pc-a-6") == "Host's hits count on both; client's hits count on both" &&
+              FightBatch.LedgerNote("pc-a-6 dies and returns, boss health 532 to 532 on both; pc-a-5 dies and returns, boss health 9 to 9 on both", "pc-a-5", "pc-a-6") ==
+              "Host and client each die and return; the boss keeps its health on both" && FightBatch.LedgerNote("killed by pc-a-5", "pc-a", "pc-a-2") == "Killed by pc-a-5",
+            "ledger notes: host and client in plain words");
+        var cut = BossLedger.Plain("Stuck: client could not leave within 60 s; client at (12.5,4), in control, closed gates: Battle Scene/Gate One, Battle Scene/Gate Two");
+        Check(cut.Length <= 110 && !cut.EndsWith("...") && cut.EndsWith("in control"), "ledger notes: a long note loses whole parts: " + cut);
+
+        string Line(int second, string label, Boss host, Boss client) =>
+            $"00:{second / 60:00}:{second % 60:00} {label}: {System.Text.Json.JsonSerializer.Serialize(new[] { S("pc-a-5", host, true), S("pc-a-6", client) })}";
+        Step Seen(Step step, params string[] evidence) {
+            step.Evidence = evidence.ToList();
+            return step;
+        }
+
+        Dictionary<string, Step> Run(bool sleeps, bool stuckAfterDeath) {
+            var looks = Enumerable.Range(0, 10).Select(i => Line(i * 2, $"watch {i}", sleeps ? dormant : B(x: 10 + i), sleeps ? dormant : B(x: 10 + i))).ToArray();
+            var gone = B(x: 72.7, state: "Hornet Dead");
+            var alone = Enumerable.Range(0, 8).Select(i => $"00:01:{10 + i * 3:00} pc-a-5 alone: hp 645, {(stuckAfterDeath ? "Hornet Dead at 72.7,5" : "Charge Antic 2 at 30.8,12.9")}").ToArray();
+            var rest = stuckAfterDeath ? gone : B(x: 40);
+            return new() {
+                ["start"] = Seen(Ok("starts by itself", true), looks[..1]), ["fight"] = Seen(sleeps ? Skip("the boss did nothing") : Ok("position", true), looks),
+                ["death"] = Seen(Ok("dies and returns"), Line(30, "before pc-a-6 dies", B(x: 3), B(x: 3)), Line(40, "pc-a-6 back", B(x: 9), B(x: 9)),
+                    Line(50, "before pc-a-5 dies", B(x: 20), B(x: 20)), Line(60, "pc-a-5 back", rest, rest)),
+                ["takeover"] = Seen(Bad("the boss stands still after the host left"), new[] { Line(64, "before the host change", rest, rest) }.Concat(alone).ToArray()),
+                ["killhost"] = Ok("killed by pc-a-5"), ["killclient"] = Ok("killed by pc-a-6")
+            };
+        }
+
+        var slept = FightRecheck.Apply(Run(true, false));
+        Check(FightRecheck.Names(Run(true, false)) is ("pc-a-5", "pc-a-6") && slept.Values.All(x => x.Status == NotTested && x.Note.Contains("'Dormant'")) &&
+              FightBatch.LedgerEntries(new FightBatch.Row { Steps = slept }, "/x").Count == 0, "recheck: a boss asleep in the fight watch: nothing of the run counts");
+        var groal = FightRecheck.Apply(Run(false, true));
+        Check(groal["death"] is { Status: Fail } d && d.Note.Contains("after pc-a-5 died") && d.Note.Contains("Hornet Dead") && groal["takeover"].Status == NotTested &&
+              groal["fight"].Status == Pass, "recheck: a boss that stops after a death fails the death, not the takeover");
+        var moorwing = FightRecheck.Apply(Run(false, false));
+        Check(moorwing["death"].Status == Pass && moorwing["takeover"] is { Status: Fail } t && t.Note.EndsWith("(state 'Charge Antic 2')"),
+            "recheck: a boss that stops only when the host leaves stays a takeover fault, with its state");
     }
 
     private sealed class Failing : HarnessCli.Client.IHarnessBackend {

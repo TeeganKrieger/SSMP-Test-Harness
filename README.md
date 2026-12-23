@@ -853,6 +853,11 @@ Per boss, with `boss-restore` between the fights; options, resume (`--out` again
 | room | leave and re-enter: no boss, no shut doors (only when the defeat flag is set) |
 | reward | defeat flag on both; `rewardFlags` of bosses.json when a boss has them (none has yet) |
 
+**A boss that stands still** (same place and state for about 15 s; resting, hiding and summoning end before that) is not fighting. In the fight watch: both heroes walk past it, then its
+start events are sent; still asleep = every step NOT TESTED ("boss never woke"), nothing into the ledger; the second fight (killclient) is checked the same way. A boss that stops
+while a player is dead or after the return = that death FAIL; one that already stands still before the host leaves = takeover NOT TESTED. `harness fight-batch --recheck DIR
+[--out FILE]` applies this to an earlier run's `steps.json` and lists the ledger entries that would change (writes nothing).
+
 **Gates, arena, stopping.** A scene is entered by a gate it has: `bosses.json` names one, the real list is read from the loaded scene (`scene/map`), a side gate wins over a top or
 missing one, and a load that failed is not repeated with the same gate (`/unstick` first). A step counts only when both players stand inside the arena; an impossible box (the boss
 waiting above the ceiling) is refused and the battle gates are used. With `all`, bosses with an open softlock (crustking, nyleth, karmelita-memory, widow) are skipped; named, they run.

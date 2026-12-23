@@ -61,11 +61,27 @@ internal static class FightRules {
                 return Bad($"boss health differs: {both[i].host.Boss.Hp} and {both[i].client.Boss.Hp}");
         // the copy's state machines are off: what it does shows on the scene host
         var real = both.Select(s => s.host.SceneHost ? s.host.Boss : s.client.Boss).ToList();
-        if (Frozen(real)) return Skip("the boss did nothing while watched (not fighting)");
+        if (StillState(real) is { } state) return NeverWoke(state);
         return Ok($"position within {Hx.F(gaps.Max())} units, same health; attack animations not checked", true);
     }
 
-    public static bool Frozen(IReadOnlyList<Boss> samples) => samples.Select(b => (b.State, Math.Round(b.X, 1), Math.Round(b.Y, 1))).Distinct().Count() <= 1;
+    /// <summary>A boss may rest, hide or summon in one state for a while: only this long without a change counts as standing still.</summary>
+    public const int StillSeconds = 15;
+
+    /// <summary>Same place and same state in every look. A copy shows no state, so a look without one says nothing about it.</summary>
+    public static bool Frozen(IReadOnlyList<Boss> samples) =>
+        samples.Select(b => (Math.Round(b.X, 1), Math.Round(b.Y, 1))).Distinct().Count() <= 1 && samples.Select(b => b.State).Where(s => s.Length > 0).Distinct().Count() <= 1;
+
+    /// <summary>The state a living boss stands still in; null when it moves, or there is not enough to say so.</summary>
+    public static string? StillState(IReadOnlyList<Boss> samples) =>
+        samples.Count < 3 || samples.Any(b => !b.Alive) || !Frozen(samples) ? null : samples.Select(b => b.State).LastOrDefault(s => s.Length > 0) ?? "unknown";
+
+    /// <summary>The boss as it is run: that of the scene host.</summary>
+    public static Boss Real(Side host, Side client) => host.SceneHost || !client.SceneHost ? host.Boss : client.Boss;
+
+    public static Step NeverWoke(string state) => Skip($"boss never woke (stood in state '{state}')");
+
+    public static string StoodStill(string when, string state) => $"{when} the boss stands still (state '{state}')";
 
     /// <summary>One player's hits: health before and after on both games.</summary>
     public static Step Damage(string hitter, Side hostBefore, Side clientBefore, Side hostAfter, Side clientAfter, bool everVulnerable) {
@@ -82,7 +98,9 @@ internal static class FightRules {
 
     private static bool WasReset(int before, Boss now) => now.InitHp > 0 && before < now.InitHp * 0.9 && now.Hp >= now.InitHp;
 
-    public static Step Death(string victim, int hpBefore, bool died, bool respawned, Side after, Side other, IReadOnlyList<string> doors) {
+    /// <param name="stillAway">State the boss stood in for the whole time the victim was away, else null.</param>
+    /// <param name="stillAfter">State the boss stands still in since the victim is back, else null. It was moving before the death.</param>
+    public static Step Death(string victim, int hpBefore, bool died, bool respawned, Side after, Side other, IReadOnlyList<string> doors, string? stillAway = null, string? stillAfter = null) {
         if (!died) return Skip($"could not get {victim} killed");
         // the other death modes of the mod keep the player in the room, hidden
         if (!respawned && !after.Dead && after.Scene == other.Scene) return Skip($"{victim} stayed in the room after dying (spectating? this check expects normal mode)");
@@ -91,6 +109,8 @@ internal static class FightRules {
         if (!after.Boss.Alive || !other.Boss.Alive) return Bad($"after {victim} died and returned, the boss is gone on {(after.Boss.Alive ? other : after).Name}");
         if (after.Boss.Hp != other.Boss.Hp) return Bad($"after {victim}'s death boss health differs: {after.Boss.Hp} and {other.Boss.Hp}");
         if (WasReset(hpBefore, other.Boss)) return Bad($"boss health reset after {victim} died ({hpBefore} to {other.Boss.Hp})");
+        if (stillAfter != null) return Bad(StoodStill($"after {victim} died and returned", stillAfter));
+        if (stillAway != null) return Bad(StoodStill($"while {victim} was dead", stillAway));
         if (Unwell(after) is { } w) return Bad("after returning " + w);
         if (doors.Count > 0) return Bad($"doors differ after {victim} returned");
         return Ok($"{victim} dies and returns, boss health {hpBefore} to {after.Boss.Hp} on both");
@@ -101,7 +121,7 @@ internal static class FightRules {
         if (alone.Count < 5) return Skip("too few looks at the player who stayed");
         if (alone.Any(s => !s.Boss.Alive)) return Bad("the boss is gone for the player who stayed");
         if (WasReset(hpBefore, alone[0].Boss)) return Bad($"boss health reset on host change ({hpBefore} to {alone[0].Boss.Hp})");
-        if (Frozen(alone.Select(s => s.Boss).ToList())) return Bad("the boss stands still after the host left");
+        if (StillState(alone.Select(s => s.Boss).ToList()) is { } state) return Bad($"the boss stands still after the host left (state '{state}')");
         if (trafficBefore is { } b && trafficAfter is { } a && a > 100 && a > 3 * Math.Max(b, 1)) return Bad($"network traffic jumps after the host change ({Hx.F(b)} to {Hx.F(a)})");
         if (back.Scene != stayed.Scene) return Skip("the host could not be brought back");
         if (!back.Boss.Alive || !stayed.Boss.Alive) return Bad("after the host came back the boss is not on both");
