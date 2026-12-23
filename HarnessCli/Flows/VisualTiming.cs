@@ -269,7 +269,18 @@ internal static class VisualTiming {
                     var later = logged ? (clients[j].Start - h.Start) / 1000.0 : Later(h, clients[j]);
                     var apart = Apart(h, clients[j], falls);
                     if (apart <= PlaceTol(h, clients[j])) apart = 0;
-                    if (Math.Abs(later) > cfg.TimeTol || apart > 0) off.Add((h, clients[j], later, apart, far, clients[j].Sample));
+                    // with a log a start is known to lie up to `late` before its time; off only if it is off wherever in there it was
+                    var (lateHost, lateClient) = (h.Event?.late / 1000.0 ?? 0, clients[j].Event?.late / 1000.0 ?? 0);
+                    var surely = later - lateClient > cfg.TimeTol || later + lateHost < -cfg.TimeTol;
+                    if (!surely && apart == 0 && Math.Abs(later) > cfg.TimeTol) {
+                        res.Unjudged++;
+                        total--;
+                        res.Judged--;
+                    }
+
+                    if (surely || apart > 0) off.Add((h, clients[j], later, apart, far, clients[j].Sample));
+                } else if (logged && There(b, h) >= 0 && logB!.Missable(h.Event!)) {
+                    res.Unjudged++;
                 } else if ((logged || h.Lasts) && There(b, h) is var k and >= 0) {
                     if (!logged && Stays(clients, h, cfg)) continue;
                     res.Judged++;
@@ -282,6 +293,11 @@ internal static class VisualTiming {
                 var c = clients[j];
                 if (used.Contains(j) || !(logged || c.Lasts) || !Judged(b, c) || churnB.Contains(c) || (!logged && Stays(hosts, c, cfg))) continue;
                 var k = There(a, c);
+                if (k >= 0 && logged && logA!.Missable(c.Event!)) {
+                    res.Unjudged++;
+                    continue;
+                }
+
                 if (k < 0) {
                     if (!logged) res.OutOfView++;
                     continue;

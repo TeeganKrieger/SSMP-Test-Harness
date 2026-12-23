@@ -120,7 +120,8 @@ internal static class VisualCheck {
 
                     var res = Hx.R(r)!;
                     foreach (var s in res["samples"] as JsonArray ?? []) {
-                        writers[i].WriteLine(s!.ToJsonString(Json.Compact));
+                        // packed (see VisualPack); an older plugin sends the object itself
+                        writers[i].WriteLine(s is JsonValue packed ? JsonSerializer.Serialize(VisualPack.Read((string) packed!), Options) : s!.ToJsonString(Json.Compact));
                         count[i]++;
                     }
 
@@ -265,7 +266,7 @@ internal static class VisualCheck {
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
         var warnings = Warnings(res, cfg);
         var doc = new JsonObject {
-            ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["comparedWithoutInput"] = res.Unsure, ["activationLog"] = res.Logged,
+            ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["comparedWithoutInput"] = res.Unsure, ["activationLog"] = res.Logged, ["couldNotJudge"] = res.Unjudged,
             ["findings"] = new JsonArray(res.Findings.Select(f => (JsonNode) Json1(f)).ToArray()),
             ["ignored"] = new JsonArray(res.Ignored.Select(f => (JsonNode) Json1(f)).ToArray()),
             ["samplesHost"] = res.SamplesA, ["samplesClient"] = res.SamplesB, ["compared"] = res.Compared, ["imageCompared"] = res.ImageCompared,
@@ -279,6 +280,7 @@ internal static class VisualCheck {
         foreach (var w in warnings) md.Append($"**{w}**\n\n");
         md.Append($"Importance map: {(cfg.Importance ? "on" : "off")}\n\nRecording: {dir}\n\nSamples: host {res.SamplesA}, client {res.SamplesB}; compared {res.Compared} (images {res.ImageCompared}); short differences not reported: {res.ShortDifferences}.\n");
         md.Append($"Short things (out-of-step, one-sided) judged from the {(res.Logged ? "activation logs" : "samples (no activation log on both sides)")}.\n");
+        if (res.Unjudged > 0) md.Append($"{res.Unjudged} short appearance(s) could not be judged: the log's looks were too far apart then.\n");
         if (cost.Count > 0) md.Append($"Sample cost in the games: mean {Hx.F(cost.Average())} ms, max {Hx.F(cost.Max())} ms.\n");
         if (res.CappedPairs > 0) md.Append($"CAPPED item list in {res.CappedPairs} compared pair(s): missing/extra were not checked there.\n");
         if (!a.Concat(b).Any(s => s.items.Any(i => i.role != null)))
