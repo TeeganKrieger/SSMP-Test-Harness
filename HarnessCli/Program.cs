@@ -203,11 +203,11 @@ public static class Program {
 
     private static async Task<IHarnessBackend> Backend(Args a, bool allowInProcess) {
         var url = DaemonUrl(a);
-        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new Flows.SaveAlertBackend(Flows.RecipeBackend.Wrap(new HttpBackend(url)));
+        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new Flows.SaveAlertBackend(Flows.RecipeBackend.Wrap(new Flows.SlotLockBackend(new HttpBackend(url))));
         if (!allowInProcess) throw new HubException(0, "no_daemon", $"No daemon reachable at {url} (start one with 'harness serve')");
         var listen = Listen(a);
         Console.Error.WriteLine($"(no daemon at {url}; hosting hub in-process on {listen})");
-        return new Flows.SaveAlertBackend(Flows.RecipeBackend.Wrap(new InProcessBackend(TokenStore.Get(a.Option("token")), listen, msg => Console.Error.WriteLine($"[hub] {msg}"))));
+        return new Flows.SaveAlertBackend(Flows.RecipeBackend.Wrap(new Flows.SlotLockBackend(new InProcessBackend(TokenStore.Get(a.Option("token")), listen, msg => Console.Error.WriteLine($"[hub] {msg}")))));
     }
 
     private static async Task<int> Serve(Args a) {

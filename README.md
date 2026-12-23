@@ -238,6 +238,8 @@ and store it in the report's `textOutput`; `harness map` and `harness status` pr
 
 ### Flows
 
+**One game per save slot and hosting port.** The games of a PC share the save folder. `ssmp/connect`, `ssmp/host` and `save/load` are refused (`slot_in_use`) when another connected game of that PC has the slot loaded, or used it last within the past 10 minutes (between leaving and rejoining); a host is refused on a port another game hosts. A game may always take its own slot again. Who used what: `~/.local/state/ssmp-harness/slot-locks.json` (`HARNESS_SLOT_LOCKS`). `world-flag-batch` refuses before writing when `rejoinSlot` is not the slot the late joiner has loaded, or `port` not the host's. This is the CLI's check: calls that go to the daemon without the CLI are not covered.
+
 `flows/*.json` are reusable step lists (same schema as scenarios) for the sequences agents need all the time. Run one
 with `harness flow <name> [--instance NAME] [--var k=v]...` (instance defaults to the only connected one; flows
 marked `"multiInstance": true` such as `two-player-up` take instance names from vars instead): it runs
