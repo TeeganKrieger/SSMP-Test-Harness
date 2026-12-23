@@ -13,7 +13,7 @@ namespace HarnessCli.Flows;
 /// </summary>
 internal static class LateBatch {
     private const string Usage = "usage: harness late-batch --host INSTANCE --client INSTANCE --bosses all|ID,ID,... [--out DIR (again: resume)] [--retry-failed] [--after 15] " +
-                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v]... [--ledger --by A|B|C|D|main [--kit N]]";
+                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v]... [--ledger --by A|B|C|D|main [--kit N]]" + "\n       harness late-batch --stop --host INSTANCE   (ends after the current boss is put back)";
 
     /// <summary>One row of the table. Result: "ok", "fight not started ...", "error: ...", "skipped: ...", "running".</summary>
     internal sealed class Row : IBatchRow {
@@ -30,6 +30,7 @@ internal static class LateBatch {
 
     public static async Task<int> Command(Args a) {
         var host = a.Option("host") ?? throw new UsageException(Usage);
+        if (a.Flag("stop")) return BatchControl.Stop("late-batch", host, Console.Out);
         var client = a.Option("client") ?? throw new UsageException(Usage);
         var list = a.Option("bosses") ?? throw new UsageException(Usage);
         if (host == client) throw new UsageException("--host and --client must be two different instances");
@@ -45,6 +46,7 @@ internal static class LateBatch {
         var bosses = Select(RoomDiff.AllBosses(), list, SlowScenes.Load().Keys.ToHashSet(StringComparer.Ordinal));
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"late-batch-{DateTime.Now:yyyyMMdd-HHmmss}");
         var staging = a.Option("staging") ?? "Bay_01";
+        using var control = BatchControl.Start("late-batch", host, dir);
         Environment.SetEnvironmentVariable("HARNESS_NO_RECIPES", "1");
         await using var transport = new TransportWatch(await Program.BackendFor(a));
         IHarnessBackend backend = transport;

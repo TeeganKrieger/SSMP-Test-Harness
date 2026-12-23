@@ -90,6 +90,8 @@ public static class Program {
               late-entry per boss with boss-restore after each, one summary table; the same --out again goes on where it stopped.
           harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed] [--ledger --by X]
               Each boss's fight step by step (start, fight, damage, death, takeover, kills, re-entry): PASS/FAIL/NOT TESTED.
+          harness fight-batch|late-batch --stop --host INSTANCE
+              Ask that host's running batch to end once its current boss is put back (never pkill: it hits other runs).
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -1300,7 +1302,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "record-only", "no-image", "importance", "no-timing", "no-log"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "record-only", "no-image", "importance", "no-timing", "no-log"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

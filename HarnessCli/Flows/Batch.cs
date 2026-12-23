@@ -88,6 +88,11 @@ internal static class Batch<T> where T : class, IBatchRow, new() {
             var done = row != null && row.Result != "running" && !row.Result.StartsWith("error", StringComparison.Ordinal) && !row.Result.StartsWith("skipped", StringComparison.Ordinal) &&
                        !(retryFailed && row.Result != "ok");
             if (done) continue;
+            if (File.Exists(Path.Combine(dir, BatchControl.StopFile))) {
+                Console.WriteLine($"batch: stop asked for: ending before {id} (the same command with the same --out goes on)");
+                break;
+            }
+
             if (row == null) rows.Add(row = new T { Boss = id });
             if (skip != null) {
                 row.Result = "skipped: " + skip;

@@ -16,6 +16,7 @@ namespace HarnessCli.Flows;
 internal static class FightBatch {
     private const string Usage = "usage: harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,ID,... [--out DIR (again: resume)] [--retry-failed] " +
                                  "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]]\n" +
+                                 "       harness fight-batch --stop --host INSTANCE   (that host's batch ends after its current boss is put back)\n" +
                                  "       harness fight-batch --recheck DIR [--out FILE] [--track track.py]   (what the still-boss rules change in an earlier run; writes nothing)";
     private const int Damaging = 5, DamageWindowMs = 30000;
 
@@ -48,6 +49,7 @@ internal static class FightBatch {
     public static async Task<int> Command(Args a) {
         if (a.Option("recheck") is { } old) return await FightRecheck.Run(old, a);
         var host = a.Option("host") ?? throw new UsageException(Usage);
+        if (a.Flag("stop")) return BatchControl.Stop("fight-batch", host, Console.Out);
         var client = a.Option("client") ?? throw new UsageException(Usage);
         var list = a.Option("bosses") ?? throw new UsageException(Usage);
         if (host == client) throw new UsageException("--host and --client must be two different instances");
@@ -63,6 +65,7 @@ internal static class FightBatch {
         var staging = a.Option("staging") ?? "Bay_01";
         var admin = a.Option("admin") ?? host;
         var ledger = BossLedger.From(a);
+        using var control = BatchControl.Start("fight-batch", host, dir);
         Environment.SetEnvironmentVariable("HARNESS_NO_RECIPES", "1");
         await using var transport = new TransportWatch(await Program.BackendFor(a));
 
@@ -823,7 +826,8 @@ internal static class FightBatch {
                 (h, c) = await LookBoth("after the kill");
             } while (DateTime.UtcNow < until && !(h.Controllable && c.Controllable && !h.Boss.Alive && !c.Boss.Alive));
 
-            var still = (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).Where(shut.Contains).Distinct().ToList();
+            var still = await FightRules.StillShut(async () => (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToList(), shut, seconds => Sleep(seconds));
+            if (still.Count > 0) Note($"doors still shut: {string.Join(", ", still)}");
             return FightRules.Kill(killer, h, c, still, await ArenaDiffs(true), await FlagOf(p.Host, p.Flag), await FlagOf(p.Client, p.Flag),
                 failure.Length > 0 ? ": " + Hx.Trunc(failure, 80) : "");
         }
