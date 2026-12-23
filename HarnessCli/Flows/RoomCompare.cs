@@ -378,6 +378,18 @@ public static class RoomCompare {
             }
         }
 
+        // a pooled object's counterpart may hang anywhere in the other game, also inside something only that game has
+        static IEnumerable<Node> Below(Node n) => n.Children.SelectMany(Subtree);
+        foreach (var h in alone.Where(l => l.Node.O.pool == true).ToList()) {
+            var found = alone.Where(l => l.Host != h.Host).SelectMany(l => Below(l.Node))
+                .FirstOrDefault(n => n.Name == h.Node.Name && Math.Abs(n.O.x - h.Node.O.x) <= 0.2 && Math.Abs(n.O.y - h.Node.O.y) <= 0.2);
+            if (found == null) continue;
+            found.Parent!.Children.Remove(found);
+            found.Parent = null;
+            alone.Remove(h);
+            Compare(h.Host ? h.Node : found, h.Host ? found : h.Node, h.Path, h.Copy, true);
+        }
+
         foreach (var (one, onHost, path, _, prefix) in alone) {
             if ((onHost ? a : b).Transient.Contains(one.O.id)) continue;
             var category = one.O.hier ? ContentCategory([one]) : Rest;
@@ -398,7 +410,8 @@ public static class RoomCompare {
 
     private sealed record Lone(Node Node, bool Host, string Path, bool Copy, string Prefix);
 
-    private static bool Spawned(Node n) => !n.Entity && n.O.id < 0 && n.O.n.EndsWith("(Clone)", StringComparison.Ordinal);
+    // a pooled object's id says when the pool made it, not when it was used
+    private static bool Spawned(Node n) => !n.Entity && n.O.pool != true && n.O.id < 0 && n.O.n.EndsWith("(Clone)", StringComparison.Ordinal);
 
     private static double Number(string? s, double otherwise) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : otherwise;
 
