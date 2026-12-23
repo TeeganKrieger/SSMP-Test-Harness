@@ -34,7 +34,11 @@ internal sealed class VisualConfig {
     public double TimeTol = 0.6, PlaceTol = 1.5, FallStep = 12, MatchSec = 3, ShortSec = 4, OwnDist = 3, OffShare = 0.34, HeroesFar = 10, RoomSec = 3, MoveMin = 0.5, ChurnSec = 3, SameTol = 0.6;
     public int ChurnTimes = 4, Swarm = 6;
     /// <summary>Largest difference of the camera zoom for which a hero without input still sees a normal view; below this share of compared pairs the result is incomplete.</summary>
-    public double ZoomTol = 0.05, MinCompared = 0.5, InputOffShare = 0.9;
+    public double ZoomTol = 0.05, MinCompared = 0.5, InputOffShare = 0.9, NoControlShare = 0.5;
+    /// <summary>Below this typical share of the picture the cameras count as apart. A sprite of scenery that has not changed for LeftoverSec is a finished effect.</summary>
+    public double MinShared = 0.5, LeftoverSec = 1;
+    /// <summary>Two sightings this close are samples in a row (samples come every 0.35-0.65 s).</summary>
+    public double NextSample = 0.8;
     /// <summary>Own-movement rule (see <see cref="VisualCompare.Items"/>): a position is within this of the other side's range.</summary>
     public double RangeTol = 0.1;
     /// <summary>Room settings are compared when the local heroes and the cameras are at most this far apart; a lasting screen fade needs longer.</summary>
@@ -109,6 +113,10 @@ internal sealed class VisualResult {
     public int Unsure;
     /// <summary>Why the pictures of compared pairs were not compared.</summary>
     public SortedDictionary<string, int> NoImage = new(StringComparer.Ordinal);
+    /// <summary>Per compared pair: the share of the picture (at the hero's depth) both cameras showed.</summary>
+    public List<double> Shared = new();
+    /// <summary>Short appearances and one-sided episodes that could be judged, and those left out because not both cameras had the spot in view.</summary>
+    public int Judged, OutOfView;
     /// <summary>Client camera minus host camera where the pictures were not compared for it.</summary>
     public List<(double x, double y)> CameraGaps = new();
 }
@@ -128,6 +136,7 @@ internal static class VisualCompare {
     /// <summary>What one object did over the whole recording: the range of its values and its usual largest step around a moment.</summary>
     private sealed class Own {
         public readonly List<(long t, VisualItem item)> Seen = new();
+        public long RecordingStart;
         private readonly Dictionary<Func<VisualItem, double>, (double lo, double hi)> _ranges = new();
 
         public (double lo, double hi) Range(Func<VisualItem, double> p) =>
@@ -150,7 +159,7 @@ internal static class VisualCompare {
         for (var i = 0; i < list.Count; i++)
             foreach (var it in list[i].items) {
                 var id = history[i][it].Track;
-                if (!res.TryGetValue(id, out var o)) res[id] = o = new Own();
+                if (!res.TryGetValue(id, out var o)) res[id] = o = new Own { RecordingStart = list[0].t };
                 o.Seen.Add((list[i].t, it));
             }
 
@@ -246,6 +255,7 @@ internal static class VisualCompare {
                 open.RemoveAt(k);
             }
 
+            res.Shared.Add(SharedView(s, b[best]));
             if ((!s.heroControl && s.held == null) || (!b[best].heroControl && b[best].held == null)) res.Unsure++;
             var bad = BadTiles(cells, i, best, cfg);
             if (bad == null) {
@@ -592,7 +602,7 @@ internal static class VisualCompare {
         if (a.gameState != "PLAYING" || b.gameState != "PLAYING") return "not in play (menu, pause, cutscene, load)";
         if (a.transition || b.transition) return "scene transition";
         if (a.fade > cfg.FadeMax || b.fade > cfg.FadeMax) return "screen fade";
-        if (!Free(a, b, offA, offB, cfg)) return "the game has a hero's control (cutscene, dialogue, death)";
+        if (!Free(a, b, offA, offB, cfg)) return "a hero without control (cutscene, dialogue, death)";
         if (!settledA || !settledB) return "scene just entered";
         return null;
     }
@@ -606,17 +616,43 @@ internal static class VisualCompare {
         return a.held != true && b.held != true && Side(a, offA) && Side(b, offB);
     }
 
-    /// <summary>For recordings without <see cref="VisualSample.held"/>: was nearly the whole recording in play, and the hero without input for nearly
-    /// all of it? A cutscene or dialogue does not fill a whole recording.</summary>
+    /// <summary>For recordings without <see cref="VisualSample.held"/>: was nearly the whole recording in play, and the hero without control for half of
+    /// it or more (swimming, a test script)? Cutscenes and dialogue do not take up half of a recording that otherwise is in play.</summary>
     private static bool InputOff(IReadOnlyList<VisualSample> list, VisualConfig cfg) {
         var play = list.Where(InPlay).ToList();
-        return play.Count > 0 && play.Count >= cfg.InputOffShare * list.Count && play.Count(s => !s.heroControl) >= cfg.InputOffShare * play.Count;
+        return play.Count > 0 && play.Count >= cfg.InputOffShare * list.Count && play.Count(s => !s.heroControl) >= cfg.NoControlShare * play.Count;
+    }
+
+    private static double SharedView(VisualSample a, VisualSample b) {
+        if (!VisualView.Half(a, 0, out var w, out var h)) return 1;
+        return Math.Max(0, 1 - Math.Abs(a.camX - b.camX) / (2 * w)) * Math.Max(0, 1 - Math.Abs(a.camY - b.camY) / (2 * h));
+    }
+
+    /// <summary>
+    /// Did this game have the spot in view through the whole time from..to (in that room and in play)? Only then does it say anything that something was
+    /// not there. A margin for the object's size. Returns the sample in the middle, or -1.
+    /// </summary>
+    internal static int Watched(IReadOnlyList<VisualSample> list, string scene, VisualItem item, long from, long to, VisualConfig cfg) {
+        var margin = Math.Max(cfg.Inset, Math.Min(2, Math.Max(item.ex, item.ey)));
+        var first = -1;
+        var last = -1;
+        for (var k = 0; k < list.Count && list[k].t <= to; k++) {
+            var o = list[k];
+            if (o.t < from) continue;
+            if (o.scene != scene || !InPlay(o) || o.capped || o.fade > cfg.FadeMax || !VisualView.Contains(o, item.cx, item.cy, item.z, -margin)) return -1;
+            if (first < 0) first = k;
+            last = k;
+        }
+
+        return first < 0 ? -1 : (first + last) / 2;
     }
 
     private sealed class Episode {
         public long From, To;
         public int Sample;
         public required VisualItem Item;
+        /// <summary>Seen in two samples in a row: it lives longer than a sampling gap, so the other game would not miss it by chance.</summary>
+        public bool Lasts;
     }
 
     /// <summary>The last two names: a parent that differs between the games does not split an object in two.</summary>
@@ -648,7 +684,10 @@ internal static class VisualCompare {
                     if (!Usable(it) || it.kind != "p" && !cfg.OneSidedSprites || there.Contains(Id(it))) continue;
                     var id = (s.scene, it.kind, Short(it.key));
                     if (!seen.TryGetValue(id, out var list)) seen[id] = list = new List<Episode>();
-                    if (list.Count > 0 && s.t - list[^1].To <= cfg.EpisodeGap * 1000) list[^1].To = s.t;
+                    if (list.Count > 0 && s.t - list[^1].To <= cfg.EpisodeGap * 1000) {
+                        list[^1].Lasts |= s.t - list[^1].To <= cfg.NextSample * 1000;
+                        list[^1].To = s.t;
+                    }
                     else list.Add(new Episode { From = s.t, To = s.t, Sample = i, Item = it });
                 }
             }
@@ -658,18 +697,22 @@ internal static class VisualCompare {
                 var counted = new List<(Episode, int)>();
                 var j = 0;
                 foreach (var e in list) {
+                    if (!e.Lasts) continue;
                     long from = e.From - (long) (cfg.PairSec * 1000), to = e.To + (long) (cfg.PairSec * 1000);
                     while (j < other.Count && other[j].t < from) j++;
-                    var partner = -1;
+                    var partner = Watched(other, scene, e.Item, from, to, cfg);
                     var twin = false;
                     for (var k = j; k < other.Count && other[k].t <= to; k++) {
                         var o = other[k];
-                        if (o.scene != scene || !InPlay(o) || o.capped || o.fade > cfg.FadeMax || !VisualView.Contains(o, e.Item.cx, e.Item.cy, e.Item.z, -cfg.Inset)) continue;
-                        if (partner < 0) partner = k;
+                        if (o.scene != scene) continue;
                         twin |= o.items.Any(i => i.kind == kind && i.key[(i.key.LastIndexOf('/') + 1)..] == leaf && Math.Sqrt(Sq(i.x - e.Item.x) + Sq(i.y - e.Item.y)) <= cfg.TwinDist);
                     }
 
-                    if (partner >= 0 && !twin) counted.Add((e, partner));
+                    if (partner < 0) res.OutOfView++;
+                    else {
+                        res.Judged++;
+                        if (!twin) counted.Add((e, partner));
+                    }
                 }
 
                 if (counted.Count >= cfg.Episodes) found.Add((scene, host, IsScenery(counted[0].Item1.Item), id, counted));
@@ -784,7 +827,11 @@ internal static class VisualCompare {
             if (h.kind == "p" || (!Both(h) && !Both(c))) continue;
             var x = sa[h];
             var y = sb[c];
+            // two things nobody can see are not at different places
+            if (h.a < 0.05 && c.a < 0.05) continue;
             var scenery = IsScenery(h) && IsScenery(c);
+            // finished one-shot effects of pooled objects stay switched on where they last played; which one lies where differs between games
+            if (Leftover(h, ownA[x.Track], x, a, cfg) && Leftover(c, ownB[y.Track], y, b, cfg)) continue;
             var lag = cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
             var allow = (scenery ? cfg.SceneryPosTol : cfg.PosTol) + lag;
             void Add(string kind, string detail) => res.Add(new(kind, h.key, h.x, h.y, detail, scenery));
@@ -797,6 +844,15 @@ internal static class VisualCompare {
             bool Jitter(Func<VisualItem, double> p) => Math.Abs(p(h) - p(c)) <= 0.3 ||
                 Within(oa, ob, h, c, p, cfg.RangeTol, cfg.HeightTol) && Math.Abs(p(h) - p(c)) <= Math.Max(oa.Step(p, a.t, cfg.TileWindowSec), ob.Step(p, b.t, cfg.TileWindowSec));
             var dist = Math.Sqrt(Sq(h.x - c.x) + Sq(h.y - c.y));
+            // One of several of a name, paired with one that not both cameras saw: that is another object, not this one somewhere else.
+            // What can be said: the one that both did see is missing on the other side.
+            if (dist > allow && several.Contains(h.key) && !(Both(h) && Both(c))) {
+                foreach (var (one, side) in new[] { (h, true), (c, false) })
+                    if (!capped && one.a >= 0.05 && Both(one))
+                        res.Add(new(side ? "missing" : "extra", one.key, one.x, one.y, $"on the {(side ? "host" : "client")} at ({F(one.x)}, {F(one.y)}, z {F(one.z)}), not on the {(side ? "client" : "host")}", IsScenery(one)));
+                continue;
+            }
+
             var follows = apart && Math.Sqrt(Sq(c.x - h.x - camX) + Sq(c.y - h.y - camY)) <= cfg.FollowTol + cfg.SpeedFactor * Math.Max(x.Speed, y.Speed);
             matched.Add(new Matched(ia, ib, h, c, x.Track, y.Track));
             // the tighter height limit is for levels (water): things that change height, or exist once; not one of many placed at random
@@ -820,6 +876,15 @@ internal static class VisualCompare {
         }
 
         return res;
+    }
+
+    private static bool Leftover(VisualItem i, Own own, State s, VisualSample sample, VisualConfig cfg) {
+        // only what was switched on during the recording: a misplaced piece of the room has been there all along
+        if (i.role != "scenery" || i.key.StartsWith("entity:", StringComparison.Ordinal) || s.FirstSeen <= own.RecordingStart + 1000) return false;
+        var since = sample.t - (long) (cfg.LeftoverSec * 1000);
+        if (s.FirstSeen > since) return false;
+        return own.Seen.Where(o => o.t >= since && o.t <= sample.t)
+            .All(o => Math.Abs(o.item.x - i.x) < 0.05 && Math.Abs(o.item.y - i.y) < 0.05 && Math.Abs(o.item.sx - i.sx) < 0.01 && Math.Abs(o.item.a - i.a) < 0.01 && o.item.sprite == i.sprite);
     }
 
     private static bool InPlay(VisualSample s) => s.gameState == "PLAYING" && !s.transition;

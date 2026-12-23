@@ -31,6 +31,8 @@ internal static class VisualSelfTest {
         NoInput();
         Timing();
         Coverage();
+        CamerasApart();
+        ShortThings();
         Files();
         return _failures;
     }
@@ -486,7 +488,7 @@ internal static class VisualSelfTest {
             VisualCompare.Run(Side(true, secs: secs, all: host), Side(false, offset: 0.06, secs: secs, all: client), cfg);
 
         var r = Cmp(Splash(), null);
-        Check(r.Findings is [{ Kind: "one-sided", Times: 6 }] && r.Findings[0].Detail.Contains("on the host, never on the client"), "visual: an effect that repeats on one side only is reported: " + Show(r));
+        Check(r.Findings is [{ Kind: "one-sided", Times: 5 }] && r.Findings[0].Detail.Contains("on the host, never on the client"), "visual: an effect that repeats on one side only is reported: " + Show(r));
         r = Cmp(null, Splash(kind: "s"));
         Check(r.Findings is [{ Kind: "one-sided" }] && r.Findings[0].Detail.Contains("on the client, never"), "visual: also a sprite, also the other way round: " + Show(r));
         r = Cmp(Splash(), Splash());
@@ -501,6 +503,12 @@ internal static class VisualSelfTest {
         Check(r.Findings.All(f => f.Kind != "one-sided"), "visual: not counted while the other game looks elsewhere: " + Show(r));
         r = Cmp(Splash(), s => s.gameState = "PAUSED");
         Check(r.Findings.All(f => f.Kind != "one-sided"), "visual: not counted while the other game is not in play: " + Show(r));
+        // a flash shorter than the sampling gap: each time caught once or not at all
+        static void Flash(VisualSample s) {
+            if ((s.t - 1_000_000) % 5000 < 300) s.items.Add(new VisualItem { key = "Room/Boss/flash", x = 52, y = 9, cx = 52, cy = 9 });
+        }
+        r = Cmp(Flash, null);
+        Check(r.Findings.Count == 0, "visual: what is seen in one sample at a time is not reported as one-sided: " + Show(r));
         r = Cmp(s => { Splash()(s); s.zoom = 1; }, s => s.held = true);
         Check(r.Compared == 0 && r.Findings is [{ Kind: "one-sided" }], "visual: found although no pair is compared: " + Show(r));
     }
@@ -513,8 +521,8 @@ internal static class VisualSelfTest {
         Check(r.Compared == 0, "visual: a cutscene or dialogue is not compared");
         r = Cmp(s => s.heroControl = false);
         Check(r.Compared > 10 && r.Unsure == r.Compared, $"visual: an old recording without input is compared and counted as unsure: {r.Compared} {r.Unsure}");
-        r = Cmp(s => { if (s.seq > 8) s.heroControl = false; });
-        Check(r.Compared is > 0 and <= 8, $"visual: an old recording with a stretch without control does not compare that stretch: {r.Compared}");
+        r = Cmp(s => { if (s.seq > 11) s.heroControl = false; });
+        Check(r.Compared is > 0 and <= 11, $"visual: an old recording with a stretch without control does not compare that stretch: {r.Compared}");
         r = VisualCompare.Run(Side(true, all: Cutscene), Side(false, offset: 0.06, all: Cutscene), new VisualConfig());
         Check(r.Compared == 0, $"visual: an old recording of a sequence that runs into cutscene scenes is not compared: {r.Compared}");
         static void Cutscene(VisualSample s) { s.heroControl = false; if (s.seq > 5) s.gameState = "CUTSCENE"; }
@@ -574,6 +582,74 @@ internal static class VisualSelfTest {
         };
         r = Cmp(Flicker(2), Flicker(1));
         Check(Off(r).Count == 0, "visual: quick flicker at one place is not a timing: " + Show(r));
+    }
+
+    // a row of the same thing at x = 30, 40 ... 90; each game records only what its camera (centre camX, about 29 wide) has in view
+    private static Action<VisualSample> Row(double camX, Action<VisualItem, double>? change = null) => s => {
+        s.items.Clear();
+        s.camX = camX;
+        var sec = (s.t - 1_000_000) / 1000.0;
+        for (var x = 30; x <= 90; x += 10) {
+            if (Math.Abs(x - camX) > 14) continue;
+            var i = new VisualItem { key = "Row/post", sprite = "post", x = x, y = 9, cx = x, cy = 9 };
+            change?.Invoke(i, sec);
+            s.items.Add(i);
+        }
+    };
+
+    private static void CamerasApart() {
+        var cfg = new VisualConfig();
+        VisualResult Cmp(Action<VisualSample> host, Action<VisualSample> client) =>
+            VisualCompare.Run(Side(true, secs: 30, all: host), Side(false, offset: 0.06, secs: 30, all: client), cfg);
+        var r = Cmp(Row(50), Row(72));
+        Check(r.Findings.Count == 0, "visual: cameras apart, a row of equal things: no missing, extra or elsewhere: " + Show(r));
+        r = Cmp(Row(50), Row(120));
+        Check(r.Findings.Count == 0 && Flows.VisualCheck.Warnings(r, cfg).Any(w => w.StartsWith("CAMERAS APART")), "visual: cameras with nothing in common are said, not judged: " + Show(r));
+        // one in the middle of the shared part is gone on the client
+        r = Cmp(Row(50), s => { Row(56)(s); s.items.RemoveAll(i => i.x == 50); });
+        Check(r.Findings.Any(f => f.Kind == "missing" && f.Detail.Contains("(50,")) && r.Findings.All(f => f.Kind == "missing"), "visual: cameras apart, one missing in the shared part is found: " + Show(r));
+
+        // rocks falling one after another along the row, the same in both games: nothing is out of step or one-sided
+        static Action<VisualSample> Drops(double camX, double late = 0) => s => {
+            s.items.Clear();
+            s.camX = camX;
+            var sec = (s.t - 1_000_000) / 1000.0 - late;
+            for (var k = 0; k < 40; k++) {
+                var age = sec - (2 + 0.7 * k);
+                double x = 30 + 10 * (k * 3 % 7), y = 16 - 8 * age;
+                if (age is < 0 or >= 1.1 || Math.Abs(x - camX) > 14) continue;
+                s.items.Add(new VisualItem { key = "Boulder/Sprites/Sprite", sprite = "rock", x = x, y = y, cx = x, cy = y });
+                s.items.Add(new VisualItem { key = "Boulder/Splash/dust", kind = "p", x = x, y = 9, cx = x, cy = 9 });
+            }
+        };
+        r = Cmp(Drops(50), Drops(72));
+        Check(r.Findings.Count == 0 && r.OutOfView > 0, $"visual: cameras apart, rocks in step: nothing, and {r.OutOfView} left unjudged: " + Show(r));
+        r = Cmp(Drops(50), Drops(56, late: 1.2));
+        Check(r.Findings.Any(f => f.Kind == "out-of-step" && f.Detail.Contains("another time")), "visual: cameras apart, rocks late in the shared part are still found: " + Show(r));
+
+        // pooled leftovers: switched on where they last played, other places in each game
+        static Action<VisualSample> Pops(double dx) => s => {
+            var sec = (s.t - 1_000_000) / 1000.0;
+            if (sec >= 5) s.items.Add(new VisualItem { key = "Pool/pop", role = "scenery", sprite = "flash", x = 45 + dx, y = 8, cx = 45 + dx, cy = 8 });
+            if (sec >= 5) s.items.Add(new VisualItem { key = "Pool/pop2", role = "scenery", sprite = "ring", a = 0, x = 47 + dx, y = 8, cx = 47 + dx, cy = 8 });
+        };
+        r = VisualCompare.Run(Side(true, secs: 20, all: Pops(0)), Side(false, offset: 0.06, secs: 20, all: Pops(3)), cfg);
+        Check(r.Findings.All(f => f.Kind != "elsewhere"), "visual: finished effects left switched on are not elsewhere: " + Show(r));
+    }
+
+    private static void ShortThings() {
+        var cfg = new VisualConfig();
+        // a flash at another place in each game, each time caught once: no telling whether it is the same one
+        static Action<VisualSample> Dash(double shift) => s => {
+            var sec = (s.t - 1_000_000) / 1000.0;
+            for (var k = 0; k < 6; k++) {
+                if (sec - (3 + 4 * k) is < 0 or >= 0.45) continue;
+                double x = 40 + 4 * k + shift;
+                s.items.Add(new VisualItem { key = "Boss/Dash Burst", sprite = "burst", clip = "burst", x = x, y = 9, cx = x, cy = 9 });
+            }
+        };
+        var r = VisualCompare.Run(Side(true, secs: 30, all: Dash(0)), Side(false, offset: 0.06, secs: 30, all: Dash(9)), cfg);
+        Check(r.Findings.Count == 0, "visual: things shorter than two sampling gaps are never missing or elsewhere: " + Show(r));
     }
 
     private static void Coverage() {
