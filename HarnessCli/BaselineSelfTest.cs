@@ -1,0 +1,172 @@
+using System.Text.Json.Nodes;
+using HarnessCli.Client;
+using HarnessCli.Flows;
+
+namespace HarnessCli;
+
+/// <summary>Selftests of the batch baseline against two made-up games and a server, with what pair D found on 2026-12-22.</summary>
+internal static class BaselineSelfTest {
+    private static int _failures;
+
+    private static void Check(bool ok, string what) {
+        Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}");
+        if (!ok) _failures++;
+    }
+
+    public static int Run() {
+        _failures = 0;
+        var dir = Path.Combine(Path.GetTempPath(), "harness-baseline-" + Guid.NewGuid().ToString("N")[..8]);
+        try {
+            var world = new Fake();
+            var bosses = new List<Dictionary<string, string>> { new() { ["scene"] = "Tut_03", ["resetId"] = "Battle Scene", ["defeatedFlag"] = "defeatedMossMother" } };
+            var text = new StringWriter();
+            BatchBaseline Open() => BatchBaseline.Open(world, "a", "b", "a", "Bay_01", dir, bosses, text).GetAwaiter().GetResult();
+            var baseline = Open();
+            Check(File.Exists(Path.Combine(dir, BatchBaseline.FileName)) && baseline.Restore(text, 0).GetAwaiter().GetResult() && baseline.Drain().Count == 0 && world.Sets.Count == 0,
+                "baseline: nothing changed, nothing written");
+
+            // the batch's own changes and the staging scene's noise
+            foreach (var g in world.Games.Values) {
+                g.Pd["geo"] = 999;
+                g.Pd["respawnScene"] = "Bone_04";
+                g.Pd["FisherWalkerTimer"] = 3.5;
+                g.Sd["Bay_01|Splash Surface|bool"] = true;
+                g.Sd["Tut_03|Some Lever|bool"] = false;
+            }
+
+            Check(baseline.Restore(text, 0).GetAwaiter().GetResult() && world.Sets.Count == 0, "baseline: position, geo, clocks and the staging scene are left out");
+
+            // pair D: boss-restore had left these
+            foreach (var g in world.Games.Values) g.Sd["Tut_03|Battle Scene|bool"] = false;
+            world.Server["item|Tut_03|Battle Scene"] = "false";
+            world.Games["a"].Quests["Beastfly Hunt"] = new JsonObject { ["IsAccepted"] = true, ["HasBeenSeen"] = true };
+            world.Games["a"].Sd["Ant_19|Remasker New|bool"] = true;
+            world.Games["b"].Named["Collectables|Silk Piece"] = new JsonObject { ["Amount"] = 1 };
+            world.Games["b"].Named["Tools|Curve Claws"] = new JsonObject { ["IsUnlocked"] = true, ["AmountLeft"] = 1 };
+            // the next run of the same folder (the baseline is the file, not what the games hold now)
+            baseline = Open();
+            var fine = baseline.Restore(text, 0).GetAwaiter().GetResult();
+            var extra = baseline.Drain();
+            Check(fine && world.Games["a"].Sd["Tut_03|Battle Scene|bool"]!.GetValue<bool>() && world.Games["b"].Sd["Tut_03|Battle Scene|bool"]!.GetValue<bool>() &&
+                  world.Server["item|Tut_03|Battle Scene"] == "true" && world.Games["a"].Quests["Beastfly Hunt"]!["IsAccepted"]!.GetValue<bool>() == false &&
+                  !world.Games["a"].Sd["Ant_19|Remasker New|bool"]!.GetValue<bool>() && !world.Games["b"].Named.ContainsKey("Collectables|Silk Piece") &&
+                  world.Games["b"].Named.ContainsKey("Tools|Curve Claws"), "baseline: scene items, the server's copy, a quest and a collectable are put back");
+            Check(extra.Count == 6 && extra.Any(x => x.StartsWith("server: item|Tut_03|Battle Scene")) && extra.Any(x => x.Contains("quest Beastfly Hunt")) && extra.Any(x => x.Contains("Ant_19")),
+                "baseline: what was put back is listed: " + extra.Count);
+
+            world.Refuse = "playerdata/set";
+            world.Games["b"].Pd["hasDash"] = false;
+            text.GetStringBuilder().Clear();
+            Check(!baseline.Restore(text, 0).GetAwaiter().GetResult() && text.ToString().Contains("CANNOT PUT BACK 1") && text.ToString().Contains("b: PlayerData hasDash"),
+                "baseline: what cannot be put back fails, by name");
+
+            // the batch: extras in the row and in summary.md, a failed put-back ends it
+            var list = new List<(JsonObject, string?)> { (new JsonObject { ["id"] = "one" }, null), (new JsonObject { ["id"] = "two" }, null) };
+            var pending = new List<string> { "a: quest X: true -> false" };
+            var rows = Batch<FightBatch.Row>.Run(list, dir, "summary.json", false, (_, _) => Task.CompletedTask, b => Task.FromResult(b["id"]!.ToString() == "one"),
+                _ => "# t\n", null, () => {
+                    var r = pending.ToList();
+                    pending.Clear();
+                    return r;
+                }).GetAwaiter().GetResult();
+            Check(rows.Count == 2 && rows[0].RestoredExtra.Count == 1 && File.ReadAllText(Path.Combine(dir, "summary.json")).Contains("\"restored extra\"") &&
+                  File.ReadAllText(Path.Combine(dir, "summary.md")).Contains("## Restored extra") && !rows[1].Restored,
+                "batch: restored extra in summary.json and summary.md; a boss that is not put back ends the batch");
+
+            Check(BatchBaseline.ServerValue(new JsonObject { ["ok"] = true, ["message"] = "bool Tut_03/Battle Scene (Server) = true" }) == "true" &&
+                  BatchBaseline.ServerValue(new JsonObject { ["ok"] = true, ["message"] = "bool S/x (Player): a=true, b=unset" }) == "a=true, b=unset" &&
+                  BatchBaseline.ServerValue(new JsonObject { ["ok"] = false, ["message"] = "no such item" }) == null && BatchBaseline.SameServer("a=false, b=unset", "a=false, b=false"),
+                "baseline: the server's answers are read");
+        } finally {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+
+        return _failures;
+    }
+
+    private sealed class Game {
+        public Dictionary<string, JsonNode?> Pd = new() { ["geo"] = 5, ["respawnScene"] = "Bone_01", ["FisherWalkerTimer"] = 1.0, ["hasDash"] = true, ["defeatedMossMother"] = false };
+        public Dictionary<string, JsonNode?> Sd = new() { ["Tut_03|Battle Scene|bool"] = true, ["Tut_03|Some Lever|bool"] = false };
+        public Dictionary<string, JsonNode?> Quests = new() { ["Beastfly Hunt"] = new JsonObject { ["IsAccepted"] = false, ["HasBeenSeen"] = false } };
+        public Dictionary<string, JsonNode?> Named = new() { ["Tools|Curve Claws"] = new JsonObject { ["IsUnlocked"] = true, ["AmountLeft"] = 3 } };
+    }
+
+    private sealed class Fake : IHarnessBackend {
+        public readonly Dictionary<string, Game> Games = new() { ["a"] = new(), ["b"] = new() };
+        public readonly Dictionary<string, string> Server = new() { ["item|Tut_03|Battle Scene"] = "true", ["pd|defeatedMossMother|a"] = "false", ["pd|defeatedMossMother|b"] = "false" };
+        public readonly List<string> Sets = new();
+        public string Refuse = "";
+        private readonly List<JsonObject> _events = new();
+
+        private static JsonObject Ok(JsonNode result) => new() { ["ok"] = true, ["result"] = result };
+        private static JsonObject Values(Dictionary<string, JsonNode?> d) => new(d.Select(x => KeyValuePair.Create(x.Key, x.Value?.DeepClone())));
+
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var g = Games[instance];
+            if (command == Refuse) return Task.FromResult(Hx.Fail("save_guard", "refused"));
+            if (command.EndsWith("set", StringComparison.Ordinal)) Sets.Add(command);
+            JsonNode result = new JsonObject();
+            switch (command) {
+                case "ssmp/status": result = new JsonObject { ["username"] = instance }; break;
+                case "playerdata/get" when (string?) args!["diff"] == "values": result = new JsonObject { ["values"] = Values(g.Pd) }; break;
+                case "scenedata/get" when (string?) args!["diff"] == "values": result = new JsonObject { ["values"] = Values(g.Sd) }; break;
+                case "quest/get": result = new JsonObject { ["quests"] = Values(g.Quests) }; break;
+                case "playerdata/named":
+                    var lists = new JsonObject();
+                    foreach (var (k, v) in g.Named) {
+                        var p = k.Split('|');
+                        if (lists[p[0]] == null) lists[p[0]] = new JsonObject();
+                        lists[p[0]]![p[1]] = v?.DeepClone();
+                    }
+
+                    result = new JsonObject { ["lists"] = lists };
+                    break;
+                case "playerdata/set":
+                    foreach (var (k, v) in args!["values"]!.AsObject()) g.Pd[k] = v?.DeepClone();
+                    break;
+                case "scenedata/set":
+                    foreach (var (k, v) in args!["values"]!.AsObject()) g.Sd[$"{(string?) args["scene"]}|{k}|bool"] = v?.DeepClone();
+                    break;
+                case "quest/set":
+                    g.Quests[(string) args!["name"]!] = args.DeepClone();
+                    break;
+                case "playerdata/named-set":
+                    var key = $"{(string?) args!["field"]}|{(string?) args["name"]}";
+                    if (args["data"] == null) g.Named.Remove(key);
+                    else g.Named[key] = args["data"]!.DeepClone();
+                    break;
+                case "ssmp/command":
+                    Command((string) args!["text"]!);
+                    break;
+            }
+
+            return Task.FromResult(Ok(result));
+        }
+
+        private void Command(string text) {
+            var words = System.Text.RegularExpressions.Regex.Matches(text, "\"[^\"]*\"|\\S+").Select(m => m.Value.Trim('"')).ToArray();
+            var pd = words[2] == "pd";
+            if (words[1] == "set") {
+                Sets.Add(text);
+                var at = pd ? $"pd|{words[3]}|{words[5]}" : $"item|{words[2]}|{words[3]}";
+                if (Server.ContainsKey(at)) Server[at] = words[4];
+                return;
+            }
+
+            var k = pd ? $"pd|{words[3]}|{words[4]}" : $"item|{words[2]}|{words[3]}";
+            var ok = Server.TryGetValue(k, out var value);
+            _events.Add(new JsonObject {
+                ["seq"] = _events.Count + 1, ["name"] = "world_data",
+                ["data"] = new JsonObject { ["action"] = "get", ["id"] = pd ? words[3] : words[3], ["ok"] = ok, ["message"] = $"x (Server) = {value}" }
+            });
+        }
+
+        public string Description => "made up";
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) =>
+            Task.FromResult(new JsonObject { ["events"] = new JsonArray(_events.Skip((int) since).Select(e => (JsonNode) e.DeepClone()).ToArray()) });
+        public Task<long> LatestEventSeq() => Task.FromResult((long) _events.Count);
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+    }
+}

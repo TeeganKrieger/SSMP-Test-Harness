@@ -13,6 +13,8 @@ internal interface IBatchRow {
     string Result { get; set; }
     double Minutes { get; set; }
     bool Restored { get; set; }
+    /// <summary>What the baseline compare had to put back after boss-restore.</summary>
+    List<string> RestoredExtra { get; set; }
 }
 
 /// <summary>
@@ -26,7 +28,7 @@ internal static class Batch<T> where T : class, IBatchRow, new() {
     public const string OpenRestore = "open-restore.json";
 
     public static async Task<List<T>> Run(List<(JsonObject boss, string? skip)> bosses, string dir, string stateFile, bool retryFailed,
-        Func<JsonObject, T, Task> run, Func<JsonObject, Task<bool>> restore, Func<List<T>, string> summary, Func<T, Task>? finished = null) {
+        Func<JsonObject, T, Task> run, Func<JsonObject, Task<bool>> restore, Func<List<T>, string> summary, Func<T, Task>? finished = null, Func<List<string>>? extra = null) {
         Directory.CreateDirectory(dir);
         var open = Path.Combine(dir, OpenRestore);
         var file = Path.Combine(dir, stateFile);
@@ -35,7 +37,8 @@ internal static class Batch<T> where T : class, IBatchRow, new() {
         void Save() {
             File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }));
             File.Move(file + ".tmp", file, true);
-            File.WriteAllText(Path.Combine(dir, "summary.md"), summary(rows));
+            var extras = string.Concat(rows.SelectMany(r => r.RestoredExtra.Select(x => $"- {r.Boss}: {Hx.Md(x)}\n")));
+            File.WriteAllText(Path.Combine(dir, "summary.md"), summary(rows) + (extras.Length > 0 ? "\n## Restored extra\n\n" + extras : ""));
         }
 
         async Task<bool> PutBack(JsonObject boss, T row) {
@@ -46,6 +49,7 @@ internal static class Batch<T> where T : class, IBatchRow, new() {
                 row.Restored = false;
             }
 
+            if (extra != null) row.RestoredExtra.AddRange(extra());
             Save();
             if (row.Restored) File.Delete(open);
             if (!row.Restored) Console.Error.WriteLine($"batch: {row.Boss} could not be put back; stopping. Fix it (boss-restore), then run the same command again.");
