@@ -8,17 +8,24 @@ namespace HarnessCli.Flows;
 /// </summary>
 internal sealed class VisualLog {
     private readonly IReadOnlyList<VisualSample> _samples;
-    private readonly List<VisualEvent> _watching;
+    private readonly List<VisualEvent> _watching, _slow;
     public readonly List<VisualEvent> Events;
 
     public VisualLog(IReadOnlyList<VisualEvent> log, IReadOnlyList<VisualSample> samples) {
         _samples = samples;
-        _watching = log.Where(e => e.key.Length == 0).ToList();
+        _watching = log.Where(e => e.key.Length == 0 && e.kind != "slow").ToList();
+        _slow = log.Where(e => e.kind == "slow").ToList();
         Events = log.Where(e => e.key.Length > 0 && !e.key.StartsWith("_GameCameras/", StringComparison.Ordinal)).OrderBy(e => e.t0).ToList();
     }
 
     /// <summary>Was the log looking at this room from <paramref name="from"/> to <paramref name="to"/> without a break?</summary>
     public bool Watching(string scene, long from, long to) => _watching.Any(w => w.scene == scene && w.t0 <= from && (w.t1 == 0 || w.t1 >= to));
+
+    /// <summary>The longest time between two looks around this moment: something shorter may have come and gone unseen.</summary>
+    public long Gap(long t) => _slow.Where(w => w.t0 - w.late <= t && t <= w.t1).Select(w => w.late).DefaultIfEmpty(0).Max();
+
+    /// <summary>Could this game's log have missed one as short as <paramref name="e"/>?</summary>
+    public bool Missable(VisualEvent e) => e.t1 != 0 && e.t1 - e.t0 < Gap(e.t0);
 
     /// <summary>The sample nearest a moment (for pictures, heroes and the state of the game).</summary>
     public int Sample(long t) {

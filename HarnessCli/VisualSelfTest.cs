@@ -594,6 +594,14 @@ internal static class VisualSelfTest {
         x = x, y = y, x1 = double.IsNaN(endX) ? x : endX, y1 = double.IsNaN(endY) ? y : endY, hx = heroX, hy = heroY
     };
 
+    private static string Packed(VisualSample s, byte[] rgb) {
+        using var raw = new MemoryStream();
+        using (var w = new BinaryWriter(raw, System.Text.Encoding.UTF8, true)) VisualPack.Write(w, s, rgb);
+        using var packed = new MemoryStream();
+        using (var z = new System.IO.Compression.DeflateStream(packed, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(raw.ToArray());
+        return Convert.ToBase64String(packed.ToArray());
+    }
+
     private static void Activations() {
         const double secs = 30;
         // twelve rocks, one every 1.5 s, at five places in turn
@@ -640,6 +648,27 @@ internal static class VisualSelfTest {
         Check(r.Findings.Count == 0, "visual log: what starts at a hero is that player's own: " + Say(r));
         r = Cmp(Flash(3).Select(e => { e.key = "Slash Impact R"; return e; }), []);
         Check(r.Findings.Count == 0, "visual log: a player's own hit effects stay out: " + Say(r));
+
+        // a log that looked rarely: a start is known only to lie up to `late` before its time
+        static IEnumerable<VisualEvent> Late(IEnumerable<VisualEvent> events, long late) => events.Select(e => { e.late = late; return e; });
+        r = Cmp(Fall(_ => 0), Late(Fall(_ => 1.0), 2000));
+        Check(r.Findings.Count == 0 && r.Unjudged == 12, $"visual log: 1 s apart but looks 2 s apart: not judged ({r.Unjudged}): " + Say(r));
+        r = Cmp(Fall(_ => 0), Late(Fall(_ => 1.0), 100));
+        Check(r.Findings is [{ Kind: "out-of-step" }] && r.Unjudged == 0, "visual log: 1 s apart with looks 0.1 s apart is off: " + Say(r));
+        static List<VisualEvent> Sparse(IEnumerable<VisualEvent> events) {
+            var log = Log(secs, events);
+            log.Add(new VisualEvent { kind = "slow", scene = "Wisp_02", t0 = 1_000_000, t1 = 1_000_000 + (long) (secs * 1000), late = 400 });
+            return log;
+        }
+
+        r = VisualCompare.Run(samplesA, samplesB, new VisualConfig(), Log(secs, Flash(3)), Sparse([]));
+        Check(r.Findings.Count == 0 && r.Unjudged == 3, $"visual log: a flash shorter than the other log's looks may have been missed ({r.Unjudged}): " + Say(r));
+        r = VisualCompare.Run(samplesA, samplesB, new VisualConfig(), Log(secs, Enumerable.Range(0, 3).Select(k => On("Pods/flash", 6 + 4 * k, 0.8, 47, 9))), Sparse([]));
+        Check(r.Findings is [{ Kind: "one-sided" }], "visual log: one longer than the looks is missed for real: " + Say(r));
+        var packed = Packed(new VisualSample { seq = 7, t = 9, scene = "Wisp_02", held = false, heroes = [new VisualHero { name = "local", x = 1.5 }], items = [new VisualItem { key = "Pod", a = 0.5, frame = 3, dt = 33 }], settings = new() { ["fade"] = "0" }, imgW = 2, imgH = 1 }, [1, 2, 3, 4, 5, 6]);
+        var back = VisualPack.Read(packed);
+        Check(back is { seq: 7, t: 9, scene: "Wisp_02", held: false, imgW: 2 } && back.heroes[0].x == 1.5 && back.items[0] is { key: "Pod", a: 0.5, frame: 3, dt: 33, sprite: null } &&
+              back.settings!["fade"] == "0" && back.img == VisualPack.Image([1, 2, 3, 4, 5, 6]), "visual: a packed sample comes back whole");
 
         // homing shots: one start, each game's shot ends at that game's own hero (heroes at x = 30 on the host and 65 on the client)
         static IEnumerable<VisualEvent> Shots(double endX, double heroX) => Enumerable.Range(0, 4).Select(k =>

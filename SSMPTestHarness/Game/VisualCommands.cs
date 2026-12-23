@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Threading.Tasks;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -22,7 +23,8 @@ namespace SSMPTestHarness.Game;
 /// </summary>
 internal sealed class VisualCommands {
     private const int ImgW = 320, ImgH = 180, MaxItems = 1500, UiLayer = 5, EventsPerRead = 200;
-    private const float ViewMargin = 2f, SliceMs = 3f, LimitMs = 8f, StartSeconds = 3f;
+    private const float ViewMargin = 2f, SliceMs = 3f, LimitMs = 4f, StartSeconds = 3f, LongFrameMs = 60f;
+    private const int ReadChars = 250_000;
 
     private sealed class Entry {
         public VisualSample Sample = new();
@@ -41,14 +43,20 @@ internal sealed class VisualCommands {
     private readonly Dictionary<int, string> _names = new();
     private readonly List<(float dist, VisualItem item)> _found = new();
     private readonly Stack<byte[]> _pool = new();
-    private readonly MemoryStream _packed = new();
-    private double _startMsMax, _readMsMax, _readbackMsMax, _frameMaxStart, _frameMax;
+    private readonly MemoryStream _packed = new(), _raw = new();
+    private readonly JArray _longFrames = new();
+    private readonly System.Text.StringBuilder _work = new();
+    private Coroutine? _monitor;
+    private double _stepMsMax;
+    private int _sampleFramesMax;
+    private long _heapStart, _allocated;
+    private double _startMsMax, _readbackMsMax, _frameMaxStart, _frameMax;
     private int _slow, _slowWithGc, _gcStart, _gcs, _warmups;
     private float _startedAt;
     private Coroutine? _loop;
     private VisualGrabber? _grabber;
     private RenderTexture? _half, _small;
-    private string _keyScene = "";
+    private string _keyScene = "", _warmScene = "";
     private long _seq;
     private int _capacity = 120, _startFrame, _frames, _samples, _errors;
     private double _totalMs, _maxMs;
@@ -90,13 +98,24 @@ internal sealed class VisualCommands {
             _capacity = Mathf.CeilToInt(hz * seconds);
             _samples = _errors = 0;
             _totalMs = _maxMs = 0;
-            _startMsMax = _readMsMax = _readbackMsMax = _frameMaxStart = _frameMax = 0;
+            _startMsMax = _readbackMsMax = _frameMaxStart = _frameMax = 0;
             _slow = _slowWithGc = _warmups = 0;
             _gcStart = GC.CollectionCount(0);
             _startedAt = Time.realtimeSinceStartup;
-            _keyScene = "";
+            _keyScene = _warmScene = "";
             _lastError = null;
             _startFrame = Time.frameCount;
+            _stepMsMax = 0;
+            _sampleFramesMax = 0;
+            _allocated = 0;
+            _longFrames.Clear();
+            _work.Clear();
+            // the game collects garbage only when the heap is large or a room loads, and then for long: better now than in the middle
+            Step("forced-gc", () => GCManager.ForceCollect());
+            _gcStart = GC.CollectionCount(0);
+            _heapStart = GC.GetTotalMemory(false);
+            _monitor = _plugin.StartCoroutine(Monitor());
+            _log.Reset();
             _logged = list && (req.Bool("log") ?? true);
             if (_logged) _log.Start();
             _loop = _plugin.StartCoroutine(Loop(1f / hz, image, list, Mathf.Clamp(req.Float("maxMinutes") ?? 30f, 1f, 240f) * 60f));
@@ -104,25 +123,31 @@ internal sealed class VisualCommands {
         else if (action != "status") throw new HarnessException("bad_args", "action must be start, stop or status");
 
         var frames = _loop != null ? Time.frameCount - _startFrame : _frames;
-        return new JObject {
+        var res = new JObject {
             ["recording"] = _loop != null, ["buffered"] = _ring.Count, ["latestSeq"] = _seq, ["samples"] = _samples, ["errors"] = _errors, ["lastError"] = _lastError,
             ["sampleMsMean"] = _samples > 0 ? Math.Round(_totalMs / _samples, 2) : 0, ["sampleMsMax"] = Math.Round(_maxMs, 2),
             ["frameMsMean"] = frames > 0 ? Math.Round(_totalMs / frames, 3) : 0, ["asyncReadback"] = SystemInfo.supportsAsyncGPUReadback,
             // start-up work (caches, textures; also after a room change) is not part of sampleMs
-            ["startMsMax"] = Math.Round(_startMsMax, 2), ["warmups"] = _warmups, ["samplesOver8ms"] = _slow, ["samplesOver8msWithGc"] = _slowWithGc,
-            ["gcs"] = _loop != null ? GC.CollectionCount(0) - _gcStart : _gcs, ["readbackMsMax"] = Math.Round(_readbackMsMax, 2), ["readMsMax"] = Math.Round(_readMsMax, 2),
+            ["startMsMax"] = Math.Round(_startMsMax, 2), ["warmups"] = _warmups, ["samplesOver4ms"] = _slow, ["samplesOver4msWithGc"] = _slowWithGc,
+            ["gcs"] = _loop != null ? GC.CollectionCount(0) - _gcStart : _gcs, ["readbackMsMax"] = Math.Round(_readbackMsMax, 2),
             // whole frames of the game, whatever made them long: in the first 3 s of the recording and after
             ["gameFrameMsMaxStart"] = Math.Round(_frameMaxStart, 1), ["gameFrameMsMax"] = Math.Round(_frameMax, 1),
-            // the activation log, not part of the numbers above: mean and longest step per frame after each room's start-up
-            ["activation"] = _logged, ["activationMsMean"] = Math.Round(_log.MeanMs, 3), ["activationMsMax"] = Math.Round(_log.MaxMs, 2),
-            ["activationStartMsMax"] = Math.Round(_log.StartMs, 2), ["activationWatched"] = _log.WatchedCount, ["activationEvents"] = _log.Count,
-            ["activationDropped"] = _log.Dropped, ["activationCycleFramesMax"] = _log.CycleFrames,
-            ["now"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            // a sample is taken over several frames: its longest step (samplesOver4ms counts samples with one), and the most frames one took
+            ["sampleStepMsMax"] = Math.Round(_stepMsMax, 2), ["sampleFramesMax"] = _sampleFramesMax,
+            // every long frame with what the recorder did in it; gc = collections in it. Heap and what the recording itself added to it, MB
+            ["longFrames"] = _longFrames.DeepClone(), ["heapMbStart"] = _heapStart >> 20, ["heapMb"] = GC.GetTotalMemory(false) >> 20,
+            ["recorderAllocMb"] = _allocated >> 20,
+            ["activation"] = _logged, ["now"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
+        // the activation log, not part of the numbers above
+        if (_logged) _log.Report(res);
+        return res;
     }
 
     private void StopLoop() {
         _log.Stop();
+        if (_monitor != null) _plugin.StopCoroutine(_monitor);
+        _monitor = null;
         if (_loop == null) return;
         _plugin.StopCoroutine(_loop);
         _loop = null;
@@ -137,16 +162,12 @@ internal sealed class VisualCommands {
         var endOfFrame = new WaitForEndOfFrame();
         var moving = false;
         while (Time.realtimeSinceStartup < end) {
-            FrameTime();
             var gm = GameManager.UnsafeInstance;
             var transition = gm != null && gm.IsInSceneTransition;
             // a new room, or a room that has just finished loading: fill the caches over several frames before the next sample
-            if (list && (GameCommands.CurrentScene() != _keyScene || (moving && !transition))) {
+            if (list && (GameCommands.CurrentScene() != _warmScene || (moving && !transition))) {
                 var warm = WarmUp(image);
-                while (warm.MoveNext()) {
-                    yield return warm.Current;
-                    FrameTime();
-                }
+                while (warm.MoveNext()) yield return warm.Current;
             }
 
             moving = transition;
@@ -158,30 +179,58 @@ internal sealed class VisualCommands {
             // uneven on purpose: an animation whose loop matches a fixed interval would always be caught at one frame
             var step = interval * (0.85f + 0.3f * (float) _random.NextDouble());
             next = Mathf.Max(next + step, Time.realtimeSinceStartup + step / 2);
-            var watch = Stopwatch.StartNew();
             var armed = false;
+            var arm = Stopwatch.StartNew();
             if (image) Guard(() => armed = Arm());
-            watch.Stop();
-            yield return endOfFrame; // after rendering: the list and the image are of the same frame
-            watch.Start();
-            Guard(() => Take(list, armed, watch));
-            if (_grabber != null) _grabber.enabled = false;
+            var armMs = arm.Elapsed.TotalMilliseconds;
+            yield return endOfFrame; // after rendering: the picture and the first part of the list are of the same frame
+            var take = Take(list, armed, armMs);
+            while (take.MoveNext()) yield return take.Current;
             yield return null;
         }
 
         _frames = Time.frameCount - _startFrame;
         _loop = null;
         _log.Stop();
+        if (_monitor != null) _plugin.StopCoroutine(_monitor);
+        _monitor = null;
     }
 
-    private void FrameTime() {
-        // the frame that just ended; the first one after "start" began before the recording
-        var ms = Time.unscaledDeltaTime * 1000.0;
-        if (Time.realtimeSinceStartup - _startedAt < StartSeconds) _frameMaxStart = Math.Max(_frameMaxStart, ms);
-        else _frameMax = Math.Max(_frameMax, ms);
+    /// <summary>Times every frame and notes the long ones with what the recorder did in them.</summary>
+    private IEnumerator Monitor() {
+        var gcs = GC.CollectionCount(0);
+        while (true) {
+            yield return null;
+            // the frame that just ended; the first one after "start" began before the recording
+            var ms = Time.unscaledDeltaTime * 1000.0;
+            if (Time.realtimeSinceStartup - _startedAt < StartSeconds) _frameMaxStart = Math.Max(_frameMaxStart, ms);
+            else _frameMax = Math.Max(_frameMax, ms);
+            var collected = GC.CollectionCount(0) - gcs;
+            gcs += collected;
+            if (ms >= LongFrameMs && _longFrames.Count < 20)
+                _longFrames.Add(new JObject {
+                    ["t"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["afterSec"] = Math.Round(Time.realtimeSinceStartup - _startedAt, 1),
+                    ["ms"] = Math.Round(ms), ["gc"] = collected, ["recorder"] = _work.ToString().Trim(), ["logMs"] = Math.Round(_log.LastMs, 2)
+                });
+            _work.Clear();
+        }
     }
 
-    private void Started(Stopwatch watch) => _startMsMax = Math.Max(_startMsMax, watch.Elapsed.TotalMilliseconds);
+    /// <summary>One step of the recorder on the main thread: its time and what it added to the heap.</summary>
+    private double Step(string what, Action a) {
+        var heap = GC.GetTotalMemory(false);
+        var watch = Stopwatch.StartNew();
+        Guard(a);
+        var ms = watch.Elapsed.TotalMilliseconds;
+        _allocated += Math.Max(0, GC.GetTotalMemory(false) - heap);
+        _work.Append(what).Append(' ').Append(Math.Round(ms, 1)).Append("ms ");
+        return ms;
+    }
+
+    private void Started(Stopwatch watch) {
+        _startMsMax = Math.Max(_startMsMax, watch.Elapsed.TotalMilliseconds);
+        _work.Append("start-up ").Append(Math.Round(watch.Elapsed.TotalMilliseconds, 1)).Append("ms ");
+    }
 
     /// <summary>
     /// Everything that costs much only the first time, one step per frame: textures and the grabber, one picture, the settings, then the names and
@@ -190,7 +239,7 @@ internal sealed class VisualCommands {
     private IEnumerator WarmUp(bool image) {
         _warmups++;
         var watch = Stopwatch.StartNew();
-        Rekey(GameCommands.CurrentScene());
+        Rekey(_warmScene = GameCommands.CurrentScene());
         if (image) {
             var armed = false;
             Guard(() => armed = Arm());
@@ -243,8 +292,11 @@ internal sealed class VisualCommands {
         Started(watch);
         if (!_log.Running) yield break;
         yield return null;
-        var attach = _log.Attach(_keyScene);
-        while (attach.MoveNext()) yield return attach.Current;
+        var attach = _log.Attach(_warmScene);
+        while (attach.MoveNext()) {
+            _work.Append("log-attach ");
+            yield return attach.Current;
+        }
     }
 
     private void Rekey(string scene) {
@@ -300,40 +352,105 @@ internal sealed class VisualCommands {
         return true;
     }
 
-    private void Take(bool list, bool armed, Stopwatch watch) {
+    /// <summary>
+    /// One sample over as many frames as it needs, no step much over SliceMs: the camera, the heroes and the picture first, then what is drawn (each
+    /// object stamped with how much later it was read), then the room settings.
+    /// </summary>
+    private IEnumerator Take(bool list, bool armed, double armMs) {
+        var endOfFrame = new WaitForEndOfFrame();
         var gc = GC.CollectionCount(0);
-        var gm = GameManager.UnsafeInstance;
-        var cams = GameCameras.SilentInstance;
-        var cam = cams != null ? cams.mainCamera : null;
-        var hero = HeroController.UnsafeInstance;
-        var s = new VisualSample {
-            seq = _seq + 1, t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), scene = GameCommands.CurrentScene(),
-            gameState = gm != null ? gm.GameState.ToString() : "", transition = gm != null && gm.IsInSceneTransition,
-            heroControl = hero != null && hero.acceptingInput && !hero.controlReqlinquished,
-            held = hero != null ? Held(hero) : null,
-            fade = gm != null ? Math.Round(ScreenFaderUtils.GetColour().a, 3) : 0
-        };
-        if (cam != null) {
-            var p = cam.transform.position;
-            s.camX = R(p.x); s.camY = R(p.y); s.camZ = R(p.z);
-            s.fov = R(cam.fieldOfView); s.aspect = Math.Round(cam.aspect, 4);
-            if (cams!.tk2dCam != null) s.zoom = R(cams.tk2dCam.ZoomFactor);
+        var s = new VisualSample();
+        var entry = new Entry { Sample = s };
+        Camera? cam = null;
+        GameCameras? cams = null;
+        HeroController? hero = null;
+        var total = armMs;
+        var worst = armMs;
+        var frames = 1;
+        void Count(double ms) {
+            total += ms;
+            worst = Math.Max(worst, ms);
         }
 
-        if (hero != null) s.heroes.Add(new VisualHero { name = "local", x = R(hero.transform.position.x), y = R(hero.transform.position.y) });
-        AddRemoteHeroes(s);
-        if (list && cam != null) Collect(s, hero != null ? hero.transform : null);
-        ReadSettings(s, cams, cam, hero);
+        Count(Step("sample", () => {
+            var gm = GameManager.UnsafeInstance;
+            cams = GameCameras.SilentInstance;
+            cam = cams != null ? cams.mainCamera : null;
+            hero = HeroController.UnsafeInstance;
+            s.seq = _seq + 1;
+            s.t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            s.scene = GameCommands.CurrentScene();
+            s.gameState = gm != null ? gm.GameState.ToString() : "";
+            s.transition = gm != null && gm.IsInSceneTransition;
+            s.heroControl = hero != null && hero.acceptingInput && !hero.controlReqlinquished;
+            s.held = hero != null ? Held(hero) : null;
+            s.fade = gm != null ? Math.Round(ScreenFaderUtils.GetColour().a, 3) : 0;
+            if (cam != null) {
+                var p = cam.transform.position;
+                s.camX = R(p.x); s.camY = R(p.y); s.camZ = R(p.z);
+                s.fov = R(cam.fieldOfView); s.aspect = Math.Round(cam.aspect, 4);
+                if (cams!.tk2dCam != null) s.zoom = R(cams.tk2dCam.ZoomFactor);
+            }
 
-        var entry = new Entry { Sample = s, Made = Time.realtimeSinceStartup };
-        if (armed && _grabber != null && _grabber.Done) Readback(entry);
-        watch.Stop();
-        s.costMs = Math.Round(watch.Elapsed.TotalMilliseconds, 2);
+            if (hero != null) s.heroes.Add(new VisualHero { name = "local", x = R(hero.transform.position.x), y = R(hero.transform.position.y) });
+            AddRemoteHeroes(s);
+            if (armed && _grabber != null && _grabber.Done) Readback(entry);
+        }));
+        if (_grabber != null) _grabber.enabled = false;
+
+        if (list && cam != null) {
+            var renderers = Array.Empty<Renderer>();
+            var entities = _entities;
+            yield return endOfFrame;
+            frames++;
+            Count(Step("find", () => {
+                Rekey(s.scene);
+                if (_plugin.Ssmp.Present) entities = _entities = _plugin.Ssmp.EntityMap();
+                renderers = Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None);
+            }));
+            _found.Clear();
+            var mine = hero != null ? hero.transform : null;
+            var at = 0;
+            while (at < renderers.Length) {
+                yield return endOfFrame;
+                frames++;
+                // the room has changed under it: the rest would be another room's
+                if (GameCommands.CurrentScene() != s.scene) yield break;
+                Count(Step("list", () => {
+                    var watch = Stopwatch.StartNew();
+                    var dt = (int) (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - s.t);
+                    while (at < renderers.Length && watch.Elapsed.TotalMilliseconds < SliceMs) Item(s, renderers[at++], mine, entities, dt);
+                }));
+            }
+        }
+
+        yield return endOfFrame;
+        frames++;
+        Count(Step("settings", () => {
+            var found = _found;
+            if (list && cam != null) {
+                if (found.Count > MaxItems) {
+                    found.Sort((a, b) => a.dist.CompareTo(b.dist));
+                    s.capped = true;
+                    s.dropped = found.Count - MaxItems;
+                    found.RemoveRange(MaxItems, s.dropped);
+                }
+
+                foreach (var f in found) s.items.Add(f.item);
+            }
+
+            ReadSettings(s, cams, cam, hero);
+        }));
+
+        entry.Made = Time.realtimeSinceStartup;
+        s.costMs = Math.Round(total, 2);
         _seq++;
         _samples++;
         _totalMs += s.costMs;
         _maxMs = Math.Max(_maxMs, s.costMs);
-        if (s.costMs > LimitMs) {
+        _stepMsMax = Math.Max(_stepMsMax, worst);
+        _sampleFramesMax = Math.Max(_sampleFramesMax, frames);
+        if (worst > LimitMs) {
             _slow++;
             if (GC.CollectionCount(0) != gc) _slowWithGc++;
         }
@@ -430,52 +547,38 @@ internal sealed class VisualCommands {
         s.settings = d;
     }
 
-    private void Collect(VisualSample s, Transform? hero) {
-        Rekey(s.scene);
-        var entities = _entities = _plugin.Ssmp.Present ? _plugin.Ssmp.EntityMap() : new Dictionary<GameObject, (ushort id, string role, string type)>();
-        var found = _found;
-        found.Clear();
-        foreach (var r in Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None)) {
-            if (!r.enabled) continue;
-            var particles = r is ParticleSystemRenderer;
-            // isVisible: drawn by some camera. A particle system without particles is not, so those are tested by place only
-            if (!particles && !r.isVisible) continue;
-            var go = r.gameObject;
-            if (go.layer == UiLayer) continue;
-            var t = r.transform;
-            var pos = t.position;
-            var bounds = r.bounds;
-            var centre = particles ? pos : bounds.center;
-            var ext = particles ? Vector3.zero : bounds.extents;
-            if (!VisualView.Contains(s, centre.x, centre.y, pos.z, ViewMargin, ext.x, ext.y)) continue;
-            ParticleSystem? system = null;
-            if (particles) {
-                system = go.GetComponent<ParticleSystem>();
-                if (system == null || !system.isPlaying || !system.emission.enabled) continue;
-            }
-
-            if (hero != null && t.IsChildOf(hero)) continue;
-            if (RemotePlayer(t)) continue;
-
-            var item = new VisualItem {
-                key = Key(t, entities), kind = particles ? "p" : "s",
-                x = R(pos.x), y = R(pos.y), z = R(pos.z), cx = R(centre.x), cy = R(centre.y), ex = R(ext.x), ey = R(ext.y)
-            };
-            if (!particles) Describe(item, r, t);
-            item.role = item.key.StartsWith("entity:", StringComparison.Ordinal) ? "gameplay" : Role(t);
-            var dx = centre.x - (float) s.camX;
-            var dy = centre.y - (float) s.camY;
-            found.Add((dx * dx + dy * dy, item));
+    private void Item(VisualSample s, Renderer r, Transform? hero, Dictionary<GameObject, (ushort id, string role, string type)> entities, int dt) {
+        // destroyed since the list was taken
+        if (r == null || !r.enabled) return;
+        var particles = r is ParticleSystemRenderer;
+        // isVisible: drawn by some camera. A particle system without particles is not, so those are tested by place only
+        if (!particles && !r.isVisible) return;
+        var go = r.gameObject;
+        if (go.layer == UiLayer) return;
+        var t = r.transform;
+        var pos = t.position;
+        var bounds = r.bounds;
+        var centre = particles ? pos : bounds.center;
+        var ext = particles ? Vector3.zero : bounds.extents;
+        if (!VisualView.Contains(s, centre.x, centre.y, pos.z, ViewMargin, ext.x, ext.y)) return;
+        ParticleSystem? system = null;
+        if (particles) {
+            system = go.GetComponent<ParticleSystem>();
+            if (system == null || !system.isPlaying || !system.emission.enabled) return;
         }
 
-        if (found.Count > MaxItems) {
-            found.Sort((a, b) => a.dist.CompareTo(b.dist));
-            s.capped = true;
-            s.dropped = found.Count - MaxItems;
-            found.RemoveRange(MaxItems, s.dropped);
-        }
+        if (hero != null && t.IsChildOf(hero)) return;
+        if (RemotePlayer(t)) return;
 
-        foreach (var f in found) s.items.Add(f.item);
+        var item = new VisualItem {
+            key = Key(t, entities), kind = particles ? "p" : "s",
+            x = R(pos.x), y = R(pos.y), z = R(pos.z), cx = R(centre.x), cy = R(centre.y), ex = R(ext.x), ey = R(ext.y), dt = dt
+        };
+        if (!particles) Describe(item, r, t);
+        item.role = item.key.StartsWith("entity:", StringComparison.Ordinal) ? "gameplay" : Role(t);
+        var dx = centre.x - (float) s.camX;
+        var dy = centre.y - (float) s.camY;
+        _found.Add((dx * dx + dy * dy, item));
     }
 
     /// <summary>
@@ -609,12 +712,6 @@ internal sealed class VisualCommands {
         }
     }
 
-    private string Pack(byte[] rgb) {
-        _packed.SetLength(0);
-        using (var z = new DeflateStream(_packed, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(rgb, 0, rgb.Length);
-        return Convert.ToBase64String(_packed.GetBuffer(), 0, (int) _packed.Length);
-    }
-
     /// <summary>The picture's buffer goes back into use; a sample asked for a second time then comes without its picture.</summary>
     private void Recycle(Entry e) {
         if (e.Rgb != null && e.Rgb.Length == ImgW * ImgH * 3) _pool.Push(e.Rgb);
@@ -630,9 +727,10 @@ internal sealed class VisualCommands {
         var events = _logged ? _log.Read(eventsSince, EventsPerRead) : new List<VisualEvent>();
         var more = events.Count == EventsPerRead;
         long lost = 0;
+        var chars = 0;
         foreach (var e in _ring.ToArray()) {
             if (e.Sample.seq <= since) continue;
-            if (samples.Count >= limit) {
+            if (samples.Count >= limit || chars >= ReadChars) {
                 more = true;
                 break;
             }
@@ -640,21 +738,36 @@ internal sealed class VisualCommands {
             // keep the order: an image still on its way holds back the samples after it (given up after 2 s)
             if (e.Pending && Time.realtimeSinceStartup - e.Made < 2f) break;
             if (samples.Count == 0) lost = e.Sample.seq - since - 1;
-            var watch = Stopwatch.StartNew();
-            if (e.Rgb != null) e.Sample.img = Pack(e.Rgb);
-            // written once, as text: a token tree of a thousand items is many thousand objects
-            samples.Add(new JRaw(JsonConvert.SerializeObject(e.Sample)));
-            e.Sample.img = null;
-            Recycle(e);
-            _readMsMax = Math.Max(_readMsMax, watch.Elapsed.TotalMilliseconds);
+            // packed on another thread: the picture's buffer is this task's until it is done
+            var rgb = e.Rgb;
+            e.Rgb = null;
+            var pack = Task.Run(() => Packed(e.Sample, rgb));
+            while (!pack.IsCompleted) yield return null;
+            if (rgb != null && rgb.Length == ImgW * ImgH * 3) _pool.Push(rgb);
+            var text = pack.Result;
+            chars += text.Length;
+            _allocated += 2L * text.Length;
+            samples.Add(text);
             last = e.Sample.seq;
-            yield return null; // one sample per frame: packing several at once would hitch
         }
 
+        var lines = Task.Run(() => JsonConvert.SerializeObject(events));
+        while (!lines.IsCompleted) yield return null;
         req.Result = new JObject {
-            ["events"] = new JRaw(JsonConvert.SerializeObject(events)), ["eventsNext"] = eventsSince + events.Count,
+            ["events"] = new JRaw(lines.Result), ["eventsNext"] = eventsSince + events.Count,
             ["samples"] = samples, ["lastSeq"] = last, ["latestSeq"] = _seq, ["more"] = more, ["lost"] = Math.Max(0, lost), ["recording"] = _loop != null
         };
+    }
+
+    /// <summary>Runs on a worker thread; one read at a time (the buffers are shared).</summary>
+    private string Packed(VisualSample sample, byte[]? rgb) {
+        lock (_raw) {
+            _raw.SetLength(0);
+            using (var w = new BinaryWriter(_raw, System.Text.Encoding.UTF8, true)) VisualPack.Write(w, sample, rgb);
+            _packed.SetLength(0);
+            using (var z = new DeflateStream(_packed, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(_raw.GetBuffer(), 0, (int) _raw.Length);
+            return Convert.ToBase64String(_packed.GetBuffer(), 0, (int) _packed.Length);
+        }
     }
 
     private IEnumerator View(CommandRequest req) {
@@ -681,7 +794,7 @@ internal sealed class VisualCommands {
             cam.Render();
             cam.targetTexture = null;
             req.Result = new JObject {
-                ["img"] = Pack(ReadNow(rt)), ["imgW"] = ImgW, ["imgH"] = ImgH, ["camX"] = x, ["camY"] = y, ["fov"] = cam.fieldOfView,
+                ["img"] = VisualPack.Image(ReadNow(rt)), ["imgW"] = ImgW, ["imgH"] = ImgH, ["camX"] = x, ["camY"] = y, ["fov"] = cam.fieldOfView,
                 ["scene"] = GameCommands.CurrentScene()
             };
         } finally {

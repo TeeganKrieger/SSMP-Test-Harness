@@ -123,6 +123,8 @@ internal sealed class VisualResult {
     public int Judged, OutOfView;
     /// <summary>The rules for short things read the activation logs.</summary>
     public bool Logged;
+    /// <summary>Appearances the logs' looks were too far apart to judge (too late a start, or short enough to be missed).</summary>
+    public int Unjudged;
     /// <summary>Client camera minus host camera where the pictures were not compared for it.</summary>
     public List<(double x, double y)> CameraGaps = new();
 }
@@ -759,6 +761,10 @@ internal static class VisualCompare {
                     list.Add(episode);
                     // what starts at this game's own hero is the player's own, which only their game need show
                     if (!mine.Ready(e, cfg) || !other.Watching(e.scene, e.t0 - wait, e.t0 + pair) || mine.AtHero(e, cfg.OwnDist, ownOnly: true)) continue;
+                    if (other.Missable(e)) {
+                        res.Unjudged++;
+                        continue;
+                    }
                     res.Judged++;
                     // the same name at the same place and time under another parent
                     if (other.Events.Any(o => o.scene == e.scene && o.kind == e.kind && Math.Abs(o.t0 - e.t0) <= pair && o.key[(o.key.LastIndexOf('/') + 1)..] == leaf &&

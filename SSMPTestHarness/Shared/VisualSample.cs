@@ -27,6 +27,8 @@ public sealed class VisualItem {
     public string? role;
     /// <summary>World scale, negative when flipped.</summary>
     public double sx = 1, sy = 1;
+    /// <summary>A sample is taken over several frames: ms after <see cref="VisualSample.t"/> this object was read.</summary>
+    public int dt;
 }
 
 public sealed class VisualHero {
@@ -75,6 +77,8 @@ public sealed class VisualEvent {
     public string? role;
     /// <summary>Unix ms (the samples' clock) of switching on and off; t1 = 0: still on when the watching ended.</summary>
     public long t0, t1;
+    /// <summary>The true start was at most this many ms before t0 (time since the last look). "slow" lines: looks that far apart from t0 to t1.</summary>
+    public long late;
     /// <summary>Place at the start, the last place seen while on, and where this game's own hero was then.</summary>
     public double x, y, z, x1, y1, hx, hy;
 }
