@@ -35,6 +35,7 @@ public static class SelfTest {
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "fight") return FightSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "baseline") return BaselineSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "memory") return MemoryLoopSelfTest.Run();
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "sweep") return WorldSweepSelfTest.Run();
         RowLabels();
         Simplify();
         Grid();
@@ -82,6 +83,7 @@ public static class SelfTest {
         _failures += FightSelfTest.Run();
         _failures += BaselineSelfTest.Run();
         _failures += MemoryLoopSelfTest.Run();
+        _failures += WorldSweepSelfTest.Run();
         _failures += SingleInstanceSelfTest.Run();
         _failures += SaveStopSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
