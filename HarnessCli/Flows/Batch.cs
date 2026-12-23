@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using HarnessCli.Client;
@@ -18,11 +19,16 @@ internal interface IBatchRow {
 /// The runner of late-batch and fight-batch: each boss is run, then put back (also after a failure). The state file is written after every step, so the same
 /// command goes on where it stopped: bosses with a result are not run again (errors and unfinished ones are; other results than "ok" with retryFailed). A boss
 /// that cannot be put back ends the batch: the next one would start from changed values.
+/// Ctrl+C or kill stops the run and still puts the running boss back. While a boss is changed its data stands in DIR/open-restore.json: a run that finds that
+/// file (the last one was killed hard) puts the boss back first, whatever its --bosses list says.
 /// </summary>
 internal static class Batch<T> where T : class, IBatchRow, new() {
+    public const string OpenRestore = "open-restore.json";
+
     public static async Task<List<T>> Run(List<(JsonObject boss, string? skip)> bosses, string dir, string stateFile, bool retryFailed,
         Func<JsonObject, T, Task> run, Func<JsonObject, Task<bool>> restore, Func<List<T>, string> summary, Func<T, Task>? finished = null) {
         Directory.CreateDirectory(dir);
+        var open = Path.Combine(dir, OpenRestore);
         var file = Path.Combine(dir, stateFile);
         var rows = File.Exists(file) ? JsonSerializer.Deserialize<List<T>>(File.ReadAllText(file))! : new List<T>();
 
@@ -41,11 +47,32 @@ internal static class Batch<T> where T : class, IBatchRow, new() {
             }
 
             Save();
+            if (row.Restored) File.Delete(open);
             if (!row.Restored) Console.Error.WriteLine($"batch: {row.Boss} could not be put back; stopping. Fix it (boss-restore), then run the same command again.");
             return row.Restored;
         }
 
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(FlowContext.Ct);
+        void Stop(string how) {
+            Console.Error.WriteLine($"batch: {how}: stopping and putting the boss back (again to quit at once; the next run with the same --out finishes it)");
+            stop.Cancel();
+        }
+
+        // a second Ctrl+C is left to kill the process
+        ConsoleCancelEventHandler interrupt = (_, e) => { e.Cancel = !stop.IsCancellationRequested; Stop("Ctrl+C"); };
+        Console.CancelKeyPress += interrupt;
+        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, c => { c.Cancel = true; Stop("SIGTERM"); });
+        var outer = FlowContext.Ct;
+
+        try {
         // first what an earlier run left changed
+        if (File.Exists(open) && JsonNode.Parse(File.ReadAllText(open)) is JsonObject pending && pending["id"]?.ToString() is { Length: > 0 } pendingId) {
+            Console.WriteLine($"batch: {pendingId} was not put back by the last run; doing that first");
+            var left = rows.FirstOrDefault(r => r.Boss == pendingId);
+            if (left == null) rows.Add(left = new T { Boss = pendingId, Result = "error: the run was killed", Restored = false });
+            if (!await PutBack(pending, left)) return rows;
+        }
+
         foreach (var (boss, _) in bosses) {
             var left = rows.FirstOrDefault(r => r.Boss == boss["id"]!.ToString());
             if (left is { Restored: false } && !await PutBack(boss, left)) return rows;
@@ -67,22 +94,34 @@ internal static class Batch<T> where T : class, IBatchRow, new() {
             Console.WriteLine($"=== batch: {id} ===");
             (row.Result, row.Restored) = ("running", false);
             Save();
+            File.WriteAllText(open, boss.ToJsonString());
             var clock = Stopwatch.StartNew();
             try {
-                await run(boss, row);
-            } catch (Exception e) when (e is not (SaveAlertException or OperationCanceledException)) {
+                FlowContext.Ct = stop.Token;
+                var running = run(boss, row);
+                // a call that does not watch the token is not waited for longer than this
+                var stopped = Task.Delay(Timeout.Infinite, stop.Token).ContinueWith(_ => Task.Delay(TimeSpan.FromSeconds(20)), TaskScheduler.Default).Unwrap();
+                if (await Task.WhenAny(running, stopped) == running) await running;
+            } catch (Exception e) when (e is not SaveAlertException && (e is not OperationCanceledException || stop.IsCancellationRequested)) {
                 Console.Error.WriteLine($"batch: {id}: {e.Message}");
                 row.Result = "error: " + e.Message;
             }
 
+            // the put-back itself is not cancelled
+            FlowContext.Ct = outer;
+            if (stop.IsCancellationRequested) row.Result = "error: stopped";
             var restored = await PutBack(boss, row);
             row.Minutes = Math.Round(clock.Elapsed.TotalMinutes, 1);
             Save();
-            if (finished != null) await finished(row);
-            if (!restored) break;
+            if (finished != null && !stop.IsCancellationRequested) await finished(row);
+            if (!restored || stop.IsCancellationRequested) break;
         }
 
         return rows;
+        } finally {
+            Console.CancelKeyPress -= interrupt;
+            FlowContext.Ct = outer;
+        }
     }
 }
 
@@ -122,6 +161,7 @@ internal sealed class TransportWatch(IHarnessBackend inner) : IHarnessBackend {
             Console.WriteLine($"batch: {e.Message}");
         }
 
+        FlowContext.Ct.ThrowIfCancellationRequested();
         Console.WriteLine("batch: a request did not get through; putting back and trying once more");
         if (!await restore()) throw new CliError("not put back after a failed request");
         return await run();

@@ -126,6 +126,28 @@ internal static class FightRules {
         return Ok($"killed by {killer}: dead on both, doors open, control back" + (flagHost == false ? "; defeat not yet saved" : ""));
     }
 
+    /// <summary>One player after the kill, trying to get out of the room the normal way.</summary>
+    /// <param name="Out">No longer in the boss's scene.</param>
+    /// <param name="How">For a player who got out: how.</param>
+    /// <param name="Placed">The walker could not walk there; put next to the exit first (never past a closed gate).</param>
+    /// <param name="OnlyUp">The room's only exits are above: the walker cannot be expected to use them.</param>
+    internal sealed record Leaver(string Name, bool Out, string How, bool Placed, double X, double Y, bool Controllable, IReadOnlyList<string> ClosedGates, bool OnlyUp);
+
+    public const int LeaveSeconds = 60;
+
+    public static Step Exit(Leaver host, Leaver client) {
+        Step One(Leaver l) {
+            if (l.Out) return Ok($"{l.Name} {l.How}", l.Placed);
+            var where = $"{l.Name} at ({Hx.F(l.X)},{Hx.F(l.Y)}), {(l.Controllable ? "in control" : "no control")}, closed gates: {(l.ClosedGates.Count == 0 ? "none" : string.Join(", ", l.ClosedGates))}";
+            if (l.OnlyUp && l.Controllable && l.ClosedGates.Count == 0) return Skip($"the only way out is up, which the walker cannot do: {where}");
+            return Bad($"stuck: {l.Name} could not leave within {LeaveSeconds} s; {where}");
+        }
+
+        var (a, b) = (One(host), One(client));
+        if (a.Status == Fail && b.Status == Fail) return Bad($"{a.Note}; {client.Name} too, at ({Hx.F(client.X)},{Hx.F(client.Y)})");
+        return Both(a, b);
+    }
+
     public static Step Room(bool? flagHost, Side host, Side client, string scene, IReadOnlyList<string> closed) {
         if (flagHost != true) return Skip("the defeat was not saved (some bosses do that later)");
         if (host.Scene != scene || client.Scene != scene) return Skip("could not enter the room again");

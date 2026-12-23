@@ -54,7 +54,12 @@ public static class Arena {
     /// (or, with no boss, the heroes' shared lock area) > a rectangle around the boss as wide as one camera view (clipped to the scene). The boss is the reference unless it is
     /// outside the arena (flying away / hidden / background), inactive with no better knowledge, or the data says arenaRef=arena; then the arena centre at its lower edge is.
     /// </summary>
-    public static ArenaInfo? ArenaRectOf(Data data, BossState boss, IReadOnlyList<HeroState> heroes) {
+    public static ArenaInfo? ArenaRectOf(Data data, BossState boss, IReadOnlyList<HeroState> heroes, IReadOnlyList<Spot>? gates = null) {
+        var sceneW = heroes.FirstOrDefault(h => h.SceneW != null)?.SceneW;
+        var sceneH = heroes.FirstOrDefault(h => h.SceneH != null)?.SceneH;
+        // a boss that waits outside the scene (above the ceiling, before it appears) says nothing about where the arena is, except its x
+        var bossX = boss.X;
+        if (boss.X != null && boss.Y != null && (boss.Y < 0 || boss.X < 0 || boss.Y > sceneH || boss.X > sceneW)) boss = boss with { X = null, Y = null };
         var anyHero = heroes.FirstOrDefault(h => h.X != null);
         var areas = heroes.SelectMany(h => h.LockAreas).Where(a => a.Bounds != null).GroupBy(a => a.Name).Select(g => g.First()).ToList();
         LockArea? lockOfBoss = null;
@@ -86,16 +91,17 @@ public static class Arena {
             if (near != null) { rect = near.Bounds; source = $"camera lock area '{near.Name}' spanning the boss's x (boss itself is outside every lock area)"; }
         }
 
+        if (rect == null && gates != null && BetweenGates(gates, bossX ?? anyHero?.X) is { } between) { rect = between; source = "between the arena gates"; }
+
         if (rect == null && boss.X != null && boss.Y != null) {
             var hw = heroes.Select(h => h.View).FirstOrDefault(v => v != null) is { } v ? (v.MaxX - v.MinX) / 2 : 17;
             var hh = heroes.Select(h => h.View).FirstOrDefault(v => v != null) is { } v2 ? (v2.MaxY - v2.MinY) / 2 : 9;
-            var w = heroes.FirstOrDefault(h => h.SceneW != null)?.SceneW;
-            var h2 = heroes.FirstOrDefault(h => h.SceneH != null)?.SceneH;
-            rect = new Rect(Math.Max(0, boss.X.Value - hw), Math.Min(w ?? double.MaxValue, boss.X.Value + hw), Math.Max(0, boss.Y.Value - hh), Math.Min(h2 ?? double.MaxValue, boss.Y.Value + hh));
+            rect = new Rect(Math.Max(0, boss.X.Value - hw), Math.Min(sceneW ?? double.MaxValue, boss.X.Value + hw), Math.Max(0, boss.Y.Value - hh), Math.Min(sceneH ?? double.MaxValue, boss.Y.Value + hh));
             source = "around the boss (one camera view wide; no lock area, no data)";
         }
 
-        if (rect == null) return null;
+        // an impossible box (min above max, or a sliver) is no arena
+        if (rect == null || rect.MaxX - rect.MinX < 4 || rect.MaxY - rect.MinY < 2) return null;
         // Boss as reference only when it is a body inside the arena that the data does not call hidden/flying.
         var bossInside = boss.X != null && boss.Y != null && rect.Contains(boss.X.Value, boss.Y.Value, 0);
         var bossIsRef = bossInside && !boss.ArenaRef && boss.Active;
@@ -112,6 +118,22 @@ public static class Arena {
 
         return new ArenaInfo(rect, source, refX, refY, bossIsRef, note);
     }
+
+    /// <summary>The box between the nearest arena gate left and right of x.</summary>
+    private static Rect? BetweenGates(IReadOnlyList<Spot> gates, double? x) {
+        if (x == null) return null;
+        var left = gates.Where(g => g.X < x).OrderByDescending(g => g.X).FirstOrDefault();
+        var right = gates.Where(g => g.X > x).OrderBy(g => g.X).FirstOrDefault();
+        if (left == null || right == null || right.X - left.X > 120) return null;
+        var y = (left.Y + right.Y) / 2;
+        return new Rect(left.X, right.X, y - 6, y + 12);
+    }
+
+    /// <summary>The arena gates of an arena/state result: those of the battle scenes, and others named like one.</summary>
+    public static List<Spot> ReadGates(JsonNode? state) =>
+        (state?["battleScenes"] as JsonArray ?? []).SelectMany(b => b?["gates"] as JsonArray ?? [])
+            .Concat((state?["gates"] as JsonArray ?? []).Where(g => ((string?) g?["path"] ?? "").Contains("Battle Gate", StringComparison.OrdinalIgnoreCase)))
+            .Where(g => Hx.Num(g?["x"]) != null && Hx.Num(g?["y"]) != null).Select(g => new Spot(Hx.Num(g!["x"])!.Value, Hx.Num(g["y"])!.Value)).ToList();
 
     private static double DistY(Rect r, double y) => y < r.MinY ? r.MinY - y : y > r.MaxY ? y - r.MaxY : 0;
 
@@ -258,7 +280,8 @@ public static class Arena {
         }
 
         var noProbe = states.All(h => h.LockAreas.Count == 0 && h.View == null);
-        var arena = ArenaRectOf(data, boss ?? new BossState(null, null, false, arenaRef), states.Where(h => h.Scene == expectedScene).ToList());
+        var gates = ReadGates(Hx.R(await Call(order[0], "arena/state", new JsonObject { ["name"] = bossName }, 15000)));
+        var arena = ArenaRectOf(data, boss ?? new BossState(null, null, false, arenaRef), states.Where(h => h.Scene == expectedScene).ToList(), gates);
         Say($"{phase}: boss {(boss?.X == null ? "not found" : $"at ({boss.X:0.#},{boss.Y:0.#}) {(boss.Active ? "active" : "inactive")}")}; arena {(arena == null ? "unknown" : $"{arena.Rect} from {arena.Source}; reference = {arena.RefNote} ({arena.RefX:0.#},{arena.RefY:0.#})")}");
         if (noProbe) Say("plugin has no arena/probe (or it failed): camera view and lock zones unknown, only positions are compared");
 
@@ -326,6 +349,16 @@ public static class Arena {
             }
         }
 
+        // where everybody stands now: in the arena or not (without an arena nobody can be said to be)
+        var inside = arena != null;
+        for (var i = 0; i < order.Count; i++) {
+            var e = (JsonObject) heroesJson[i]!;
+            var pos = (e["after"] ?? e["before"]) as JsonObject;
+            var within = arena != null && states[i].Scene == expectedScene && pos != null && arena.Rect.Contains(Hx.Num(pos["x"])!.Value, Hx.Num(pos["y"])!.Value);
+            e["inside"] = within;
+            inside &= within;
+        }
+
         var ok = warnings.Count == 0;
         var summary = $"{phase}: " + string.Join("; ", order.Select((inst, i) => {
             var e = (JsonObject) heroesJson[i]!;
@@ -334,7 +367,7 @@ public static class Arena {
             return $"{inst} {pos} {view}{((bool?) e["moved"] == true ? ", moved" : ", in place or untouched")}";
         })) + $"; boss {(boss?.X == null ? "not found" : $"({boss.X:0.#},{boss.Y:0.#})")}" + (warnings.Count > 0 ? $"; WARNING: {string.Join(" | ", warnings)}" : "");
         return new JsonObject {
-            ["ok"] = ok, ["moved"] = moved, ["phase"] = phase, ["warnings"] = new JsonArray(warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray()),
+            ["ok"] = ok, ["inside"] = inside, ["moved"] = moved, ["phase"] = phase, ["warnings"] = new JsonArray(warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray()),
             ["heroes"] = heroesJson,
             ["boss"] = boss?.X == null ? null : new JsonObject { ["x"] = boss.X, ["y"] = boss.Y, ["active"] = boss.Active },
             ["arena"] = arena == null ? null : new JsonObject { ["rect"] = arena.Rect.ToString(), ["source"] = arena.Source, ["reference"] = arena.RefNote },
