@@ -15,7 +15,8 @@ namespace HarnessCli.Flows;
 internal static class RoomDiff {
     private const string Usage = "usage: harness room-diff --host INSTANCE --client INSTANCE [--baseline DIR] [--out DIR] [--gap 2]\n" +
                                  "       harness room-diff --replay DIR [--baseline DIR] [--out DIR]";
-    private const string LateUsage = "usage: harness late-entry --host INSTANCE --client INSTANCE --boss NAME [--after 15] [--admin INSTANCE] [--out DIR] [--staging Bay_01] [--var k=v (for boss-start)]...";
+    private const string LateUsage = "usage: harness late-entry --host INSTANCE --client INSTANCE --boss NAME [--scene SCENE] [--gate GATE] [--after 15] [--admin INSTANCE] [--out DIR] [--staging Bay_01] " +
+                                     "[--var k=v (for boss-start)]...\n       --scene: for a boss without a scene in data/bosses.json (or not listed there; --boss is then the boss entity's name)";
     private const int ShownDiffs = 8;
     private static readonly string[] Takes = ["host-1", "host-2", "client-1", "client-2"];
 
@@ -67,22 +68,38 @@ internal static class RoomDiff {
         }
     }
 
+    private const string Late = "only with late entry", Second = "whenever a player enters second";
+
     internal static int Analyse(string dir, string outDir, string? baseline) {
         var (res, host, client) = LoadDir(dir);
         if (baseline != null) RoomCompare.ApplyBaseline(res, LoadDir(baseline).result);
         Directory.CreateDirectory(outDir);
 
-        static JsonObject Json1(RoomFinding f) => new() {
-            ["object"] = f.Path, ["importance"] = RoomCompare.CategoryNames[f.Category], ["count"] = f.Count, ["x"] = Math.Round(f.X, 2), ["y"] = Math.Round(f.Y, 2),
-            ["diffs"] = new JsonArray(f.Diffs.Take(200).Select(d => (JsonNode) new JsonObject {
-                ["object"] = d.Path, ["what"] = d.Key, ["host"] = d.Host, ["client"] = d.Client, ["objects"] = d.Objects, ["note"] = d.Note
-            }).ToArray()),
-            ["moreDiffs"] = Math.Max(0, f.Diffs.Count - 200)
+        static JsonObject Diff(RoomDiffEntry d) => new() {
+            ["object"] = d.Path, ["what"] = d.Key, ["host"] = d.Host, ["client"] = d.Client, ["objects"] = d.Objects, ["note"] = d.Note
         };
+        static JsonArray Json1(List<RoomFinding> list) => new(list.Select(f => (JsonNode) new JsonObject {
+            ["object"] = f.Path, ["importance"] = RoomCompare.CategoryNames[f.Category], ["count"] = f.Count, ["x"] = Math.Round(f.X, 2), ["y"] = Math.Round(f.Y, 2),
+            ["diffs"] = new JsonArray(f.Diffs.Take(200).Select(d => (JsonNode) Diff(d)).ToArray()), ["moreDiffs"] = Math.Max(0, f.Diffs.Count - 200)
+        }).ToArray());
+
+        // room settings first, whichever list they are in
+        bool IsSettings(RoomFinding f) => f.Path == "settings";
+        var settings = res.Findings.Where(IsSettings).SelectMany(f => f.Diffs).Select(d => (d, when: baseline != null ? Late : ""))
+            .Concat(res.WheneverSecond.Where(IsSettings).SelectMany(f => f.Diffs).Select(d => (d, when: Second)))
+            .OrderBy(x => x.d.Key, StringComparer.Ordinal).ToList();
+        var objects = res.Findings.Where(f => !IsSettings(f)).ToList();
+        var second = res.WheneverSecond.Where(f => !IsSettings(f)).ToList();
+        var noise = res.Noise.GroupBy(n => n.Note!).OrderByDescending(g => g.Count()).ToList();
+
         var doc = new JsonObject {
             ["scene"] = host.scene, ["recording"] = dir, ["baseline"] = baseline,
-            ["findings"] = new JsonArray(res.Findings.Select(f => (JsonNode) Json1(f)).ToArray()),
-            ["alsoWithoutLateEntry"] = new JsonArray(res.WithoutLateEntry.Select(f => (JsonNode) Json1(f)).ToArray()),
+            ["settings"] = new JsonArray(settings.Select(x => (JsonNode) new JsonObject { ["name"] = x.d.Key, ["host"] = x.d.Host, ["client"] = x.d.Client, ["when"] = x.when, ["note"] = x.d.Note }).ToArray()),
+            ["findings"] = Json1(objects),
+            ["wheneverSecond"] = Json1(second),
+            ["noise"] = new JsonArray(noise.Select(g => (JsonNode) new JsonObject {
+                ["reason"] = g.Key, ["count"] = g.Count(), ["diffs"] = new JsonArray(g.Take(100).Select(d => (JsonNode) Diff(d)).ToArray())
+            }).ToArray()),
             ["objects"] = res.Objects, ["ignoredChanging"] = res.Changing, ["ignoredTransientObjects"] = res.Transient, ["unknownSettings"] = res.UnknownSettings,
             ["warnings"] = new JsonArray(res.Warnings.Select(w => (JsonNode) JsonValue.Create(w)!).ToArray()),
             ["snapshotMsHost"] = host.ms, ["snapshotMsClient"] = client.ms, ["longestSliceMs"] = Math.Max(host.maxSliceMs, client.maxSliceMs)
@@ -90,10 +107,18 @@ internal static class RoomDiff {
         File.WriteAllText(Path.Combine(outDir, "summary.json"), doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         var md = new StringBuilder($"# Room diff: {host.scene}\n\nRecording: {dir}\n");
-        if (baseline != null) md.Append($"Baseline (both present from the start): {baseline}\n");
+        if (baseline != null) md.Append($"Baseline (both in the room from the start): {baseline}\n");
         md.Append($"\nObjects (host): {res.Objects}. Left out: {res.Changing} value(s) that changed by themselves, {res.Transient} object(s) that came or went between the takes, {res.UnknownSettings} unknown setting(s).\n");
         md.Append($"Snapshot cost: host {Hx.F(host.ms)} ms over {host.frames} frames, client {Hx.F(client.ms)} ms over {client.frames} frames, longest frame {Hx.F(Math.Max(host.maxSliceMs, client.maxSliceMs), "0.##")} ms.\n");
         foreach (var w in res.Warnings) md.Append($"WARNING: {w}\n");
+
+        md.Append($"\n## Room settings ({settings.Count})\n\n");
+        if (settings.Count == 0) md.Append("none differ\n");
+        else {
+            md.Append("| setting | host | client | when |\n|---|---|---|---|\n");
+            foreach (var (d, when) in settings) md.Append($"| {Hx.Md(d.Key)} | {Hx.Md(d.Host ?? "-")} | {Hx.Md(d.Client ?? "-")} | {when}{(d.Note != null ? $" [{d.Note}]" : "")} |\n");
+        }
+
         void Section(string title, List<RoomFinding> list) {
             md.Append($"\n## {title} ({list.Count})\n\n");
             if (list.Count == 0) { md.Append("none\n"); return; }
@@ -105,7 +130,7 @@ internal static class RoomDiff {
                     if (d.Objects > 1) what += $" ({d.Objects} objects)";
                     if (d.Note != null) what += $" [{d.Note}]";
                     var name = first ? Hx.Md(f.Path) + (f.Count > 1 ? $" (x{f.Count})" : "") : "";
-                    md.Append($"| {(first ? RoomCompare.CategoryNames[f.Category] : "")} | {name} | {(first && f.Path != "settings" ? $"{Hx.F(f.X)}, {Hx.F(f.Y)}" : "")} | {Hx.Md(what)} | {Hx.Md(d.Host ?? "-")} | {Hx.Md(d.Client ?? "-")} |\n");
+                    md.Append($"| {(first ? RoomCompare.CategoryNames[f.Category] : "")} | {name} | {(first ? $"{Hx.F(f.X)}, {Hx.F(f.Y)}" : "")} | {Hx.Md(what)} | {Hx.Md(d.Host ?? "-")} | {Hx.Md(d.Client ?? "-")} |\n");
                     first = false;
                 }
 
@@ -113,15 +138,25 @@ internal static class RoomDiff {
             }
         }
 
-        Section("Differences", res.Findings);
-        if (baseline != null) Section("Also without late entry", res.WithoutLateEntry);
+        Section(baseline != null ? "Only with late entry" : "Differences", objects);
+        if (baseline != null) Section("Different whenever a player enters second", second);
+        md.Append($"\n## Left out as noise ({res.Noise.Count}, listed in summary.json)\n\n");
+        if (noise.Count == 0) md.Append("none\n");
+        foreach (var g in noise) md.Append($"- {g.Count()} x {g.Key}\n");
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
-        Console.WriteLine($"room-diff: {res.Findings.Count} finding(s){(baseline != null ? $", {res.WithoutLateEntry.Count} also without late entry" : "")}. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var f in res.Findings.Take(30)) {
-            var d = f.Diffs[0];
-            Console.WriteLine($"  {RoomCompare.CategoryNames[f.Category]} {f.Path}: {d.Key} {d.Host ?? "-"} / {d.Client ?? "-"}{(f.Diffs.Count > 1 ? $" (+{f.Diffs.Count - 1})" : "")}");
+
+        Console.WriteLine($"room-diff: {settings.Count} setting(s), {objects.Count} object finding(s){(baseline != null ? $" only with late entry, {second.Count} whenever a player enters second" : "")}, " +
+                          $"{res.Noise.Count} noise. Report: {Path.Combine(outDir, "summary.md")}");
+        foreach (var (d, when) in settings) Console.WriteLine($"  setting {d.Key}: {d.Host ?? "-"} / {d.Client ?? "-"}{(when.Length > 0 ? $" ({when})" : "")}");
+        void Print(string tag, List<RoomFinding> list) {
+            foreach (var f in list.Take(20)) {
+                var d = f.Diffs[0];
+                Console.WriteLine($"  {tag}{RoomCompare.CategoryNames[f.Category]} {f.Path}: {d.Key} {d.Host ?? "-"} / {d.Client ?? "-"}{(f.Diffs.Count > 1 ? $" (+{f.Diffs.Count - 1})" : "")}");
+            }
         }
 
+        Print(baseline != null ? "late: " : "", objects);
+        Print("second: ", second);
         return 0;
     }
 
@@ -131,7 +166,7 @@ internal static class RoomDiff {
     internal static Dictionary<string, string> BossVars(JsonObject b) {
         string Str(string key) => b[key]?.ToString() ?? "";
         var scene = Str("scene");
-        if (scene.Length == 0) throw new CliError($"late-entry: boss '{Str("id")}' has no scene in data/bosses.json");
+        if (scene.Length == 0) throw new CliError($"late-entry: boss '{Str("id")}' has no scene in data/bosses.json: give --scene (and --gate)");
         var flag = (b["defeatedFlags"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "";
         var resetId = (b["battleSceneIds"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "";
         var vars = new Dictionary<string, string> {
@@ -148,12 +183,22 @@ internal static class RoomDiff {
         return vars;
     }
 
-    private static JsonObject Boss(string name) {
+    /// <summary>The bosses.json entry, with scene and gate given by hand put over it; a boss that is not listed needs --scene.</summary>
+    internal static JsonObject Entry(string name, string? scene, string? gate) {
         var file = Overrides.Find("data", "bosses.json", [Path.Combine(AppContext.BaseDirectory, "data"), "data"]) ?? throw new CliError("data/bosses.json not found");
         var doc = JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         var all = (doc?["bosses"] as JsonArray ?? []).OfType<JsonObject>().ToList();
-        return all.FirstOrDefault(b => new[] { "id", "name", "bossEntityName" }.Any(k => string.Equals(b[k]?.ToString(), name, StringComparison.OrdinalIgnoreCase)))
-               ?? throw new CliError($"late-entry: no boss '{name}' in {file}");
+        var found = all.FirstOrDefault(b => new[] { "id", "name", "bossEntityName" }.Any(k => string.Equals(b[k]?.ToString(), name, StringComparison.OrdinalIgnoreCase)));
+        if (found == null && scene == null) throw new CliError($"late-entry: no boss '{name}' in {file} (give --scene, and --boss as the boss entity's name)");
+        var entry = found ?? new JsonObject { ["id"] = new string(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray()), ["bossEntityName"] = name };
+        if (scene != null && scene != entry["scene"]?.ToString()) {
+            // what bosses.json says about places belongs to its own scene
+            foreach (var key in new[] { "gate", "enterX", "enterY", "enterWalk", "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef", "dataScene", "additiveScene", "battleSceneIds" }) entry.Remove(key);
+            entry["scene"] = scene;
+        }
+
+        if (gate != null) entry["gate"] = gate;
+        return entry;
     }
 
     public static async Task<int> LateEntry(Args a) {
@@ -162,7 +207,7 @@ internal static class RoomDiff {
         var name = a.Option("boss") ?? throw new UsageException(LateUsage);
         if (host == client) throw new UsageException("--host and --client must be two different instances");
         var after = int.TryParse(a.Option("after") ?? "15", out var n) && n >= 0 ? n : throw new UsageException(LateUsage);
-        var vars = BossVars(Boss(name));
+        var vars = BossVars(Entry(name, a.Option("scene"), a.Option("gate")));
         if (a.Option("admin") is { } admin) vars["admin"] = admin;
         foreach (var kv in a.Options("var")) {
             var i = kv.IndexOf('=');
@@ -173,7 +218,23 @@ internal static class RoomDiff {
         var staging = a.Option("staging") ?? "Bay_01";
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"late-entry-{vars["bossId"]}-{DateTime.Now:yyyyMMdd-HHmmss}");
         Directory.CreateDirectory(dir);
+        // Scene recipes run after every scene/load, also inside boss-start: the host's would start the fight before the client is in the room.
+        // boss-start still runs the boss's recipe itself, after both are in.
+        Environment.SetEnvironmentVariable("HARNESS_NO_RECIPES", "1");
         await using var backend = await Program.BackendFor(a);
+
+        // the client to the host's spot: darkness regions, light and camera locks depend on where a hero stands
+        async Task Join() {
+            var status = await Hx.Call(backend, host, "status", null, 15000);
+            var pos = Hx.R(status)?["hero"]?["position"];
+            if (Hx.Num(pos?["x"]) is not { } x || Hx.Num(pos?["y"]) is not { } y) {
+                Console.WriteLine($"late-entry: no position of {host}; {client} not moved");
+                return;
+            }
+
+            var moved = await Hx.Call(backend, client, "hero/set", new JsonObject { ["x"] = x, ["y"] = y, ["snapToFloor"] = true, ["fallbackToY"] = true }, 20000);
+            if (!Hx.Ok(moved)) Console.WriteLine($"late-entry: {client} not moved to {host}: {Hx.Err(moved)}");
+        }
 
         // noRecipes: scene recipes start fights, which a player who only walks in must not do
         async Task<bool> Load(string inst, string scene, string gate) {
@@ -194,7 +255,7 @@ internal static class RoomDiff {
             if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait));
         }
 
-        const int Early = 8, Later = 60;
+        const int Early = 8, Later = 60, Settle = 2;
         var stagingGate = "left1";
 
         Console.WriteLine($"late-entry {vars["bossId"]}: run 1, both from the start (baseline) -> {dir}");
@@ -202,8 +263,12 @@ internal static class RoomDiff {
         var withClient = new Dictionary<string, string>(vars) { ["otherInstance"] = client };
         if (!await Start(withClient)) return 2;
         var fight = Stopwatch.StartNew();
+        await At(fight, after + Early - Settle);
+        await Join();
         await At(fight, after + Early);
         if (!await Take(backend, host, client, Path.Combine(dir, "baseline-early"), 2)) return 2;
+        await At(fight, after + Later - Settle);
+        await Join();
         await At(fight, after + Later);
         if (!await Take(backend, host, client, Path.Combine(dir, "baseline-later"), 2)) return 2;
 
@@ -214,11 +279,12 @@ internal static class RoomDiff {
         await At(fight, after);
         if (!await Load(client, vars["scene"], vars["gate"])) return 2;
         var entered = Stopwatch.StartNew();
-        // stand where the client stood in the baseline: darkness regions and camera locks depend on it
-        var spot = LoadDir(Path.Combine(dir, "baseline-early")).client;
-        var moved = await Hx.Call(backend, client, "hero/set", new JsonObject { ["x"] = spot.heroX, ["y"] = spot.heroY, ["snapToFloor"] = true, ["fallbackToY"] = true }, 20000);
-        if (!Hx.Ok(moved)) Console.WriteLine($"late-entry: {client} not moved to its baseline spot: {Hx.Err(moved)}");
+        var god = await Hx.Call(backend, client, "hero/godmode", new JsonObject { ["on"] = true }, 10000);
+        if (!Hx.Ok(god)) Console.WriteLine($"late-entry: god mode on {client}: {Hx.Err(god)}");
+        await Join();
         foreach (var (label, at) in new[] { ("early", Early), ("later", Later) }) {
+            await At(entered, at - Settle);
+            await Join();
             await At(entered, at);
             var late = Path.Combine(dir, "late-" + label);
             if (!await Take(backend, host, client, late, 2)) return 2;

@@ -273,6 +273,14 @@ internal sealed class RoomCommands {
             if (audio == null) return null;
             return audio.CurrentMusicCue != null ? audio.CurrentMusicCue.name : "none";
         });
+        Try("hero.control", () => B(hero!.acceptingInput && !hero.controlReqlinquished));
+        Try("hud.visible", () => B(cams!.IsHudVisible));
+        Try("camera.mode", () => cams!.cameraController.mode.ToString());
+        Try("camera.lockArea", () => cams!.cameraController.CurrentLockArea is { } area && area != null ? area.name : "none");
+        Try("camera.limits", () => {
+            var c = cams!.cameraController;
+            return F(c.xLockMin) + "," + F(c.xLockMax) + "," + F(c.yLockMin) + "," + F(c.yLockMax);
+        });
         foreach (var kv in Snapshots) s["music.snapshot." + kv.Key] = kv.Value;
     }
 }
