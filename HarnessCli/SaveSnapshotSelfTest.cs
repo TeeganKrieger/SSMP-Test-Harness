@@ -192,6 +192,11 @@ public static class SaveSnapshotSelfTest {
         Check(SaveSnapshots.RestoreBlockers(new[] { S("pc-a", "MAIN_MENU", h: true) }).Count == 1, "restore pre-flight: hosting blocks");
         Check(SaveSnapshots.RestoreBlockers(new[] { S("pc-a", "MAIN_MENU", tr: true) }).Count == 1, "restore pre-flight: scene transition blocks");
         Check(SaveSnapshots.RestoreBlockers(new[] { S("pc-a", null) }).Count == 1, "restore pre-flight: unknown state blocks");
+        SaveSnapshots.InstanceState P(int? slot, bool? tr = false) => new("pc-a-5", "PLAYING", tr, true, true, slot);
+        int[] first = { 1, 2, 3, 4 };
+        Check(SaveSnapshots.RestoreBlockers(new[] { S("pc-a", "MAIN_MENU"), P(5) }, first).Count == 0, "restore pre-flight: a game playing in another slot does not block");
+        Check(SaveSnapshots.RestoreBlockers(new[] { P(4) }, first).Count == 1 && SaveSnapshots.RestoreBlockers(new[] { P(null) }, first).Count == 1 && SaveSnapshots.RestoreBlockers(new[] { P(0) }, first).Count == 1, "restore pre-flight: playing in a named or unknown slot blocks");
+        Check(SaveSnapshots.RestoreBlockers(new[] { P(5, true) }, first).Count == 1 && SaveSnapshots.RestoreBlockers(new[] { P(5) }).Count == 1, "restore pre-flight: a transition blocks, and without the slots every game in play does");
         Check(SaveSnapshots.ParseSlots("3,4")!.SequenceEqual(new[] { 3, 4 }) && SaveSnapshots.ParseSlots("[1, 2]")!.SequenceEqual(new[] { 1, 2 }) && SaveSnapshots.ParseSlots("x") == null, "restore: slots text parsing");
     }
 }

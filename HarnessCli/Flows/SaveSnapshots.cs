@@ -11,12 +11,15 @@ namespace HarnessCli.Flows;
 /// write its slot at any moment).
 /// </summary>
 public static class SaveSnapshots {
-    public sealed record InstanceState(string Instance, string? GameState, bool? InTransition, bool? SsmpConnected, bool? Hosting);
+    public sealed record InstanceState(string Instance, string? GameState, bool? InTransition, bool? SsmpConnected, bool? Hosting, int? Slot = null);
 
     /// <summary>The reasons a restore must not run now; empty = every given instance is idle at the main menu.</summary>
-    public static List<string> RestoreBlockers(IEnumerable<InstanceState> states) {
+    /// <param name="slots">The slots that are written. A game in play that is known to have another one loaded is no blocker: two groups of games with their
+    /// own slots can be updated one without the other. A slot that is not known blocks.</param>
+    public static List<string> RestoreBlockers(IEnumerable<InstanceState> states, IReadOnlyCollection<int>? slots = null) {
         var blockers = new List<string>();
         foreach (var s in states) {
+            if (slots != null && s.GameState == "PLAYING" && s.InTransition == false && s.Slot is >= 1 and <= 8 && !slots.Contains(s.Slot.Value)) continue;
             if (s.GameState == null) blockers.Add($"{s.Instance}: state unknown (status failed or no GameManager)");
             else if (s.GameState != "MAIN_MENU") blockers.Add($"{s.Instance}: game state {s.GameState}, not at the main menu");
             else if (s.InTransition == true) blockers.Add($"{s.Instance}: in a scene transition");
@@ -40,17 +43,23 @@ public static class SaveSnapshots {
     }
 
     /// <summary>State of every connected instance as the restore / empty-slot pre-flight sees it.</summary>
-    public static async Task<List<string>> IdleBlockers(IHarnessBackend backend) {
+    public static async Task<List<string>> IdleBlockers(IHarnessBackend backend, IReadOnlyCollection<int>? slots = null) {
         var states = new List<InstanceState>();
         foreach (var other in await Hx.Connected(backend)) {
             var st = await Hx.Call(backend, other, "status", null, 15000);
             if (!Hx.Ok(st)) { states.Add(new InstanceState(other, null, null, null, null)); continue; }
             var g = Hx.R(st)?["game"];
             var s = Hx.R(st)?["ssmp"];
-            states.Add(new InstanceState(other, (string?) g?["gameState"], (bool?) g?["isInSceneTransition"], (bool?) s?["connected"], (bool?) s?["hostingServer"]));
+            int? loaded = null;
+            if (slots != null && (string?) g?["gameState"] == "PLAYING") {
+                var p = await Hx.Call(backend, other, "reflect/get", new JsonObject { ["type"] = "GameManager", ["member"] = "instance.profileID" }, 15000);
+                if (Hx.Ok(p) && int.TryParse(Hx.R(p)?["value"]?.ToString(), out var id)) loaded = id;
+            }
+
+            states.Add(new InstanceState(other, (string?) g?["gameState"], (bool?) g?["isInSceneTransition"], (bool?) s?["connected"], (bool?) s?["hostingServer"], loaded));
         }
 
-        return RestoreBlockers(states);
+        return RestoreBlockers(states, slots);
     }
 
     private static async Task<string?> PickInstance(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string flowInstance) {
@@ -127,8 +136,8 @@ public static class SaveSnapshots {
         var inst = await PickInstance(backend, vars, flowInstance);
         if (inst == null) return Fail(output, "no connected instance to run save/restore-snapshot on (give --var instance=NAME)");
 
-        // every connected instance must be idle at the main menu: a game that is playing can write its slot at any time
-        var blockers = await IdleBlockers(backend);
+        // idle at the main menu, or playing in a slot that is not touched: a game that is playing can write its slot at any time
+        var blockers = await IdleBlockers(backend, slots);
         if (blockers.Count > 0) return Fail(output, "restore refused, not every instance is idle at the main menu (use the to-main-menu flow first): " + string.Join("; ", blockers));
         var args = new JsonObject { ["name"] = name, ["slots"] = new JsonArray(slots.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()), ["dryRun"] = Hx.BoolVar(vars, "dryRun", false) };
         if (Hx.BoolVar(vars, "moveExtra", false)) args["moveExtra"] = true;
