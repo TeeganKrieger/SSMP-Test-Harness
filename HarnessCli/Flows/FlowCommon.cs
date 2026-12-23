@@ -69,7 +69,8 @@ public static class Hx {
             return await t;
         } catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or Daemon.HubException) {
             if (FlowContext.Ct.IsCancellationRequested) throw new OperationCanceledException(FlowContext.Ct);
-            return Fail("transport", e.Message);
+            // "An error occurred while sending the request" alone says nothing: the inner exception does
+            return Fail("transport", e.GetBaseException() is { } inner && inner != e ? $"{e.Message} ({inner.GetType().Name}: {inner.Message})" : e.Message);
         }
     }
 

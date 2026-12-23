@@ -133,12 +133,34 @@ public static class RoomCompare {
         public HashSet<string> ChangingSettings = new();
     }
 
+    /// <summary>
+    /// One line per object. The walk of the scene takes many frames: an object that is moved to another parent meanwhile (a trap or boulder that lets go) is listed
+    /// twice under one instance id. The later line is what it is now; its children hang under that one.
+    /// </summary>
+    internal static List<RoomObject> Once(List<RoomObject> objects) {
+        var last = new Dictionary<int, int>();
+        for (var i = 0; i < objects.Count; i++) last[objects[i].id] = i;
+        if (last.Count == objects.Count) return objects;
+        var kept = Enumerable.Range(0, objects.Count).Where(i => last[objects[i].id] == i).ToList();
+        var at = kept.Select((old, now) => (old, now)).ToDictionary(x => x.old, x => x.now);
+        return kept.Select(i => {
+            var o = objects[i];
+            var copy = (RoomObject) Shallow.Invoke(o, null)!;
+            copy.p = o.p >= 0 && o.p < objects.Count ? at[last[objects[o.p].id]] : -1;
+            return copy;
+        }).ToList();
+    }
+
+    private static readonly System.Reflection.MethodInfo Shallow = typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
     private static Side Build(RoomSnapshot first, RoomSnapshot take) {
         var side = new Side();
         // what changes or comes and goes by itself
-        var before = first.objects.ToDictionary(o => o.id);
-        var now = take.objects.ToDictionary(o => o.id);
-        foreach (var o in take.objects) {
+        var earlier = Once(first.objects);
+        var objects = Once(take.objects);
+        var before = earlier.ToDictionary(o => o.id);
+        var now = objects.ToDictionary(o => o.id);
+        foreach (var o in objects) {
             if (!before.TryGetValue(o.id, out var old)) { side.Transient.Add(o.id); continue; }
             var a = Props(old, o.e >= 0);
             var b = Props(o, o.e >= 0);
@@ -146,14 +168,14 @@ public static class RoomCompare {
             if (changed.Count > 0) side.Changing[o.id] = changed;
         }
 
-        foreach (var o in first.objects) if (!now.ContainsKey(o.id)) side.Transient.Add(o.id);
+        foreach (var o in earlier) if (!now.ContainsKey(o.id)) side.Transient.Add(o.id);
         foreach (var k in first.settings.Keys.Union(take.settings.Keys))
             if (!Near(first.settings.GetValueOrDefault(k), take.settings.GetValueOrDefault(k), 0.01)) side.ChangingSettings.Add(k);
 
-        var nodes = take.objects.Select(o => new Node { O = o, Name = EntityLive.RemoveCloneMarkers(o.n) }).ToList();
+        var nodes = objects.Select(o => new Node { O = o, Name = EntityLive.RemoveCloneMarkers(o.n) }).ToList();
         for (var i = 0; i < nodes.Count; i++) {
             var p = nodes[i].O.p;
-            if (p >= 0 && p < i) {
+            if (p >= 0 && p != i && p < nodes.Count) {
                 nodes[i].Parent = nodes[p];
                 nodes[p].Children.Add(nodes[i]);
             } else side.Roots.Add(nodes[i]);

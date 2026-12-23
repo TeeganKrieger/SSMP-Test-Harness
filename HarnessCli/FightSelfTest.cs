@@ -178,6 +178,8 @@ internal static class FightSelfTest {
         runs = restores = 0;
         result = watch.Once(() => Run(false), r => r == "ok", Back).GetAwaiter().GetResult();
         Check(result == "error" && runs == 1 && restores == 0, "batch: a bad result without a transport error is not tried again");
+        // the daemon's listener drops an idle connection after 15 s; a request sent on it just then fails
+        Check(HarnessCli.Client.HttpBackend.IdleConnection < TimeSpan.FromSeconds(12), "backend: idle connections are given up before the daemon closes them");
     }
 
     /// <summary>Replays of the first real run (mossmother, 2026-12-22).</summary>
