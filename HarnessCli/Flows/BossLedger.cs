@@ -18,10 +18,19 @@ internal sealed class BossLedger(string track, string by, string kit) {
         return new BossLedger(track, by, a.Option("kit") ?? "");
     }
 
-    /// <summary>At most 110 characters and no internal names, as track.py asks.</summary>
+    /// <summary>For --recheck: reads the ledger only. Null when track.py is not there.</summary>
+    public static BossLedger? Reader(Args a) => File.Exists(a.Option("track") ?? DefaultTrack) ? new BossLedger(a.Option("track") ?? DefaultTrack, "", "") : null;
+
+    public async Task<Dictionary<string, string>> Now(string boss) => await Track("show", "bosses", boss) is (true, var show) ? Current(show) : new();
+
+    /// <summary>At most 110 characters and no internal names, as track.py asks. A longer note loses whole parts, never half of one.</summary>
     internal static string Plain(string note) {
         note = Regex.Replace(note.Replace("FSM", "state machine"), "_+", " ");
-        return note.Length <= 110 ? note : note[..107] + "...";
+        if (note.Length <= 110) return note;
+        var head = note[..111];
+        var at = new[] { "; ", " (", ", " }.Max(mark => head.LastIndexOf(mark, StringComparison.Ordinal));
+        if (at <= 30) at = head.LastIndexOf(' ');
+        return at > 0 ? note[..at].TrimEnd(' ', ',', ';', ':') : note[..110];
     }
 
     /// <summary>

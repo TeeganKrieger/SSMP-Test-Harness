@@ -34,6 +34,8 @@ internal static class FightSelfTest {
         ArenaBox();
         Leaving();
         Stopping();
+        Elsewhere();
+        Asleep();
         return _failures;
     }
 
@@ -271,6 +273,114 @@ internal static class FightSelfTest {
             FlowContext.Ct = outer;
             Directory.Delete(dir, true);
         }
+    }
+
+    private sealed class Rooms(string before, string after, Dictionary<string, JsonNode> values) : HarnessCli.Client.IHarnessBackend {
+        public readonly List<string> Calls = new();
+        private bool _loading;
+
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            if (command == "scene/load") {
+                _loading = true;
+                return new TaskCompletionSource<JsonObject>().Task;
+            }
+
+            if (command.EndsWith("/set", StringComparison.Ordinal)) Calls.Add($"{command} {args!["values"]!.ToJsonString()}");
+            var result = command == "status"
+                ? new JsonObject { ["game"] = new JsonObject { ["scene"] = _loading ? after : before, ["gameState"] = "PLAYING", ["isInSceneTransition"] = false, ["hasFinishedEnteringScene"] = true } }
+                : command == "playerdata/get" ? new JsonObject { ["values"] = values["pd"].DeepClone() } : new JsonObject { ["value"] = values["sd"].DeepClone() };
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = result });
+        }
+
+        public string Description => "rooms";
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+    }
+
+    /// <summary>Crawfather, 2026-12-23: the beaten room was loaded before boss-start and the hero left it at once.</summary>
+    private static void Elsewhere() {
+        JsonObject Game(string scene, string state = "PLAYING", bool moving = false) => new() { ["scene"] = scene, ["gameState"] = state, ["isInSceneTransition"] = moving };
+        var at = DateTime.UtcNow;
+        var room = new WrongRoom("Court_02", "Bay_01");
+        Check(room.See(Game("Bay_01"), at) == null && room.See(Game("Bay_01"), at.AddSeconds(30)) == null && room.See(Game("Court", "ENTERING_LEVEL"), at.AddSeconds(31)) == null &&
+              room.See(Game("Court"), at.AddSeconds(32)) == null && room.See(Game("Court", moving: true), at.AddSeconds(34)) == null && room.See(Game("Court"), at.AddSeconds(36)) == null &&
+              room.See(Game("Court"), at.AddSeconds(41)) == "arrived in Court instead of Court_02" && room.See(Game("Court_02"), at.AddSeconds(50)) == null,
+            "wrong room: only after 5 s settled elsewhere; a load that has not begun is not one");
+
+        var fake = new Rooms("Bay_01", "Court", new Dictionary<string, JsonNode> {
+            ["pd"] = new JsonObject { ["defeatedCrowCourt"] = true, ["encounteredCrowCourt"] = false }, ["sd"] = JsonValue.Create(true)!
+        });
+        var r = LoadGuard.Load(fake, "a", "Court_02", new JsonObject(), 90000, 1).GetAwaiter().GetResult();
+        Check(Hx.Err(r) == "wrong_room: arrived in Court instead of Court_02", "wrong room: the wait for scene/load ends: " + Hx.Err(r));
+
+        var vars = new Dictionary<string, string> {
+            ["serverReset"] = "true", ["defeatedFlag"] = "defeatedCrowCourt", ["encounteredFlag"] = "encounteredCrowCourt", ["resetId"] = "Battle Scene", ["dataScene"] = "Court"
+        };
+        var loadedAfter = -1;
+        try {
+            LoadGuard.Unbeaten(fake, "a", vars, () => {
+                loadedAfter = fake.Calls.Count;
+                throw new InvalidOperationException("load failed");
+            }).GetAwaiter().GetResult();
+        } catch (InvalidOperationException) { }
+
+        Check(loadedAfter == 2 && string.Join("; ", fake.Calls) == "playerdata/set {\"defeatedCrowCourt\":false}; scenedata/set {\"Battle Scene\":false}; " +
+              "playerdata/set {\"defeatedCrowCourt\":true}; scenedata/set {\"Battle Scene\":true}",
+            "preload: the boss is unbeaten while loading, and the save's values come back even when the load fails: " + string.Join("; ", fake.Calls));
+    }
+
+    /// <summary>The runs of 2026-12-23 where a boss that did not fight got PASS.</summary>
+    private static void Asleep() {
+        var dormant = B(x: 46, state: "Dormant");
+        Check(StillState([dormant, dormant, dormant]) == "Dormant" && StillState([dormant with { State = "" }, dormant, dormant]) == "Dormant" &&
+              StillState([dormant, dormant, B(x: 47, state: "Dormant")]) == null && StillState([dormant, dormant]) == null &&
+              StillState([B(state: "Summon"), B(state: "Summon"), B(state: "Dive")]) == null, "still: same place and state; a resting boss that goes on is not");
+        var watch = Enumerable.Range(0, 10).Select(_ => (H(dormant), C(dormant with { State = "" }))).ToList();
+        Check(Fight(watch) is { Status: NotTested, Note: "boss never woke (stood in state 'Dormant')" }, "still: a sleeping boss never woke");
+        var stuck = Death("a", 500, true, true, H(), C(), None, null, "Hornet Dead");
+        Check(stuck.Status == Fail && stuck.Note.Contains("'Hornet Dead'") && Death("a", 500, true, true, H(), C(), None, "Suck", null).Status == Fail &&
+              Death("a", 500, true, true, H(), C(), None).Status == Pass, "still: a boss that stands still after a death and return fails that death");
+
+        Check(FightBatch.LedgerNote("pc-a-5's hits count on both; pc-a-6's hits count on both", "pc-a-5", "pc-a-6") == "Host's hits count on both; client's hits count on both" &&
+              FightBatch.LedgerNote("pc-a-6 dies and returns, boss health 532 to 532 on both; pc-a-5 dies and returns, boss health 9 to 9 on both", "pc-a-5", "pc-a-6") ==
+              "Host and client each die and return; the boss keeps its health on both" && FightBatch.LedgerNote("killed by pc-a-5", "pc-a", "pc-a-2") == "Killed by pc-a-5",
+            "ledger notes: host and client in plain words");
+        var cut = BossLedger.Plain("Stuck: client could not leave within 60 s; client at (12.5,4), in control, closed gates: Battle Scene/Gate One, Battle Scene/Gate Two");
+        Check(cut.Length <= 110 && !cut.EndsWith("...") && cut.EndsWith("in control"), "ledger notes: a long note loses whole parts: " + cut);
+
+        string Line(int second, string label, Boss host, Boss client) =>
+            $"00:{second / 60:00}:{second % 60:00} {label}: {System.Text.Json.JsonSerializer.Serialize(new[] { S("pc-a-5", host, true), S("pc-a-6", client) })}";
+        Step Seen(Step step, params string[] evidence) {
+            step.Evidence = evidence.ToList();
+            return step;
+        }
+
+        Dictionary<string, Step> Run(bool sleeps, bool stuckAfterDeath) {
+            var looks = Enumerable.Range(0, 10).Select(i => Line(i * 2, $"watch {i}", sleeps ? dormant : B(x: 10 + i), sleeps ? dormant : B(x: 10 + i))).ToArray();
+            var gone = B(x: 72.7, state: "Hornet Dead");
+            var alone = Enumerable.Range(0, 8).Select(i => $"00:01:{10 + i * 3:00} pc-a-5 alone: hp 645, {(stuckAfterDeath ? "Hornet Dead at 72.7,5" : "Charge Antic 2 at 30.8,12.9")}").ToArray();
+            var rest = stuckAfterDeath ? gone : B(x: 40);
+            return new() {
+                ["start"] = Seen(Ok("starts by itself", true), looks[..1]), ["fight"] = Seen(sleeps ? Skip("the boss did nothing") : Ok("position", true), looks),
+                ["death"] = Seen(Ok("dies and returns"), Line(30, "before pc-a-6 dies", B(x: 3), B(x: 3)), Line(40, "pc-a-6 back", B(x: 9), B(x: 9)),
+                    Line(50, "before pc-a-5 dies", B(x: 20), B(x: 20)), Line(60, "pc-a-5 back", rest, rest)),
+                ["takeover"] = Seen(Bad("the boss stands still after the host left"), new[] { Line(64, "before the host change", rest, rest) }.Concat(alone).ToArray()),
+                ["killhost"] = Ok("killed by pc-a-5"), ["killclient"] = Ok("killed by pc-a-6")
+            };
+        }
+
+        var slept = FightRecheck.Apply(Run(true, false));
+        Check(FightRecheck.Names(Run(true, false)) is ("pc-a-5", "pc-a-6") && slept.Values.All(x => x.Status == NotTested && x.Note.Contains("'Dormant'")) &&
+              FightBatch.LedgerEntries(new FightBatch.Row { Steps = slept }, "/x").Count == 0, "recheck: a boss asleep in the fight watch: nothing of the run counts");
+        var groal = FightRecheck.Apply(Run(false, true));
+        Check(groal["death"] is { Status: Fail } d && d.Note.Contains("after pc-a-5 died") && d.Note.Contains("Hornet Dead") && groal["takeover"].Status == NotTested &&
+              groal["fight"].Status == Pass, "recheck: a boss that stops after a death fails the death, not the takeover");
+        var moorwing = FightRecheck.Apply(Run(false, false));
+        Check(moorwing["death"].Status == Pass && moorwing["takeover"] is { Status: Fail } t && t.Note.EndsWith("(state 'Charge Antic 2')"),
+            "recheck: a boss that stops only when the host leaves stays a takeover fault, with its state");
     }
 
     private sealed class Failing : HarnessCli.Client.IHarnessBackend {

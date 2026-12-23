@@ -140,6 +140,7 @@ public static class Hx {
             var deadline = DateTime.UtcNow.AddSeconds(round == 0 ? 20 : 40);
             var skipped = 0;
             var regained = 0;
+            var elsewhere = new WrongRoom(scene, null);
             while (DateTime.UtcNow < deadline) {
                 var st = await Call(b, instance, "status", null, 10000);
                 if (Ok(st)) {
@@ -147,6 +148,12 @@ public static class Hx {
                     var h = R(st)?["hero"];
                     var gs = (string?) g?["gameState"];
                     if (gs == "MAIN_MENU") return "instance is at the main menu";
+                    if (elsewhere.See(g, DateTime.UtcNow) is { } moved) {
+                        // the reload below may still bring the hero there; after it, this is the answer
+                        if (round > 0) return moved;
+                        break;
+                    }
+
                     if ((string?) g?["scene"] == scene && (bool?) g?["isInSceneTransition"] != true && h != null && (h["acceptingInput"] == null || (bool?) h["acceptingInput"] == true || (bool?) h["atBench"] == true)) return null;
                     if (gs == "CUTSCENE" && skipped++ < 3) await Call(b, instance, "cutscene/skip", new JsonObject { ["untilDone"] = true }, 60000);
                     else if (gs == "PLAYING" && h != null && OpeningLock.Holds((string?) g?["scene"], (bool?) h["controlRelinquished"] == true, (bool?) h["acceptingInput"] == true, (bool?) h["atBench"] == true)) {
@@ -173,6 +180,7 @@ public static class Hx {
     public static async Task<string?> WaitInScene(IHarnessBackend b, string instance, string scene, int timeoutMs) {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         string last = "no status";
+        var elsewhere = new WrongRoom(scene, null);
         while (DateTime.UtcNow < deadline) {
             var st = await Call(b, instance, "status", null, 10000);
             if (Ok(st)) {
@@ -181,6 +189,7 @@ public static class Hx {
                 last = $"scene {sc}, {(string?) g?["gameState"]}{((bool?) g?["isInSceneTransition"] == true ? ", transition" : "")}";
                 if (sc == scene && (bool?) g?["isInSceneTransition"] != true && (string?) g?["gameState"] == "PLAYING" && R(st)?["hero"] != null) return null;
                 if ((string?) g?["gameState"] == "MAIN_MENU") return "instance is at the main menu";
+                if (elsewhere.See(g, DateTime.UtcNow) is { } moved) return moved;
             } else last = Err(st);
 
             await Task.Delay(400, FlowContext.Ct);
