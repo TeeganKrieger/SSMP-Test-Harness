@@ -757,6 +757,36 @@ internal static class VisualSelfTest {
         r = Cmp(Shots(30.5, 30), Shots(30.5, 65));
         Check(r.Findings.Count == 0, "visual log: shots that both chase the host's hero are fine: " + Say(r));
 
+        // how long things stay on
+        static IEnumerable<VisualEvent> Dashes(int times, double lasts, double x = 45) => Enumerable.Range(0, times).Select(k => On("Boss/Dash trail", 5 + 8 * k, lasts, x, 9));
+        VisualResult Lasting(IEnumerable<VisualEvent> host, IEnumerable<VisualEvent> client) =>
+            Cmp(host, client, Side(true, secs: 40), Side(false, offset: 0.23, secs: 40));
+        bool Longer(VisualResult x, bool client) => x.Findings.Count(f => f.Kind == "lasts") == 1 && x.Findings.Single(f => f.Kind == "lasts").SecondLonger == client;
+        bool None(VisualResult x) => x.Findings.All(f => f.Kind != "lasts");
+        r = Lasting(Dashes(3, 1.2), Dashes(3, 5));
+        Check(Longer(r, true), "visual lasts: stays on much longer on the client, three times: " + Say(r));
+        r = Lasting(Dashes(3, 5), Dashes(3, 1.2));
+        Check(Longer(r, false), "visual lasts: and on the host: " + Say(r));
+        r = Lasting(Dashes(3, 1.2), Dashes(1, 5).Concat(Dashes(3, 1.2).Skip(1)));
+        Check(None(r), "visual lasts: once is chance: " + Say(r));
+        r = Lasting(Dashes(3, 4), Dashes(3, 6));
+        Check(None(r), "visual lasts: less than twice as long is nothing: " + Say(r));
+        r = Lasting(Dashes(3, 0.3), Dashes(3, 1.5));
+        Check(None(r), "visual lasts: less than 1.5 s more is nothing: " + Say(r));
+        r = Lasting(Dashes(3, 1.2, 200), Dashes(3, 5, 200));
+        Check(None(r), "visual lasts: off camera is unknown: " + Say(r));
+        static VisualEvent Endless(double sec) {
+            var e = On("Boss/Aura", sec, 1, 55, 9);
+            e.t1 = 0;
+            return e;
+        }
+        r = Lasting([On("Boss/Aura", 5, 1.2, 55, 9)], [Endless(5)]);
+        Check(Longer(r, true) && r.Findings.Single(f => f.Kind == "lasts").Detail.Contains("had not ended"), "visual lasts: one that never ends is enough: " + Say(r));
+        r = Lasting([On("Boss/Aura", 37, 1.2, 55, 9)], [Endless(37)]);
+        Check(None(r), "visual lasts: the end of the recording cuts it off: nothing known: " + Say(r));
+        r = Lasting([On("Boss/Aura", 5, 30, 55, 9)], [Endless(38)]);
+        Check(None(r), "visual lasts: what is cut off short may have gone on: " + Say(r));
+
         Check(VisualKey.Normalize("GlobalPool/Spinner(Clone)/blade") == "Spinner/blade" && VisualKey.Normalize("_GameManager/GlobalPool/A/b") == "A/b" &&
               VisualKey.Normalize("GlobalPool") == "GlobalPool" && VisualKey.Normalize("Room/MyGlobalPool/b") == "Room/MyGlobalPool/b",
             "visual: the object pool and what is above it are no part of a name");
@@ -988,6 +1018,17 @@ internal static class VisualSelfTest {
             md = File.ReadAllText(Path.Combine(r.dir, "summary.md"));
             Check(r.found.Count == 1 && (string) r.found[0]["section"]! == "from the start" && Look(r) == 0 && md.Contains("quest or save") && md.Contains("Trap/loom"),
                 "visual three: scenery one game has from the start is one line: " + Say(r.found));
+
+            static List<VisualEvent> Trail(double lasts) => Log(40, Enumerable.Range(0, 3).Select(k => On("Boss/Dash trail", 5 + 8 * k, lasts, 45, 9)));
+            r = Run(Game(0, secs: 40), Game(1, secs: 40), Game(2, secs: 40), [Trail(1.2), Trail(5), Trail(5)]);
+            Check(r.found.Count == 1 && (string) r.found[0]["kind"]! == "lasts" && ((string) r.found[0]["verdict"]!).StartsWith("only the host differs", StringComparison.Ordinal) && Look(r) == 1,
+                "visual three: both clients keep it on longer than the host: " + Say(r.found));
+            r = Run(Game(0, secs: 40), Game(1, secs: 40), Game(2, secs: 40), [Trail(1.2), Trail(5), Trail(1.2)]);
+            Check(One(r, "client 1 is off", "Boss/Dash trail") && Look(r) == 1, "visual three: one client keeps it on: " + Say(r.found));
+            r = Run(Game(0, secs: 40), Game(1, secs: 40), null, [Trail(1.2), Trail(5), Trail(1.2)]);
+            md = File.ReadAllText(Path.Combine(r.dir, "summary.md"));
+            Check(r.found.Count == 1 && (bool?) r.found[0]["hint"] == true && md.Contains("## Hints: lasts longer") && md.Contains("## Gameplay differences (0)"),
+                "visual: with two games it is only a hint: " + Say(r.found));
 
             r = Run(Game(0), Game(1, NoFlame), null);
             Check(r.incomplete.Contains("TWO GAMES ONLY: no recording of client 2") && r.found.Count == 1 && (string) r.found[0]["object"]! == "Lantern/flame" && r.found[0]["verdict"] == null,

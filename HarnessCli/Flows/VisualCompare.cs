@@ -14,6 +14,9 @@ internal sealed class VisualConfig {
     public double PairSec = 0.3;
     /// <summary>How late a game may show what another does: a difference that a sample this much earlier (or later on the other side) removes is latency.</summary>
     public double LagSec = 0.4;
+    /// <summary>A thing lasts differently when it is this much and this many times longer in one game, this often; or once, still on after this long.</summary>
+    public double LastsSec = 1.5, LastsFactor = 2, NeverSec = 10;
+    public int LastsTimes = 2;
     /// <summary>A name under a parent in one game only is the parentless name of the other when this share of the sightings meet (this near, this close in time).</summary>
     public double SameThingDist = 5, SameThingSec = 1.2, SameThingShare = 0.8;
     /// <summary>A difference not seen for longer than this starts again.</summary>
@@ -99,6 +102,8 @@ internal sealed class VisualFinding {
     public VisualFinding? Explainer;
     /// <summary>When it was seen; several after <see cref="VisualCompare.Join"/>. Empty = first to last.</summary>
     public List<(long from, long to)> Spans = new();
+    /// <summary>For "lasts": which of the pair it stays longer on.</summary>
+    public bool SecondLonger;
     /// <summary>Detail of one object, before grouping rewrote <see cref="Detail"/>.</summary>
     public string? Raw;
     /// <summary>Is there only one object of this key?</summary>
@@ -318,6 +323,7 @@ internal static class VisualCompare {
         if (logA != null) {
             OneSided(res, logA, logB!, a, b, cfg);
             VisualLog.AimsAtOwn(res, logA, logB!, cfg);
+            VisualLasts.Find(res, logA, logB!, a, b, cfg);
         } else OneSided(res, a, b, cfg);
         if (cfg.Timing) VisualTiming.Find(res, a, b, cfg, logA, logB);
         foreach (var f in res.Findings) f.Weight = f.Kind == "tiles"
@@ -1068,7 +1074,7 @@ internal static class VisualCompare {
         var window = cfg.GroupSec * 1000;
         for (var i = 0; i < findings.Count; i++) {
             var first = findings[i];
-            if (first.Kind is "tiles" or "one-sided" or "out-of-step" or "aims-own" || Top(first.Key).Length == 0) continue;
+            if (first.Kind is "tiles" or "one-sided" or "out-of-step" or "aims-own" or "lasts" || Top(first.Key).Length == 0) continue;
             var members = new List<VisualFinding> { first };
             for (var m = 0; m < members.Count; m++)
                 for (var j = findings.Count - 1; j > i; j--) {
