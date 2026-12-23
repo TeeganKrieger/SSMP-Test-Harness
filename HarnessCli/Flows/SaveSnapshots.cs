@@ -19,7 +19,7 @@ public static class SaveSnapshots {
     public static List<string> RestoreBlockers(IEnumerable<InstanceState> states, IReadOnlyCollection<int>? slots = null) {
         var blockers = new List<string>();
         foreach (var s in states) {
-            if (slots != null && s.GameState == "PLAYING" && s.InTransition == false && s.Slot is >= 1 and <= 8 && !slots.Contains(s.Slot.Value)) continue;
+            if (slots != null && s.GameState is ("PLAYING" or "PAUSED" or "CUTSCENE") && s.InTransition == false && s.Slot is >= 1 and <= 8 && !slots.Contains(s.Slot.Value)) continue;
             if (s.GameState == null) blockers.Add($"{s.Instance}: state unknown (status failed or no GameManager)");
             else if (s.GameState != "MAIN_MENU") blockers.Add($"{s.Instance}: game state {s.GameState}, not at the main menu");
             else if (s.InTransition == true) blockers.Add($"{s.Instance}: in a scene transition");
@@ -51,7 +51,7 @@ public static class SaveSnapshots {
             var g = Hx.R(st)?["game"];
             var s = Hx.R(st)?["ssmp"];
             int? loaded = null;
-            if (slots != null && (string?) g?["gameState"] == "PLAYING") {
+            if (slots != null && (string?) g?["gameState"] is ("PLAYING" or "PAUSED" or "CUTSCENE")) {
                 var p = await Hx.Call(backend, other, "reflect/get", new JsonObject { ["type"] = "GameManager", ["member"] = "instance.profileID" }, 15000);
                 if (Hx.Ok(p) && int.TryParse(Hx.R(p)?["value"]?.ToString(), out var id)) loaded = id;
             }
