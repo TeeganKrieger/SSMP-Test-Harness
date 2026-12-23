@@ -27,6 +27,59 @@ internal sealed class WorldModel {
     /// not compared by world-flag-batch. Explicit list: add a key here when a personal/world check fails only because it drifted.</summary>
     public static readonly HashSet<string> DriftKeys = new(StringComparer.Ordinal) { "CrawbellTimer", "GrowstoneTimer", "grubFarmerTimer", "splinterQueenSproutTimer", "playTime" };
 
+    /// <summary>
+    /// The mod's SaveDataMapping.SharedRolls: classed personal in the design tables, but the hosting player's roll counts for everybody (guests take it back).
+    /// </summary>
+    public static readonly HashSet<string> SharedRolls = new(StringComparer.Ordinal) {
+        "skullKingWillInvade", "enemyGroupAnt04", "halfwayCrowEnemyGroup", "pilgrimGroupBonegrave", "pilgrimGroupShellgrave", "pilgrimGroupGreymoorField",
+        "bonetownCrowd", "belltownCrowd", "halfwayCrowd", "pilgrimRestCrowd", "shermaWoundedPilgrim", "pinstressInsideSitting"
+    };
+
+    /// <summary>
+    /// Fields GameManager.TimePasses (and TimePassesElsewhere) of build 1.1.33502 assigns. It runs at a quit to the menu, so a saved file says nothing about
+    /// the merge for them.
+    /// </summary>
+    public static readonly HashSet<string> TimePassesKeys = new(StringComparer.Ordinal) {
+        "allowVampireGnatInAltLoc", "ant04_enemiesReturn", "ant21_ExtraBattleAdded", "antMerchantKilled", "ArchitectLeft", "ArchitectMelodyReturnQueued",
+        "BallowInSauna", "BallowLeftSauna", "Bay_Fort_04_enemiesReturned", "BayMansionAttendantPutUpBoards", "bayTavernLowerPlatBroken",
+        "bayTavernMiddlePlatBroken", "bayTavernUpperPlatBroken", "bayTownGreeter_convo2ready", "bayTownGreeter_doSimpleMeet", "belltownCrowd",
+        "belltownCrowdsReady", "BelltownFurnishingSpaAvailable", "BelltownGreeterMetTimePassed", "BelltownHermitConvoCooldown", "BelltownHousePaintComplete",
+        "BelltownHouseState", "BlueScientistDead", "BlueScientistSceneryPustulesGrown", "bone03_openedTrapdoorForRockRoller", "boneBottomAddition_RagLine",
+        "BonebottomBellwayPilgrimLeft", "BonebottomBellwayPilgrimState", "boneBottomFuneral", "BoneBottomShopKeepLeft", "boneEastJailerClearedOut",
+        "bonegravePilgrimCrowdsCanReturn", "bonetownCrowd", "bonetownPilgrimHornedActive", "bonetownPilgrimRoundActive", "CaravanLechReturnedToCaravan",
+        "CaravanTroupeLeaderCanLeaveGreymoor", "CaravanTroupeLeaderCanLeaveJudge", "ChurchKeeperLeftBasement", "citadelHalfwayComplete",
+        "cityMerchantCanLeaveForBridge", "cityMerchantInGrandForum", "cityMerchantInGrandForumLeft", "cityMerchantInLibrary03", "cityMerchantInLibrary03Left",
+        "cityMerchantRecentlySeenInEnclave", "cloverDancerRegrowth", "cog7_automaton_defeated", "cog7_automatonRepairing", "cog7_automatonRepairingComplete",
+        "ConductorWeaverDlgQueued", "coral19_clearedOut", "coralDrillerSoloEnemiesReturned", "coralDrillerSoloReady", "CrawbellCrawsInside", "CrawbellCurrency",
+        "CrawbellCurrencyCaps", "CrawbellTimer", "creaturesReturnedToBone10", "CrestPurposeQueued", "CrowCourtInSession", "dicePilgrimState", "didRhinoRuckus",
+        "dust01_returnReady", "dust05EnemyClearedOut", "enclaveAddition_CloakLine", "enclaveAddition_PinRack", "enclaveDonation2_Available", "enclaveLevel",
+        "enclaveNPC_songKnightFan", "EnclaveStateNPCShortHorned", "EnclaveStateNPCStandard", "EnclaveStateNPCTall", "EnclaveStatePilgrimSmall",
+        "EnclaveState_songKnightFan", "enemiesReturnedToBay_Cave_08", "enemyGroupAnt04", "farmer_grewFirstGrub", "farmer_grubGrowing_1", "farmer_grubGrowing_2",
+        "farmer_grubGrowing_3", "farmer_grubGrown_1", "farmer_grubGrown_2", "farmer_grubGrown_3", "fixerBridgeConstructed", "fixerStatueConstructed",
+        "FleaGamesCanStart", "garmondEncounterCooldown", "garmondFinalQuestReady", "garmondInDust05", "garmondInEnclave", "garmondInLibrary", "garmondInSong01",
+        "garmondInSong02", "garmondInSong13", "garmondInSong17", "garmondMoorwingConvoReady", "gillyLocationAct3", "gillyQueueMovingOn",
+        "gotPastDockSpearThrower", "GreenPrinceLocation", "greymoor_05_centipedeArrives", "greymoor05_clearedOut", "grindleChestLocation", "grindleInSong_08",
+        "GrowstoneTimer", "grubFarmerTimer", "halfwayCrowd", "halfwayCrowEnemyGroup", "HalfwayPatronLeftGone", "HalfwayPatronRightGone",
+        "HalfwayPatronsCanVisit", "HalfwayScarecrawAppeared", "hugeGullPlumeState", "HuntressRuntAppeared", "IsPinGallerySetup", "killedRoostingCrowman",
+        "laceCorpseAddedEffects", "lavaSpittersEmerge", "leftTheGrandForum", "littleCrabsAppeared", "MapperAppearInBellhart", "mapperAway",
+        "mapperBellhartConvoTimePassed", "mapperConvo_Act3IntroTimePassed", "mapperFightGroup", "mapperIsFightingAct3", "mapperLocationAct3",
+        "mapperSellingTubePins", "MaskMakerQueuedUnmasked2", "MottledChildNewTool", "nuuIsHome", "nuuVisiting_coralDrillers", "nuuVisiting_skullKing",
+        "nuuVisiting_splinterQueen", "nuuVisiting_zapNest", "pilbyAtPilgrimsRest", "pilbyInsidePilgrimsRest", "pilbyLeftPilgrimsRest", "pilgrimGroupBonegrave",
+        "pilgrimGroupGreymoorField", "pilgrimGroupShellgrave", "pilgrimRestCrowd", "PinGalleryLastChallengeOpen", "pinstressInsideSitting",
+        "pinstressQuestReady", "pinstressStoppedResting", "previouslyVisitedGreymoor_05", "rhinoRampageCompleted", "rhinoRuckus",
+        "roachkeeperChefCorpsePrepared", "rosaryThievesInBank", "rosaryThievesInUnder07", "savedGrindleInCitadel", "scholarAcolytesInLibrary_02",
+        "scholarAmbushReady", "SethJoinedFleatopia", "SethNpcLocation", "shadow23_rosaryPilgrimAppeared", "ShakraFinalQuestAppear", "shellGravePopulated",
+        "shermaAtSteps", "shermaCitadelEntrance_Left", "shermaCitadelEntrance_Visiting", "shermaCitadelSpa_Left", "shermaHealerActive", "shermaInBellhart",
+        "shermaInEnclave", "shermaPos", "shermaQuestActive", "shermaWoundedPilgrim", "skullKingBenchMended", "skullKingPlatMended", "skullKingWillInvade",
+        "slabFlyInShellwood16", "smeebugSentQuest", "song05MarchGroupReady", "song_17_clearedOut", "songChevalierActiveInHang_02",
+        "songChevalierActiveInSong_02", "songChevalierActiveInSong_04", "songChevalierActiveInSong_07", "songChevalierActiveInSong_24",
+        "songChevalierActiveInSong_25", "songChevalierActiveInSong_27", "songChevalierEncounterCooldown", "songChevalierQuestReady",
+        "songChevalierSeenInHang_02", "songChevalierSeenInSong_02", "songChevalierSeenInSong_07", "songChevalierSeenInSong_24", "songChevalierSeenInSong_25",
+        "songChevalierSeenInSong_27", "SpinnerDefeatedTimePassed", "SprintMasterExtraRaceAvailable", "swampMuckmanTallInvades", "TavernDiceGameBank",
+        "TavernDiceGameHugeGull", "tavernMollusc_hugeGull", "tavernMollusc_left", "thievesReturnedToShadow28", "tinyBroodMotherAppeared",
+        "tormentedTrobbioLurking", "trobbioCleanedUp", "under07_heavyWorkerReturned", "VampireGnatCorpseOnCaravan", "wardWoken", "wisp02_enemiesReturned"
+    };
+
     public List<WorldKey> Keys { get; } = new();
     public List<WorldExclusion> Excluded { get; } = new();
     public string Source { get; private set; } = "";

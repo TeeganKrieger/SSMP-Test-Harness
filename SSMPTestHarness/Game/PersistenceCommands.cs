@@ -64,7 +64,7 @@ internal sealed class PersistenceCommands {
     public void Register(CommandDispatcher d) {
         d.RegisterSync("playerdata/get",
             "PlayerData field values. Args: names? [..] (exact), match? (regex, case-insensitive, e.g. \"^defeated|Defeated\"; a pattern with * or ? that is not a valid regex, e.g. \"*irate*\", is read as a glob) or glob=PATTERN, " +
-            "type? bool|int|float|string. Lists/complex values are summarised. Without names/match: all bool/int/float/string fields. " +
+            "type? bool|int|float|string, enumNumbers=true (enum fields as numbers, their members in result.enums). Lists/complex values are summarised. Without names/match: all bool/int/float/string fields. " +
             "diff=snapshot stores all simple fields (name: snapshot=default); diff=changes lists fields changed since then " +
             "({name: {before, after}}, match/type filter apply); diff=values returns the snapshot ORIGINAL values (values; value when one field matches).",
             PlayerDataGet);
@@ -115,7 +115,7 @@ internal sealed class PersistenceCommands {
             "READ-ONLY: decode a save slot file of SSMP's MULTIPLAYER save folder (user<slot>.dat; refused if the multiplayer folder is " +
             "unknown or is the default folder; never writes, never touches game state) the way the game does (GameManager.GetJsonForSaveBytesStatic + " +
             "SaveDataUtility.DeserializeSaveData<SaveGameData>) and return values from it. Args: slot (required, 0..9), names? [PlayerData fields] (simple " +
-            "fields as values; absent in the file = the game's default), match? (regex on PlayerData field names, simple fields), scenes? [scene names] and " +
+            "fields as values; absent in the file = the game's default), enumNumbers? (as for playerdata/get), match? (regex on PlayerData field names, simple fields), scenes? [scene names] and " +
             "ids? [item ids] (SceneData persistent bools/ints of those scenes; items missing from the file are listed in missingItems for ids given as 'Scene|id'). " +
             "Result: exists, file, size, mtimeUtc, sha256, values, items {'Scene|id': value; the last type wins}, itemsTyped {'Scene|id|bool' / 'Scene|id|int': value}, counts; at most 1500 entries (truncated=true). " +
             "Older copies (slot 1..4, hidden 5..8 while the multiplayer folder is active; no other path input): file=NAME (a file of that slot: user<N>.dat.bak*, user<N>_<version>.dat, Restore_Points<N>/[NODEL]restoreData<M>.dat; default user<N>.dat), snapshot=NAME (the same file from a harness snapshot, sha256 checked against its manifest), " +
@@ -238,6 +238,7 @@ internal sealed class PersistenceCommands {
         var total = 0;
         var truncated = false;
         var values = new JObject();
+        var enumMembers = req.Bool("enumNumbers") == true ? new JObject() : null;
         if (pd != null) {
             var fields = pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
             var names = (req.Args["names"] as JArray)?.Select(n => (string?) n).OfType<string>().ToList();
@@ -246,7 +247,7 @@ internal sealed class PersistenceCommands {
                 foreach (var n in names) {
                     var f = fields.FirstOrDefault(x => x.Name == n);
                     if (f == null) missing.Add(n);
-                    else values[n] = Summarise(f.GetValue(pd));
+                    else values[n] = Value(f, pd, enumMembers);
                 }
             }
 
@@ -255,7 +256,7 @@ internal sealed class PersistenceCommands {
                 foreach (var f in fields.OrderBy(x => x.Name, StringComparer.Ordinal)) {
                     if (TypeName(f.FieldType) == null || !rx.IsMatch(f.Name)) continue;
                     if (total >= SaveReadMax) { truncated = true; break; }
-                    values[f.Name] = Summarise(f.GetValue(pd));
+                    values[f.Name] = Value(f, pd, enumMembers);
                     total++;
                 }
             }
@@ -599,6 +600,14 @@ internal sealed class PersistenceCommands {
         return new JObject { ["snapshot"] = name, ["count"] = changes.Count, ["changes"] = changes };
     }
 
+    /// <summary>A field for a get: with <paramref name="enums"/> (arg enumNumbers) an enum is its number, and its members are listed there.</summary>
+    private static JToken? Value(FieldInfo f, PlayerData pd, JObject? enums) {
+        var v = f.GetValue(pd);
+        if (enums == null || v is not Enum e) return Summarise(v);
+        enums[f.Name] = new JArray(Enum.GetValues(f.FieldType).Cast<object>().Select(Convert.ToInt64).Distinct().OrderBy(x => x));
+        return Convert.ToInt64(e);
+    }
+
     private JToken PlayerDataGet(CommandRequest req) {
         var pd = RequirePlayerData();
         {
@@ -616,13 +625,14 @@ internal sealed class PersistenceCommands {
         var regex = match != null ? SSMPTestHarness.Shared.MatchPattern.Make(match) : null;
         var type = req.Str("type")?.ToLowerInvariant();
         var values = new JObject();
+        var enums = req.Bool("enumNumbers") == true ? new JObject() : null;
         var missing = new JArray();
         var fields = pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
         if (names != null) {
             foreach (var n in names) {
                 var f = fields.FirstOrDefault(x => x.Name == n);
                 if (f == null) missing.Add(n);
-                else values[n] = Summarise(f.GetValue(pd));
+                else values[n] = Value(f, pd, enums);
             }
         }
 
@@ -633,11 +643,12 @@ internal sealed class PersistenceCommands {
                 if (regex == null && tn == null) continue; // without a filter only simple values
                 if (type != null && tn != type) continue;
                 if (regex != null && !regex.IsMatch(f.Name)) continue;
-                values[f.Name] = Summarise(f.GetValue(pd));
+                values[f.Name] = Value(f, pd, enums);
             }
         }
 
         var result = new JObject { ["count"] = values.Count, ["values"] = values, ["saveFolder"] = _plugin.Ssmp.SaveInfo()["saveFolder"] };
+        if (enums != null) result["enums"] = enums;
         if (missing.Count > 0) result["unknown"] = missing;
         if (values.Count >= MaxEntries) result["truncated"] = true;
         return result;

@@ -27,7 +27,9 @@ internal static class FightBatch {
         ["crustking"] = "open softlock: the client is left in the memory arena after the fight",
         ["nyleth"] = "open softlock after the fight (memory arena), not fixed yet",
         ["karmelita-memory"] = "open softlock after the fight (memory arena), not fixed yet",
-        ["widow"] = "open softlock: the watcher stays behind the closed gates"
+        ["widow"] = "open softlock: the watcher stays behind the closed gates",
+        ["boneeastjailer"] = "can capture a player (crest and items gone until they break out): run it by name, at the end",
+        ["greymoor05jailer"] = "can capture a player (crest and items gone until they break out): run it by name, at the end"
     };
 
     internal static List<(JsonObject boss, string? skip)> Select(List<JsonObject> known, string list, HashSet<string> slow) =>

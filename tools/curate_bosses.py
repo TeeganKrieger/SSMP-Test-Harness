@@ -79,8 +79,8 @@ B(id='forebrothers', name='Forebrothers Signis & Gron', scene='Dock_09', alt=['D
 B(id='sistersplinter', name='Sister Splinter', scene='Shellwood_18', gate='left1', d=['defeatedSplinterQueen'], e=['encounteredSplinterQueen'], type='SisterSplinter', entity='Splinter Queen',
   conf='confirmed-by-census', fconf='confirmed', summons=['Splinter Queen Spike x14 (census HealthManagers, hp 12)'])
 B(id='seth', name='Shrine Guardian Seth', scene='Shellwood_22', gate='right1', d=['defeatedSeth'], e=['encounteredSeth'], type='ShrineGuardianSeth', entity='Seth', conf='confirmed-by-census', fconf='confirmed')
-B(id='nyleth', name='Nyleth', d=['defeatedFlowerQueen'], e=['encounteredFlowerQueen'], type='Nyleth', entity='Flower Queen Boss', conf='unknown', fconf='confirmed',
-  notes='Not in census entities (defeated on the census save?). Scene unknown.')
+B(id='nyleth', name='Nyleth', scene='Shellwood_11b_Memory', gate='door_wakeInMemory', d=['defeatedFlowerQueen'], e=['encounteredFlowerQueen'], type='Nyleth', entity='Flower Queen Boss', conf='verified-in-game', fconf='confirmed',
+  notes="s31 room/entity: findings-A/B (drivers a/nyl.py, c/ny.py). A memory without the Memory_ prefix in its map zone. The intro waits in 'Enter 2' until a hero walks out of the exit range.")
 B(id='groal', name='Groal the Great', scene='Shadow_18', gate='left1', d=['DefeatedSwampShaman'], type='GroalTheGreat', entity='Swamp Shaman', conf='confirmed-by-census', fconf='confirmed',
   notes='flag starts with a capital D: no boss_defeat_shared event (SSMP matches "defeated*" case-sensitively).')
 B(id='lugoli', name='Disgraced Chef Lugoli', scene='Dust_Chef', gate='left1', d=['defeatedRoachkeeperChef'], type='DisgracedChefLugoli', entity='Roachkeeper Chef (1)', conf='confirmed-by-census', fconf='confirmed',
@@ -100,13 +100,15 @@ B(id='lostgarmond', name='Lost Garmond', scene='Coral_33', gate='right1', d=['ga
   conf='confirmed-by-census', fconf='confirmed', pre=['blackThreadWorld=true'])
 B(id='lastjudge', name='Last Judge', scene='Coral_Judge_Arena', gate='left1', d=['defeatedLastJudge'], e=['encounteredLastJudge'], type='LastJudge', entity='Last Judge', conf='confirmed-by-census', fconf='confirmed',
   notes='act-gate / story bundle: defeatedLastJudge is all-or-nothing with the other bundle keys (merge=bundle), resetting it resets the bundle view.')
-B(id='greatconchflies', name='Great Conchflies', scene='Coral_27', gate='left1', d=['defeatedCoralDrillerSolo'], e=['encounteredCoralDrillerSolo'], type='GreatConchflies', entity='Coral Conch Driller Giant Solo',
-  conf='confirmed-by-census', fconf='inferred')
-B(id='ragingconchfly', name='Raging Conchfly', d=['defeatedCoralDrillers'], e=['encounteredCoralDrillers'], type='RagingConchfly', entity='', conf='unknown', fconf='inferred',
-  notes='registry type only; flag by name (Coral Drillers); scene unknown.')
+B(id='greatconchflies', name='Raging Conchfly', scene='Coral_27', gate='left1', d=['defeatedCoralDrillerSolo'], e=['encounteredCoralDrillerSolo'], type='GreatConchflies', entity='Coral Conch Driller Giant Solo',
+  conf='confirmed-by-census', fconf='inferred',
+  notes="s31: the SINGLE Conchfly (the game's 'Raging Conchfly'; the id is older and stays).")
+B(id='ragingconchfly', name='Great Conchflies', scene='Coral_11', gate='left1', d=['defeatedCoralDrillers'], e=['encounteredCoralDrillers'], type='RagingConchfly', entity='Driller A', conf='verified-in-game', fconf='confirmed',
+  notes="s31: the PAIR (the game's 'Great Conchflies'; the id is older and stays). Room/entity: findings-C kit26, census, flag map. 'Driller B' passes its damage to 'Driller A' (only hits on A count for the player who is not the scene host). Scene-data 'Driller A' False brings it back.")
 B(id='voltvyrm', name='Voltvyrm', scene='Coral_29', gate='left1', d=['defeatedZapCoreEnemy'], type='Voltvyrm', entity='Zap Core Enemy', conf='confirmed-by-census', fconf='inferred')
 B(id='watcher', name='Watcher at the Edge', scene='Coral_39', gate='right1', d=['defeatedGreyWarrior'], e=['wokeGreyWarrior'], type='WatcherAtTheEdge', entity='Coral Warrior Grey', conf='confirmed-by-census', fconf='inferred')
-B(id='crustking', name='Crust King Khann', d=['defeatedCoralKing'], e=['encounteredCoralKing'], type='CrustKingKhann', entity='Coral King', conf='unknown', fconf='confirmed', notes='Not in census entities; scene unknown.')
+B(id='crustking', name='Crust King Khann', scene='Memory_Coral_Tower', gate='door_wakeInMemory', d=['defeatedCoralKing'], e=['encounteredCoralKing'], type='CrustKingKhann', entity='Coral King', conf='verified-in-game', fconf='confirmed',
+  notes="s31 room/entity: findings-B kit25/26 and drivers b/nk/ck*.py, cf.py ('Boss Scene/Coral King'). Starts when a hero stands in the arena. Memory scene: census and flag map did not cover it.")
 B(id='secondsentinel', name='Second Sentinel (Song Chevalier)', scene='Hang_07', alt=['Hang_17b'], gate='left1', d=['defeatedSongChevalierBoss'], e=['encounteredSongChevalierBoss'], type='SecondSentinel', entity='Song Knight',
   conf='confirmed-by-census', fconf='inferred', notes='"Song Knight" hp 800 in Hang_07 and Hang_17b (ambush dummies "Song Knight BattleEncounter" hp 99999 in Song_02/25/27). Needs recipes/secondsentinel.json (activates Song Reed Scene/Chevalier, then WAKE); match the entity by exact name "Song Knight", not the Grand Reeds.')
 B(id='moorwing', name='Moorwing', scene='Greymoor_05', additive='Greymoor_05_boss', gate='left1', d=['defeatedVampireGnatBoss'], e=['encounteredVampireGnatBoss'], type='Moorwing', entity='Vampire Gnat',
@@ -122,7 +124,8 @@ B(id='gargantgloom', name='Gargant Gloom', scene='Abyss_02b', gate='left2', type
 B(id='summonedsaviour', name='Summoned Saviour', scene='Bone_Steel_Servant', gate='right1', e=['EncounteredSummonedSaviour'], type='SummonedSaviour', entity='Abyss Mass', conf='confirmed-by-census', fconf='none', notes='no defeated flag.')
 B(id='belleater', name='Bell Eater', scene='Bellway_Centipede_Arena', gate='top1', type='BellEater', entity='Giant Centipede Head', conf='confirmed-by-census', fconf='none',
   notes='session 16: bossEntityName is the Coil (hp 17500; the Head/Butt hp 700 are parts that start the fight). no defeated flag; Bellway_Centipede_additive (slow) is the additive piece, the arena scene itself loaded in the census. Head/Butt hp 400, Coil hp 10000. | s18: entity root is "Giant Centipede Head" (BellEater); "Giant Centipede Coil" is a body part that stays invincible -> engage never succeeds.')
-B(id='shakra', name='Shakra', type='Shakra', entity='Shakra', conf='unknown', fconf='none', notes='Registry type only (NPC/boss, shakraAidForumBattle / ShakraFinalQuestAppear flags). Scene unknown.')
+B(id='shakra', name='Shakra', scene='Greymoor_08', gate='right1', type='Shakra', entity='Shakra', conf='verified-in-game', fconf='none', noFight="friendly duel with an NPC: needs quest 'Shakra Final Quest' completed and a yes in her talk",
+  notes="s31 room: findings-B SH1-SH10 (drivers b/nk/sh*.py).")
 B(id='fourthchorus', name='Fourth Chorus', scene='Bone_East_08', additive='Bone_East_08_boss_golem', gate='left1', d=['defeatedSongGolem'], e=['encounteredSongGolem'], type='FourthChorus', entity='SG_head',
   conf='guess', fconf='confirmed', notes='"song_golem" prefab not in census; Bone_East_08_boss_golem(_rest) matches "golem" but that is only a name guess. destroyedSongGolemRock is the rock the golem breaks.')
 B(id='unravelled', name='The Unravelled', scene='Ward_02', additive='Ward_02_boss', gate='right1', d=['wardBossDefeated'], e=['wardBossEncountered'], type='TheUnravelled', entity='Conductor Boss',
@@ -137,27 +140,44 @@ B(id='lostlace', name='Lost Lace', scene='Abyss_Cocoon', gate='door_entry', e=['
   notes='no defeated flag; EncounteredLostLace is a story-bundle key. Entity hp 1800.')
 B(id='grandmothersilk', name='Grand Mother Silk', scene='Cradle_03', gate='left2', e=['encounteredSilk'], type='GrandMotherSilk', entity='Silk Boss', conf='confirmed-by-census', fconf='none',
   notes='final boss; no defeated flag (ending cutscene). encounteredSilk is a story-bundle key. Cradle_03_Destroyed is the Act 3 variant.')
-B(id='bonetownboss', name='Bonetown boss', scene='Bonetown', additive='Bonetown_boss', gate='left1', d=['DefeatedBonetownBoss'], e=['EncounteredBonetownBoss'], kind='miniboss', conf='inferred', fconf='confirmed',
-  notes='additive Bonetown_boss; boss identity not in the registry. Capital D: no boss_defeat_shared event.')
+B(id='bonetownboss', name='Skull Tyrant (Bonetown invasion)', scene='Bonetown', additive='Bonetown_boss', gate='left1', d=['skullKingKilled'], type='SkullTyrant', entity='Skull King', kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  req={'skullKingWillInvade': True},
+  notes="s31: findings-A 'BONETOWN SKULL TYRANT' (starts at the bench when the invasion is ready), flag map: 'Boss Scene/Skull King' in Bonetown_boss; its death writes skullKingKilled True and skullKingWillInvade False. DefeatedBonetownBoss (flag used before s31) is written by nothing and belongs to the old encounter.")
 
 # --- Base game: mini bosses / encounters with a defeated flag --------------------------------------------------------------------
-B(id='ant02guard', name='Ant_02 guard', scene='Ant_02', gate='left1', d=['ant02GuardDefeated'], battle=['Battle Scene'], kind='miniboss', conf='inferred', fconf='confirmed', notes='scene by flag name, Ant_02 owns a Battle Scene item.')
-B(id='guardboneeast25', name='Bone_East_25 guard', scene='Bone_East_25', gate='left1', d=['defeatedGuardBoneEast25'], battle=['Battle Scene'], kind='miniboss', conf='inferred', fconf='confirmed', notes='scene by flag name, owns a Battle Scene item.')
-B(id='rockroller-bone01', name='Rock Roller (Bone_01)', scene='Bone_01', gate='top2', d=['rockRollerDefeated_bone01'], battle=['Battle Scene'], kind='miniboss', conf='inferred', fconf='confirmed', notes='scene by flag name, owns a Battle Scene item.')
-B(id='rockroller-bone06', name='Rock Roller (Bone_06)', scene='Bone_06', gate='left1', d=['rockRollerDefeated_bone06'], kind='miniboss', conf='inferred', fconf='confirmed', notes='scene by flag name.')
-B(id='rockroller-bone07', name='Rock Roller (Bone_07)', scene='Bone_07', gate='left1', d=['rockRollerDefeated_bone07'], kind='miniboss', conf='inferred', fconf='confirmed', notes='scene by flag name.')
-B(id='greymoor05jailer', name='Greymoor_05 jailer', scene='Greymoor_05', gate='left1', d=['greymoor05_killedJailer'], kind='miniboss', conf='inferred', fconf='confirmed', notes='scene by flag name.')
-B(id='churchrhino', name='Church rhino', scene='Bone_East_10_Church', gate='left1', d=['churchRhinoKilled'], kind='miniboss', conf='guess', fconf='confirmed', notes='scene guessed from "Church"; rhinoRuckus/rhinoRampageCompleted are the related story flags.')
-B(id='boneeastjailer', name='Bone East jailer', d=['boneEastJailerKilled'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='bonegraverosarypilgrim', name='Bonegrave rosary pilgrim', scene='Bonegrave', gate='right1', d=['bonegraveRosaryPilgrimDefeated'], kind='miniboss', conf='guess', fconf='confirmed', notes='scene by flag name.')
-B(id='shellwoodrosarypilgrim', name='Shellwood rosary pilgrim', d=['defeatedShellwoodRosaryPilgrim'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='dicepilgrim', name='Dice pilgrim', d=['dicePilgrimDefeated'], kind='miniboss', conf='unknown', fconf='confirmed', notes='dice minigame NPC.')
-B(id='mossevolver', name='Moss Evolver', d=['defeatedMossEvolver'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='coralbridgeguard1', name='Coral bridge guard 1', d=['defeatedCoralBridgeGuard1'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='coralbridgeguard2', name='Coral bridge guard 2', d=['defeatedCoralBridgeGuard2'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='zapguard1', name='Zap guard 1', d=['defeatedZapGuard1'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='roofcrab', name='Roof crab', d=['roofCrabDefeated'], e=['roofCrabEncountered'], kind='miniboss', conf='unknown', fconf='confirmed')
-B(id='roostingcrowman', name='Roosting crowman', d=['killedRoostingCrowman'], kind='miniboss', conf='unknown', fconf='confirmed')
+B(id='ant02guard', name='Ant_02 guard', scene='Ant_02', gate='left1', battle=['Battle Scene'], type='Skarrgard', entity='Bone Hunter Throw', kind='miniboss', conf='verified-in-game', fconf='none',
+  notes="s31 entity: census, findings-C 'ANT_02 GUARD'. ant02GuardDefeated (listed before s31) stayed False on both games after the kill and no scanned scene writes it: not a defeat flag; the arena's scene-data 'Battle Scene' turns True.")
+B(id='guardboneeast25', name='Bone_East_25 guard', scene='Bone_East_25', gate='left1', d=['defeatedGuardBoneEast25'], battle=['Battle Scene'], type='Skarrgard', entity='Bone Hunter Throw', kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  notes="s31 entity: census, flag map, findings-C (c/g1.py). The arena starts when a hero reaches x 128.")
+B(id='rockroller-bone01', name='Rock Roller (Bone_01)', scene='Bone_01', gate='top2', d=['rockRollerDefeated_bone01'], battle=['Battle Scene'], type='Flintbeetle', entity='Rock Roller', kind='miniboss', conf='confirmed-by-census', fconf='confirmed', notes="s31 entity: census (Rock Roller Scene/Rock Roller) and flag map. scene by flag name, owns a Battle Scene item.")
+B(id='rockroller-bone06', name='Rock Roller (Bone_06)', scene='Bone_06', gate='left1', d=['rockRollerDefeated_bone06'], type='Flintbeetle', entity='Rock Roller', kind='miniboss', conf='verified-in-game', fconf='confirmed', notes="s31 entity: census (Rock Roller Scene/Rock Roller) and flag map. scene by flag name.")
+B(id='rockroller-bone07', name='Rock Roller (Bone_07)', scene='Bone_07', gate='left1', d=['rockRollerDefeated_bone07'], type='Flintbeetle', entity='Rock Roller', kind='miniboss', conf='confirmed-by-census', fconf='confirmed', notes="s31 entity: census (Rock Roller Scene/Rock Roller) and flag map. scene by flag name.")
+B(id='greymoor05jailer', name='Greymoor_05 jailer', scene='Greymoor_05', gate='left1', d=['greymoor05_killedJailer'], battle=['Slab Fly Large Cage'], type='Wardenfly', entity='Slab Fly Large Cage', kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  notes="s31 entity: findings-C kit26/kit33, census ('Scene Control/Slab Jailer Enemy'), flag map. It can capture a player.")
+B(id='churchrhino', name='Church rhino', scene='Bone_East_10_Church', gate='left1', enterX=139, enterY=11, d=['churchRhinoKilled'], type='Rhinogrund', entity='Rhino', kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  req={f: False for f in ('rhinoChurchUnlocked', 'churchRhinoKilled', 'churchRhinoBlackThreadCorpse', 'rhinoRuckus', 'didRhinoRuckus', 'rhinoRampageCompleted', 'blackThreadWorld')},
+  notes="s31 entity/trigger: findings-B kit26 ('appears when rhinoChurchUnlocked/churchRhinoKilled/Corpse/Ruckus False'), b/k26/rh*.py, census.")
+B(id='boneeastjailer', name='Bone East jailer', scene='Bone_East_04c', gate='left1', d=['boneEastJailerKilled'], battle=['Slab Fly Large Cage'], type='Wardenfly', entity='Slab Fly Large Cage', alt=['Shadow_21'], kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  notes="s31 room/entity: findings-C kit26/kit33 (late join, takeover, kills), census, flag map (the flag is also referenced in Shadow_21). battleSceneIds = the enemy's scene-data bool (False brings it back). It can capture a player.")
+B(id='bonegraverosarypilgrim', name='Bonegrave rosary pilgrim', scene='Bonegrave', gate='right1', d=['bonegraveRosaryPilgrimDefeated'], battle=['Rosary Pilgrim'], type='CovetousPilgrim', entity='Rosary Pilgrim', kind='miniboss', conf='verified-in-game', fconf='confirmed', world='blackthread',
+  req={'bonegravePilgrimCrowdsCanReturn': False},
+  notes="s31 room/entity: findings-C kit26 (act 3; flags and scene item as given here), census, flag map.")
+B(id='shellwoodrosarypilgrim', name='Shellwood rosary pilgrim', scene='Shellgrave', gate='bot1', d=['defeatedShellwoodRosaryPilgrim'], battle=['Rosary Pilgrim'], type='CovetousPilgrim', entity='Rosary Pilgrim', kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  notes="s31 room/entity: findings-B kit17 (client alone wakes it), census, flag map. battleSceneIds = the enemy's scene-data bool.")
+B(id='dicepilgrim', name='Dice pilgrim', scene='Coral_33', gate='right1', d=['dicePilgrimDefeated'], kind='miniboss', conf='verified-in-game', fconf='confirmed', noFight='dice minigame against an NPC, not a fight',
+  notes="s31 room: flag map ('Dice Game/Play Point' in Coral_33 writes the flag) and the kit29 dice run.")
+B(id='mossevolver', name='Moss Evolver', d=['defeatedMossEvolver'], kind='miniboss', conf='unknown', fconf='confirmed', noFight='flag with no known room or enemy',
+  notes="s31: the flag map (602 scenes scanned) has no reference to the flag, census and findings none either; scene and entity left empty.")
+B(id='coralbridgeguard1', name='Coral bridge guard 1', d=['defeatedCoralBridgeGuard1'], kind='miniboss', conf='unknown', fconf='confirmed', noFight='guard flag with no known room or enemy (possibly cut content)',
+  notes="s31: the flag map (602 scenes scanned) has no reference to the flag, census and findings none either; scene and entity left empty.")
+B(id='coralbridgeguard2', name='Coral bridge guard 2', d=['defeatedCoralBridgeGuard2'], kind='miniboss', conf='unknown', fconf='confirmed', noFight='guard flag with no known room or enemy (possibly cut content)',
+  notes="s31: the flag map (602 scenes scanned) has no reference to the flag, census and findings none either; scene and entity left empty.")
+B(id='zapguard1', name='Zap guard 1', d=['defeatedZapGuard1'], kind='miniboss', conf='unknown', fconf='confirmed', noFight='guard flag with no known room or enemy',
+  notes="s31: the flag map (602 scenes scanned) has no reference to the flag, census and findings none either; scene and entity left empty.")
+B(id='roofcrab', name='Roof crab', scene='Crawl_04', gate='left1', d=['roofCrabDefeated'], e=['roofCrabEncountered'], type='Craggler', entity='Roof Crab', kind='miniboss', conf='verified-in-game', fconf='confirmed',
+  notes="s31 room/entity: findings-C kit26 by hand (c/rc*.py), census, flag map.")
+B(id='roostingcrowman', name='Roosting crowman', d=['killedRoostingCrowman'], kind='miniboss', conf='unknown', fconf='confirmed', noFight='flag with no known room or enemy',
+  notes="s31: the flag map (602 scenes scanned) has no reference to the flag, census and findings none either; scene and entity left empty.")
 
 # --- DLC (Sea of Sorrow, Bay_* scenes) ------------------------------------------------------------------------------------------
 B(id='captainblueblood', name='Captain Blueblood', dlc=True, scene='Bay_Treasure_Island', gate='door_memoryEnd', e=['bayPirateBossFinalEncountered'], type='BayPirateBoss', entity='Bay Pirate Boss',
@@ -168,13 +188,15 @@ B(id='captainblueblood', name='Captain Blueblood', dlc=True, scene='Bay_Treasure
   notes='defeat marker is the FLOAT bayPirateBossDefeated_posX (not a bool, not in SSMP save data): the matrix fights without a flag check. tavernMollusc_bluebloodDefeated is the later NPC state. Bay_Treasure_Island is in slow-scenes.txt (left an instance in EXITING_LEVEL, session 14).')
 B(id='baygullhuge', name='Bay Gull Huge', dlc=True, scene='Bay_Island_Pillars', alt=['Bay_Island_Tavern'], gate='bot_sub', d=['defeatedBayGull'], type='BayGullHuge', entity='Bay Gull Huge', conf='confirmed-by-census', fconf='inferred',
   notes='census entity (hp 1000) in Bay_Island_Pillars and Bay_Island_Tavern (the gull attacks the tavern first: bayHugeGullAttackingTavern).')
-B(id='baytownassault', name='Bay town assault', dlc=True, scene='Bay_01', additive='Bay_01_boss', gate='left1', d=['defeatedBayTownAssault'], kind='boss', conf='inferred', fconf='confirmed',
+B(id='baytownassault', name='Bay town assault', dlc=True, scene='Bay_01', additive='Bay_01_boss', gate='left1', d=['defeatedBayTownAssault'], kind='boss', conf='verified-in-game', type='BayPirateBoss', entity='Bay Pirate Boss', battle=['Battle Scene'], noFight='wave gauntlet (waves 0-3, then the captain)', fconf='confirmed',
   notes='additive Bay_01_boss (parent Bay_01); BayTownAssaultIsActive is the running-event flag.')
-B(id='kelppiratecrew', name='Kelp pirate crew', dlc=True, d=['defeatedKelpPirateCrew'], e=['encounteredKelpPirateCrew'], kind='boss', conf='unknown', fconf='confirmed',
-  alt=['Bay_Raft', 'Bay_Ship_06'], notes='Bay_Raft and Bay_Ship_06 own Battle Scene items; Bay_Cave_* hold kelp variants. Scene unknown.')
-B(id='blueangel', name='Blue Angel', dlc=True, d=['defeatedBlueAngel'], e=['encounteredBlueAngel'], kind='boss', conf='unknown', fconf='confirmed', notes='scene unknown (see bay-island-basement).')
-B(id='bay-island-basement', name='Bay Island Basement boss (identity unknown)', dlc=True, scene='Bay_Island_Basement', additive='Bay_Island_Basement_boss', gate='left2', kind='boss', conf='inferred', fconf='unknown',
-  notes='owner: Bay_Island_Basement holds a DIFFERENT DLC boss than Blueblood. Flags unknown: candidates defeatedBlueAngel / defeatedKelpPirateCrew; run boss-start and read the playerdata diff.')
+B(id='kelppiratecrew', name='Kelp pirate crew', dlc=True, scene='Bay_Cave_11', gate='left1', d=['defeatedKelpPirateCrew'], e=['encounteredKelpPirateCrew'], battle=['Battle Scene'], type='BayPirateHulkKelp', entity='Bay Pirate Hulk Kelp Variant', kind='boss', conf='confirmed-by-census', fconf='confirmed', noFight='wave gauntlet (Battle Scene, the Hulk is the last wave)',
+  notes="s31 room/entity: census ('Battle Scene/Wave Final/Bay Pirate Hulk Kelp Variant', hp 1100) and flag map (BattleScene and both flags in Bay_Cave_11).")
+B(id='blueangel', name='Blue Angel', dlc=True, scene='Bay_Cave_10', gate='left1', d=['defeatedBlueAngel'], e=['encounteredBlueAngel'], type='BlueAngel', entity='Blue Angel', conf='confirmed-by-census', fconf='confirmed',
+  notes="s31 room/entity: census ('Boss Scene/Blue Angel', hp 1750) and flag map (both flags only in Bay_Cave_10). Start sequence not observed in a run.")
+B(id='bay-island-basement', name='Blueblood Whale', dlc=True, scene='Bay_Island_Basement', additive='Bay_Island_Basement_boss', gate='left2', e=['blueWhale_encountered'], type='BlueWhale', entity='Head', kind='boss', conf='verified-in-game', fconf='none',
+  req={'blueWhale_encountered': False, 'BaySubmersibleDidFirstTravel': False},
+  notes="s31 identity/entity: findings-B WH/whale runs (b/nk/wh*.py) and flag map ('Boss Scene/Blue Whale Boss/Sorting Group/Head' in Bay_Island_Basement_boss); the registry knows the body as 'Head' under 'Sorting Group'. After the kill the players swim out and climb (not doable by the batch).")
 
 # Additive "_boss" scenes of the unloadable list that no entry above explains (identity unknown).
 UNMAPPED_ADDITIVE = ['Bellway_01_boss', 'Bellway_02_boss', 'Bellway_03_boss', 'Bellway_04_boss', 'Greymoor_08_boss', 'Hang_04_boss', 'Bone_East_08_boss_golem_rest']
@@ -187,7 +209,8 @@ AREAS = [('Tut', 'Moss Grotto'), ('Bone_East', 'Marrow / Bone East'), ('Bone', '
          ('Organ', 'Organ'), ('Ward', 'Whiteward'), ('Abyss', 'Abyss'), ('Cradle', 'Cradle'), ('Bay', 'Sea of Sorrow (DLC)')]
 def area_of(scene):
     if not scene: return ('Unknown', 999)
-    if scene == 'Memory_Ant_Queen': scene = 'Ant_Queen'  # memory arena sits with the Hunter's March bosses
+    # memory arenas and rooms whose name has no area prefix sit with their area
+    scene = {'Memory_Ant_Queen': 'Ant_Queen', 'Memory_Coral_Tower': 'Coral_Tower', 'Shellgrave': 'Shellwood_grave'}.get(scene, scene)
     best = None
     for i, (p, n) in enumerate(AREAS):
         if scene == p or scene.startswith(p + '_'):
@@ -294,6 +317,8 @@ for t in T:
         ('confidence', conf), ('flagConfidence', t.get('fconf', 'unknown')), ('slowVerified', bool(t.get('slowok'))),
         ('blockers', blockers), ('ssmpGaps', gaps), ('notes', t.get('notes', '')),
     ])
+    if 'req' in t: entry['requiredFlags'] = t['req']
+    if 'noFight' in t: entry['noFight'] = t['noFight']  # fight-batch/late-batch skip it with this reason
     # hand-curated s19 additions (preferSceneHost, requiredFlags, defeatCriteria.controlStates/hpZeroOnOther, notes): tools/boss_patch.py
     if t['id'] in boss_patch.PATCH: boss_patch.apply_to_entry(entry, boss_patch.PATCH[t['id']])
     out.append(entry)

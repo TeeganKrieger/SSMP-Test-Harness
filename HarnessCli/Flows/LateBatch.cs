@@ -116,7 +116,9 @@ internal static class LateBatch {
 
     /// <summary>"all" or ids/names; each with the reason why it is not run (null: run it).</summary>
     internal static List<(JsonObject boss, string? skip)> Select(List<JsonObject> known, string list, HashSet<string> slow) {
-        string? Cannot(JsonObject b) => (b["scene"]?.ToString() ?? "") == "" ? "no scene in bosses.json" : (b["bossEntityName"]?.ToString() ?? "") == "" ? "no boss entity name" : null;
+        // noFight: entries that are no single boss fight (guard flags, crews, gauntlets, NPC games) say why instead of what field is empty
+        string? Cannot(JsonObject b) => (b["noFight"]?.ToString() ?? "") is { Length: > 0 } why ? $"no single boss fight: {why}"
+            : (b["scene"]?.ToString() ?? "") == "" ? "no scene in bosses.json" : (b["bossEntityName"]?.ToString() ?? "") == "" ? "no boss entity name" : null;
         if (list == "all")
             return known.Select(b => (b, Cannot(b) ?? ((bool?) b["noArena"] == true ? "no arena"
                 : b["confidence"]?.ToString() is "guess" or "unknown" ? "scene is a guess"

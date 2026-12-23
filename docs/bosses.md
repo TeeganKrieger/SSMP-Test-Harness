@@ -9,31 +9,35 @@ Scene confidence: `verified-in-game` > `confirmed-by-census` (a boss-specific en
 | Boss | DLC | Area | Scene (load) | Additive arena | Defeated flag | Flag sync | Registered (EntityType) | Summons | Gate/story | Confidence (scene/flag) | Blockers / SSMP gaps |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Moss Mother (`mossmother`) |  | Moss Grotto | Tut_03 |  | defeatedMossMother | world, shared event | registered (MossMother), boss | MossBone Crawler Summon (Mossgrub), mid-fight (census: Weave_03 variant) | blackThreadWorld=false (Act 3 loads the Black Thread variant of Tut_03 without Moss Mother) | verified-in-game / confirmed |  |
+| Bone East jailer (`boneeastjailer`) |  | Marrow / Bone East | Bone_East_04c |  | boneEastJailerKilled | world, no event | registered (Wardenfly) |  |  | verified-in-game / confirmed | prefab name "Slab Fly Large Cage" is not an entity-registry.json base_object_name (type registered under other prefab names) |
 | Savage Beastfly (golem scene) (`boneflyergiant-golemscene`) |  | Marrow / Bone East | Bone_East_08 | Bone_East_08_boss_golem | defeatedBoneFlyerGiantGolemScene | world, shared event | registered (SavageBeastfly), boss |  |  | guess / inferred | scene is a guess (use --include-guesses to plan it) |
 | Fourth Chorus (`fourthchorus`) |  | Marrow / Bone East | Bone_East_08 | Bone_East_08_boss_golem | defeatedSongGolem | world, shared event | registered (FourthChorus), boss |  |  | guess / confirmed | scene is a guess (use --include-guesses to plan it) |
 | Savage Beastfly (Bone_East_08 arena) (`savagebeastfly-marrow`) |  | Marrow / Bone East | Bone_East_08 | Bone_East_08_boss_beastfly | defeatedBoneFlyerGiant | world, shared event | registered (SavageBeastfly), boss |  |  | inferred / inferred |  |
-| Church rhino (`churchrhino`) |  | Marrow / Bone East | Bone_East_10_Church |  | churchRhinoKilled | world, no event | no-type |  |  | guess / confirmed | scene is a guess (use --include-guesses to plan it) |
+| Church rhino (`churchrhino`) |  | Marrow / Bone East | Bone_East_10_Church |  | churchRhinoKilled | world, no event | registered (Rhinogrund) |  |  | verified-in-game / confirmed |  |
 | Lace (first fight) (`lace1`) |  | Marrow / Bone East | Bone_East_12 |  | defeatedLace1 | world, shared event | registered (Lace), boss |  |  | confirmed-by-census / confirmed |  |
 | Gurr the Outcast (`gurr`) |  | Marrow / Bone East | Bone_East_18b |  | defeatedAntTrapper | world, shared event | registered (GurrTheOutcast), boss |  |  | confirmed-by-census / guess |  |
-| Bone_East_25 guard (`guardboneeast25`) |  | Marrow / Bone East | Bone_East_25 |  | defeatedGuardBoneEast25 | world, shared event | no-type |  |  | inferred / confirmed |  |
-| Rock Roller (Bone_01) (`rockroller-bone01`) |  | Bone Bottom | Bone_01 |  | rockRollerDefeated_bone01 | world, no event | no-type |  |  | inferred / confirmed |  |
+| Bone_East_25 guard (`guardboneeast25`) |  | Marrow / Bone East | Bone_East_25 |  | defeatedGuardBoneEast25 | world, shared event | registered (Skarrgard) |  |  | verified-in-game / confirmed |  |
+| Rock Roller (Bone_01) (`rockroller-bone01`) |  | Bone Bottom | Bone_01 |  | rockRollerDefeated_bone01 | world, no event | registered (Flintbeetle) |  |  | confirmed-by-census / confirmed |  |
 | Bell Beast (`bellbeast`) |  | Bone Bottom | Bone_05 | Bone_05_boss | defeatedBellBeast | world, shared event | registered (BellBeast), boss |  |  | inferred / confirmed |  |
-| Rock Roller (Bone_06) (`rockroller-bone06`) |  | Bone Bottom | Bone_06 |  | rockRollerDefeated_bone06 | world, no event | no-type |  |  | inferred / confirmed |  |
-| Rock Roller (Bone_07) (`rockroller-bone07`) |  | Bone Bottom | Bone_07 |  | rockRollerDefeated_bone07 | world, no event | no-type |  |  | inferred / confirmed |  |
+| Rock Roller (Bone_06) (`rockroller-bone06`) |  | Bone Bottom | Bone_06 |  | rockRollerDefeated_bone06 | world, no event | registered (Flintbeetle) |  |  | verified-in-game / confirmed |  |
+| Rock Roller (Bone_07) (`rockroller-bone07`) |  | Bone Bottom | Bone_07 |  | rockRollerDefeated_bone07 | world, no event | registered (Flintbeetle) |  |  | confirmed-by-census / confirmed |  |
 | Skull Tyrant (`skulltyrant`) |  | Bone Bottom | Bone_15 |  | skullKingDefeated | world, no event | registered (SkullTyrant), boss |  |  | confirmed-by-census / inferred |  |
 | Skull Tyrant (Black Thread variant) (`skulltyrant-bt`) |  | Bone Bottom | Bone_15 |  | skullKingDefeated | world, no event | registered (SkullTyrant), boss |  | blackThreadWorld=true | inferred / confirmed |  |
 | Summoned Saviour (`summonedsaviour`) |  | Bone Bottom | Bone_Steel_Servant |  | none | - | registered (SummonedSaviour), boss |  |  | confirmed-by-census / none |  |
-| Bonetown boss (`bonetownboss`) |  | Bone Bottom | Bonetown | Bonetown_boss | DefeatedBonetownBoss | world, no event | no-type |  |  | inferred / confirmed |  |
-| Bonegrave rosary pilgrim (`bonegraverosarypilgrim`) |  | Bone Bottom | Bonegrave |  | bonegraveRosaryPilgrimDefeated | world, no event | no-type |  |  | guess / confirmed | scene is a guess (use --include-guesses to plan it) |
-| Ant_02 guard (`ant02guard`) |  | Hunter's March | Ant_02 |  | ant02GuardDefeated | world, no event | no-type |  |  | inferred / confirmed |  |
+| Skull Tyrant (Bonetown invasion) (`bonetownboss`) |  | Bone Bottom | Bonetown | Bonetown_boss | skullKingKilled | world, no event | registered (SkullTyrant), boss |  |  | verified-in-game / confirmed |  |
+| Bonegrave rosary pilgrim (`bonegraverosarypilgrim`) |  | Bone Bottom | Bonegrave |  | bonegraveRosaryPilgrimDefeated | world, no event | registered (CovetousPilgrim) |  |  | verified-in-game / confirmed |  |
+| Ant_02 guard (`ant02guard`) |  | Hunter's March | Ant_02 |  | none | - | registered (Skarrgard) |  |  | verified-in-game / none |  |
 | Savage Beastfly (`savagebeastfly`) |  | Hunter's March | Ant_19 |  | defeatedBoneFlyerGiant | world, shared event | registered (SavageBeastfly), boss |  |  | confirmed-by-census / inferred |  |
 | Skarrsinger Karmelita (`karmelita`) |  | Hunter's March | Ant_Queen |  | defeatedAntQueen | world, shared event | registered (SkarrsingerKarmelita), boss |  |  | inferred / inferred |  |
 | Skarrsinger Karmelita (after Red Memory) (`karmelita-redmemory`) |  | Hunter's March | Ant_Queen |  | defeatedAntQueenAfterRedMemory | world, shared event | registered (SkarrsingerKarmelita), boss |  | CompletedRedMemory | guess / inferred | scene is a guess (use --include-guesses to plan it) |
 | Skarrsinger Karmelita (Memory_Ant_Queen) (`karmelita-memory`) |  | Hunter's March | Memory_Ant_Queen |  | none | - | registered (SkarrsingerKarmelita), boss |  |  | verified-in-game / none |  |
 | Last Claw (`lastclaw`) |  | Hunter's March | Memory_Ant_Queen |  | unknown | - | registered (LastClaw), boss |  |  | confirmed-by-census / unknown |  |
 | Forebrothers Signis & Gron (`forebrothers`) |  | Deep Docks | Dock_08 |  | defeatedDockForemen | world, shared event | registered (ForebrothersSignisAndGron), boss |  |  | inferred / confirmed |  |
-| Greymoor_05 jailer (`greymoor05jailer`) |  | Greymoor | Greymoor_05 |  | greymoor05_killedJailer | world, no event | no-type |  |  | inferred / confirmed |  |
+| Greymoor_05 jailer (`greymoor05jailer`) |  | Greymoor | Greymoor_05 |  | greymoor05_killedJailer | world, no event | registered (Wardenfly) |  |  | verified-in-game / confirmed | prefab name "Slab Fly Large Cage" is not an entity-registry.json base_object_name (type registered under other prefab names) |
 | Moorwing (`moorwing`) |  | Greymoor | Greymoor_05 | Greymoor_05_boss | defeatedVampireGnatBoss | world, shared event | registered (Moorwing), boss |  |  | inferred / confirmed |  |
+| Shakra (`shakra`) |  | Greymoor | Greymoor_08 |  | none | - | registered (Shakra), boss |  |  | verified-in-game / none |  |
+| Shellwood rosary pilgrim (`shellwoodrosarypilgrim`) |  | Shellwood | Shellgrave |  | defeatedShellwoodRosaryPilgrim | world, shared event | registered (CovetousPilgrim) |  |  | verified-in-game / confirmed |  |
+| Nyleth (`nyleth`) |  | Shellwood | Shellwood_11b_Memory |  | defeatedFlowerQueen | world, shared event | registered (Nyleth), boss |  |  | verified-in-game / confirmed |  |
 | Sister Splinter (`sistersplinter`) |  | Shellwood | Shellwood_18 |  | defeatedSplinterQueen | world, shared event | registered (SisterSplinter), boss | Splinter Queen Spike x14 (census HealthManagers, hp 12) |  | confirmed-by-census / confirmed |  |
 | Shrine Guardian Seth (`seth`) |  | Shellwood | Shellwood_22 |  | defeatedSeth | world, shared event | registered (ShrineGuardianSeth), boss |  |  | confirmed-by-census / confirmed |  |
 | Disgraced Chef Lugoli (`lugoli`) |  | Sinner's Road / Dust | Dust_Chef |  | defeatedRoachkeeperChef | world, shared event | registered (DisgracedChefLugoli), boss | Roachkeeper Chef Tiny (Roachserver) (census HealthManager hp 60) |  | confirmed-by-census / confirmed | prefab name "Roachkeeper Chef (1)" is not an entity-registry.json base_object_name (type registered under other prefab names) |
@@ -43,11 +47,15 @@ Scene confidence: `verified-in-game` > `confirmed-by-census` (a boss-specific en
 | Father of the Flame (`fatheroftheflame`) |  | Bellhart | Belltown_08 |  | defeatedWispPyreEffigy | world, shared event | registered (FatherOfTheFlame), boss |  |  | verified-in-game / confirmed |  |
 | Widow (`widow`) |  | Bellhart | Belltown_Shrine |  | spinnerDefeated | world, no event | registered (Widow), boss |  |  | confirmed-by-census / confirmed |  |
 | Bell Eater (`belleater`) |  | Bellways | Bellway_Centipede_Arena |  | none | - | registered (BellEater), boss |  |  | confirmed-by-census / none |  |
-| Great Conchflies (`greatconchflies`) |  | Coral | Coral_27 |  | defeatedCoralDrillerSolo | world, shared event | registered (GreatConchflies), boss |  |  | confirmed-by-census / inferred |  |
+| Great Conchflies (`ragingconchfly`) |  | Coral | Coral_11 |  | defeatedCoralDrillers | world, shared event | registered (RagingConchfly), boss |  |  | verified-in-game / confirmed |  |
+| Raging Conchfly (`greatconchflies`) |  | Coral | Coral_27 |  | defeatedCoralDrillerSolo | world, shared event | registered (GreatConchflies), boss |  |  | confirmed-by-census / inferred |  |
 | Voltvyrm (`voltvyrm`) |  | Coral | Coral_29 |  | defeatedZapCoreEnemy | world, shared event | registered (Voltvyrm), boss |  |  | confirmed-by-census / inferred |  |
+| Dice pilgrim (`dicepilgrim`) |  | Coral | Coral_33 |  | dicePilgrimDefeated | world, no event | no-type |  |  | verified-in-game / confirmed |  |
 | Lost Garmond (`lostgarmond`) |  | Coral | Coral_33 |  | garmondBlackThreadDefeated | world, no event | registered (LostGarmond), boss |  | blackThreadWorld=true | confirmed-by-census / confirmed |  |
 | Watcher at the Edge (`watcher`) |  | Coral | Coral_39 |  | defeatedGreyWarrior | world, shared event | registered (WatcherAtTheEdge), boss |  |  | confirmed-by-census / inferred |  |
 | Last Judge (`lastjudge`) |  | Coral | Coral_Judge_Arena |  | defeatedLastJudge | world, shared event | registered (LastJudge), boss |  | act-gate (story bundle) | confirmed-by-census / confirmed |  |
+| Crust King Khann (`crustking`) |  | Coral | Memory_Coral_Tower |  | defeatedCoralKing | world, shared event | registered (CrustKingKhann), boss |  |  | verified-in-game / confirmed |  |
+| Roof crab (`roofcrab`) |  | Crawl | Crawl_04 |  | roofCrabDefeated | world, no event | registered (Craggler) |  |  | verified-in-game / confirmed |  |
 | Plasmified Zango (`plasmifiedzango`) |  | Crawl | Crawl_10 |  | none | - | registered (PlasmifiedZango), boss |  |  | confirmed-by-census / none |  |
 | Groal the Great (`groal`) |  | Bilewater | Shadow_18 |  | DefeatedSwampShaman | world, no event | registered (GroalTheGreat), boss |  |  | confirmed-by-census / confirmed |  |
 | Second Sentinel (Song Chevalier) (`secondsentinel`) |  | Hang | Hang_07 |  | defeatedSongChevalierBoss | world, shared event | registered (SecondSentinel), boss |  |  | confirmed-by-census / inferred |  |
@@ -64,24 +72,16 @@ Scene confidence: `verified-in-game` > `confirmed-by-census` (a boss-specific en
 | Gargant Gloom (`gargantgloom`) |  | Abyss | Abyss_02b |  | none | - | registered (GargantGloom), boss | Gloomfly -> Gloomsac |  | confirmed-by-census / none |  |
 | Lost Lace (`lostlace`) |  | Abyss | Abyss_Cocoon |  | none | - | registered (LostLace), boss |  | act-gate (story bundle); blackThreadWorld=true (Act 3) | confirmed-by-census / none |  |
 | Grand Mother Silk (`grandmothersilk`) |  | Cradle | Cradle_03 |  | none | - | registered (GrandMotherSilk), boss |  | act-gate (story bundle) | confirmed-by-census / none |  |
-| Bay town assault (`baytownassault`) | yes | Sea of Sorrow (DLC) | Bay_01 | Bay_01_boss | defeatedBayTownAssault | NOT synced | no-type |  |  | inferred / confirmed | no EntityType assigned to this boss; defeatedBayTownAssault is not in SSMP save data (flag is not synced) |
-| Bay Island Basement boss (identity unknown) (`bay-island-basement`) | yes | Sea of Sorrow (DLC) | Bay_Island_Basement | Bay_Island_Basement_boss | unknown | - | no-type |  |  | inferred / unknown | no EntityType assigned to this boss |
+| Bay town assault (`baytownassault`) | yes | Sea of Sorrow (DLC) | Bay_01 | Bay_01_boss | defeatedBayTownAssault | NOT synced | registered (BayPirateBoss), boss |  |  | verified-in-game / confirmed | defeatedBayTownAssault is not in SSMP save data (flag is not synced) |
+| Blue Angel (`blueangel`) | yes | Sea of Sorrow (DLC) | Bay_Cave_10 |  | defeatedBlueAngel | NOT synced | registered (BlueAngel), boss |  |  | confirmed-by-census / confirmed | defeatedBlueAngel is not in SSMP save data (flag is not synced) |
+| Kelp pirate crew (`kelppiratecrew`) | yes | Sea of Sorrow (DLC) | Bay_Cave_11 |  | defeatedKelpPirateCrew | NOT synced | registered (BayPirateHulkKelp), boss |  |  | confirmed-by-census / confirmed | defeatedKelpPirateCrew is not in SSMP save data (flag is not synced) |
+| Blueblood Whale (`bay-island-basement`) | yes | Sea of Sorrow (DLC) | Bay_Island_Basement | Bay_Island_Basement_boss | none | - | registered (BlueWhale), boss |  |  | verified-in-game / none |  |
 | Bay Gull Huge (`baygullhuge`) | yes | Sea of Sorrow (DLC) | Bay_Island_Pillars |  | defeatedBayGull | NOT synced | registered (BayGullHuge), boss |  |  | confirmed-by-census / inferred | defeatedBayGull is not in SSMP save data (flag is not synced) |
 | Captain Blueblood (`captainblueblood`) | yes | Sea of Sorrow (DLC) | Bay_Treasure_Island |  | none | - | registered (BayPirateBoss), boss | several temporary enemies (owner info; not in the census summoner table) | DLC final boss, island "Hatchery Rock"; arrival cutscene (hero noInput) before the fight: boss-start waits up to cutsceneWaitMs for a controllable hero | confirmed-by-census / none | slow scene Bay_Treasure_Island: left the instance stuck in EXITING_LEVEL (session 14) |
-| Blue Angel (`blueangel`) | yes | Unknown | ? |  | defeatedBlueAngel | NOT synced | no-type |  |  | unknown / confirmed | scene unknown; no EntityType assigned to this boss; defeatedBlueAngel is not in SSMP save data (flag is not synced) |
-| Bone East jailer (`boneeastjailer`) |  | Unknown | ? |  | boneEastJailerKilled | world, no event | no-type |  |  | unknown / confirmed | scene unknown |
 | Coral bridge guard 1 (`coralbridgeguard1`) |  | Unknown | ? |  | defeatedCoralBridgeGuard1 | world, shared event | no-type |  |  | unknown / confirmed | scene unknown |
 | Coral bridge guard 2 (`coralbridgeguard2`) |  | Unknown | ? |  | defeatedCoralBridgeGuard2 | world, shared event | no-type |  |  | unknown / confirmed | scene unknown |
-| Crust King Khann (`crustking`) |  | Unknown | ? |  | defeatedCoralKing | world, shared event | registered (CrustKingKhann), boss |  |  | unknown / confirmed | scene unknown |
-| Dice pilgrim (`dicepilgrim`) |  | Unknown | ? |  | dicePilgrimDefeated | world, no event | no-type |  |  | unknown / confirmed | scene unknown |
-| Kelp pirate crew (`kelppiratecrew`) | yes | Unknown | ? |  | defeatedKelpPirateCrew | NOT synced | no-type |  |  | unknown / confirmed | scene unknown; no EntityType assigned to this boss; defeatedKelpPirateCrew is not in SSMP save data (flag is not synced) |
 | Moss Evolver (`mossevolver`) |  | Unknown | ? |  | defeatedMossEvolver | world, shared event | no-type |  |  | unknown / confirmed | scene unknown |
-| Nyleth (`nyleth`) |  | Unknown | ? |  | defeatedFlowerQueen | world, shared event | registered (Nyleth), boss |  |  | unknown / confirmed | scene unknown |
-| Raging Conchfly (`ragingconchfly`) |  | Unknown | ? |  | defeatedCoralDrillers | world, shared event | registered (RagingConchfly), boss |  |  | unknown / inferred | scene unknown |
-| Roof crab (`roofcrab`) |  | Unknown | ? |  | roofCrabDefeated | world, no event | no-type |  |  | unknown / confirmed | scene unknown |
 | Roosting crowman (`roostingcrowman`) |  | Unknown | ? |  | killedRoostingCrowman | world, no event | no-type |  |  | unknown / confirmed | scene unknown |
-| Shakra (`shakra`) |  | Unknown | ? |  | none | - | registered (Shakra), boss |  |  | unknown / none | scene unknown |
-| Shellwood rosary pilgrim (`shellwoodrosarypilgrim`) |  | Unknown | ? |  | defeatedShellwoodRosaryPilgrim | world, shared event | no-type |  |  | unknown / confirmed | scene unknown |
 | Zap guard 1 (`zapguard1`) |  | Unknown | ? |  | defeatedZapGuard1 | world, shared event | no-type |  |  | unknown / confirmed | scene unknown |
 
 ## Additive boss scenes without an owner

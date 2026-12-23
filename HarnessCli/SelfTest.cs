@@ -162,6 +162,13 @@ public static class SelfTest {
         var c = HarnessCli.Flows.SaveClasses.Load(null, null);
         Check(HarnessCli.Flows.WorldFlagBatch.LateExpectation("items", "S|x", true, false, c).expected == false, "late join: item bool live value = host world (OR merge applies on save only)");
         Check(HarnessCli.Flows.WorldFlagBatch.SavedMergeExpectation("or", true, false) == true, "saved merge: or = saved || server");
+        Check(!HarnessCli.Flows.WorldFlagBatch.KeepsOwn("personal", "skullKingWillInvade") && !HarnessCli.Flows.WorldFlagBatch.KeepsOwn("personal", "enemyGroupAnt04") &&
+              HarnessCli.Flows.WorldFlagBatch.KeepsOwn("personal", "BelltownHouseState"), "host rolls: clients are expected to hold the host's value, other personal keys their own");
+        Check(HarnessCli.Flows.WorldFlagBatch.NextMember(0d, new[] { 0d, 2d, 5d }) as double? == 2 && HarnessCli.Flows.WorldFlagBatch.NextMember(5d, new[] { 0d, 2d, 5d }) as double? == 0 &&
+              HarnessCli.Flows.WorldFlagBatch.NextMember(0d, new[] { 0d }) == null, "enum keys: changed to another member, never to a number that is none");
+        Check(HarnessCli.Flows.WorldFlagBatch.NoSaveVerdict("world", "gotPastDockSpearThrower") != null && HarnessCli.Flows.WorldFlagBatch.NoSaveVerdict("personal", "skullKingWillInvade") != null &&
+              HarnessCli.Flows.WorldFlagBatch.NoSaveVerdict("world", "defeatedMossMother") == null && HarnessCli.Flows.WorldFlagBatch.NoSaveVerdict("items", "gotPastDockSpearThrower") == null,
+            "save merge: no verdict for what TimePasses changes at the quit");
         {
             object? E(string mode, string? m, bool adopt, object? own, object? srv, object? live) => HarnessCli.Flows.WorldFlagBatch.SavedExpectation(mode, m, adopt, own, srv, live);
             Check(Equals(E("world", "or", false, true, false, null), true) && Equals(E("world", "or", false, false, true, null), true) && Equals(E("world", "or", false, false, false, null), false), "save merge: or = own || server");
