@@ -1,0 +1,188 @@
+using System.Text.Json.Nodes;
+using HarnessCli.Flows;
+using static HarnessCli.Flows.FightRules;
+
+namespace HarnessCli;
+
+/// <summary>Selftests of fight-batch: the rules on made-up observations, the plan vars, the ledger lines and the batch runner's retry.</summary>
+internal static class FightSelfTest {
+    private static int _failures;
+
+    private static void Check(bool ok, string what) {
+        Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}");
+        if (!ok) _failures++;
+    }
+
+    private static Boss B(int hp = 500, double x = 10, string state = "Slash", bool alive = true, string id = "7", int copies = 1) => new(true, alive, hp, 1000, x, 5, state, id, copies);
+
+    private static Side S(string name, Boss? boss = null, bool host = false, string scene = "Arena", bool control = true, bool hud = true, bool dead = false) =>
+        new(name, scene, true, control, dead, 1, 1, host, hud, true, boss ?? B());
+
+    private static Side H(Boss? boss = null) => S("a", boss, true);
+    private static Side C(Boss? boss = null) => S("b", boss);
+    private static readonly Boss Gone = Boss.None;
+    private static readonly string[] None = [];
+
+    public static int Run() {
+        _failures = 0;
+        Rules();
+        Reading();
+        Plan();
+        Ledger();
+        Retry();
+        return _failures;
+    }
+
+    private static void Rules() {
+        Check(Start(H(), C(), "Arena", true, false, true, true) is { Status: Pass, Partial: false } && Start(H(), C(), "Arena", true, true, true, true).Partial &&
+              Start(H(), C(), "Arena", true, false, false, false).Partial, "fight start: forced or without a title is only part of the check");
+        Check(Start(H(), C(Gone), "Arena", true, false, false, false).Status == Fail && Start(H(), C(), "Arena", true, false, true, false).Status == Fail &&
+              Start(H(), C(), "Arena", false, false, false, false).Status == NotTested && Start(H(), S("b", scene: "Bay_01"), "Arena", true, false, false, false).Status == NotTested,
+            "fight start: boss or title on one side fails; no fight or a player not there is not tested");
+
+        List<(Side, Side)> Watch(Func<int, Boss> host, Func<int, Boss> client) => Enumerable.Range(0, 10).Select(i => (H(host(i)), C(client(i)))).ToList();
+        Check(Fight(Watch(i => B(x: 10 + i), i => B(x: 11 + i, state: ""))).Status == Pass && Fight(Watch(i => B(x: 10 + i), i => B(x: 30 + i))).Status == Fail &&
+              Fight(Watch(i => B(x: 10 + i), i => B(400, 10 + i))).Status == Fail && Fight(Watch(_ => B(), _ => B())).Status == NotTested,
+            "fight watch: apart or other health fails; a boss doing nothing is not tested");
+
+        var lower = B(495);
+        Check(Damage("b", H(), C(), H(lower), C(lower), true).Status == Pass && Damage("b", H(), C(), H(), C(lower), true).Status == Fail &&
+              Damage("b", H(), C(), H(), C(), true).Status == Fail && Damage("b", H(), C(), H(), C(), false).Status == NotTested,
+            "fight damage: must count on both; never open to hits is not tested");
+
+        Check(Death("b", 500, true, true, C(), H(), None).Status == Pass && Death("b", 500, false, false, C(), H(), None).Status == NotTested &&
+              Death("b", 500, true, false, S("b", scene: "Bench"), H(), None).Status == Fail && Death("b", 500, true, false, C(), H(), None).Status == NotTested,
+            "fight death: not killed or spectating is not tested; not coming back fails");
+        Check(Death("b", 500, true, true, C(Gone), H(), None).Status == Fail && Death("b", 500, true, true, C(B(1000)), H(B(1000)), None).Status == Fail &&
+              Death("b", 500, true, true, S("b", control: false), H(), None).Status == Fail && Death("b", 500, true, true, S("b", hud: false), H(), None).Status == Fail &&
+              Death("b", 500, true, true, C(), H(), ["door"]).Status == Fail, "fight death: boss gone, reset, no control, no health display or other doors fail");
+        var half = Both(Ok("client fine"), Skip("could not get a killed"));
+        Check(half is { Status: Pass, Partial: true } && Both(Ok("x"), Bad("y")).Status == Fail && Both(Skip("z"), Skip("z")) is { Status: NotTested, Note: "z" },
+            "fight: two halves: a fault in either counts, one untested makes the other partial");
+
+        var alone = Enumerable.Range(0, 12).Select(i => S("b", B(state: "s" + i % 3), true)).ToList();
+        var back = S("a", host: false);
+        var stayed = S("b", host: true);
+        Step Over(bool became = true, List<Side>? looks = null, Side? a = null, Side? b = null, double? after = 20) => Takeover(500, became, looks ?? alone, a ?? back, b ?? stayed, 20, after);
+        Check(Over().Status == Pass && Over(false).Status == Fail && Over(looks: Enumerable.Repeat(alone[0], 12).ToList()).Status == Fail && Over(after: 900).Status == Fail &&
+              Over(looks: alone.Select(s => s with { Boss = B(1000) }).ToList()).Status == Fail, "fight takeover: nobody takes it, frozen, reset or a traffic jump fail");
+        Check(Over(a: back with { Boss = B(copies: 2) }).Status == Fail && Over(a: back with { Boss = B(id: "8") }).Status == Fail && Over(a: back with { SceneHost = true }).Status == Fail &&
+              Over(a: back with { Scene = "Bay_01" }).Status == NotTested, "fight takeover: two bosses, another boss or two hosts on return fail");
+
+        var dead = B(0, alive: false);
+        Step Killed(Boss host, Boss client, string[]? shut = null, bool? fh = true, bool? fc = true) => Kill("b", H(host), C(client), shut ?? None, None, fh, fc, "");
+        Check(Killed(dead, dead).Status == Pass && Killed(B(30), B(30)).Status == NotTested && Killed(dead, B(30)).Status == Fail && Killed(dead, dead, ["g"]).Status == Fail &&
+              Killed(dead, dead, fc: false).Status == Fail && Killed(dead, dead, fh: false, fc: false).Status == Pass,
+            "fight kill: a boss the harness could not finish is not tested; alive on the other, shut doors or one-sided defeat fail");
+
+        Check(Room(true, H(dead), C(dead), "Arena", None) is { Status: Pass, Partial: true } && Room(true, H(dead), C(), "Arena", None).Status == Fail &&
+              Room(false, H(), C(), "Arena", None).Status == NotTested, "fight re-entry: a boss back fails; with no saved defeat it is not tested");
+        var none = new Dictionary<string, (bool?, bool?)>();
+        Check(Reward(true, true, none) is { Status: Pass, Partial: true } && Reward(true, false, none).Status == Fail && Reward(false, false, none).Status == NotTested &&
+              Reward(true, true, new Dictionary<string, (bool?, bool?)> { ["x"] = (true, false) }).Status == Fail, "fight reward: partial without reward data; one player only fails");
+    }
+
+    private static void Reading() {
+        JsonObject E(string name, int hp, bool live, bool active = true, string id = "3") => new() {
+            ["name"] = name, ["hp"] = hp, ["initHp"] = 900, ["live"] = live, ["active"] = active, ["ssmpId"] = id, ["position"] = new JsonObject { ["x"] = 4, ["y"] = 2 }
+        };
+        var boss = FightBatch.ReadBoss(new JsonArray(E("Lace", 900, false, false), E("Lace(Clone)", 450, true)), "Lace", new HashSet<string>());
+        Check(boss is { Alive: true, Hp: 450, Copies: 1 }, "fight: the live copy is read, the switched-off original is not a second boss");
+        Check(FightBatch.ReadBoss(new JsonArray(), "Lace", new HashSet<string>()) == Boss.None &&
+              !FightBatch.ReadBoss(new JsonArray(E("Lace", 0, true)), "Lace", new HashSet<string>()).Alive, "fight: no entity is no boss; health 0 is not alive");
+    }
+
+    private static void Plan() {
+        var overrides = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");
+        Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", Path.Combine(Path.GetTempPath(), "harness-none"));
+        try {
+            foreach (var (boss, skip) in LateBatch.Select(RoomDiff.AllBosses(), "all", new())) {
+                if (skip != null) continue;
+                var p = new FightBatch.BossPlan(boss, "a", "b", "a", new());
+                var (kill, timeout) = p.Kill("client");
+                if (kill["killer"] == "client" && kill["clientInstance"] == "b" && kill["restoreAfter"] == "false" && timeout > 100000 && p.Start["bossId"] == p.Id &&
+                    !p.Start.Values.Concat(kill.Values).Any(v => v.Contains("${"))) continue;
+                Check(false, $"fight plan: {p.Id}");
+                return;
+            }
+
+            Check(true, "fight plan: every boss gets complete start and kill vars");
+            var moss = new FightBatch.BossPlan(LateBatch.Select(RoomDiff.AllBosses(), "mossmother", new())[0].boss, "a", "b", "a", new());
+            Check(moss.Start["scene"] == "Tut_03" && moss.Kill("host").vars["defeatedFlag"] == "defeatedMossMother", "fight plan: the vars of gen-plan");
+            Check(FightBatch.BossPlan.Forces(JsonNode.Parse("""{"steps":[{"command":"wait/until"},{"command":"fsm/send"}]}""")!.AsObject()) &&
+                  !FightBatch.BossPlan.Forces(JsonNode.Parse("""{"steps":[{"command":"hero/set"},{"command":"hero/goto"}]}""")!.AsObject()),
+                "fight plan: a recipe that sends events is a forced start, one that walks is not");
+        } finally {
+            Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", overrides);
+        }
+    }
+
+    private static void Ledger() {
+        var row = new FightBatch.Row { Boss = "x", Steps = new() { ["start"] = Ok("forced start", true), ["death"] = Bad("boss gone"), ["takeover"] = Skip("could not run"), ["killhost"] = Ok("dead on both") } };
+        var lines = FightBatch.LedgerEntries(row, "/tmp/x");
+        Check(string.Join(",", lines.Select(l => $"{l.Check}={l.Status}")) == "start=partly,death=broken,killhost=ok" && lines[0].Note == "Forced start",
+            "fight ledger: ok only when seen whole, partly, broken; not tested is not written");
+        var current = BossLedger.Current("Moss | Grotto |\n  ok       start        Starts <a>  \n  broken   death        Stuck <b> \n");
+        Check(current["death"] == "broken" && !BossLedger.MayWrite(current["death"], "ok") && BossLedger.MayWrite(current["start"], "ok") && BossLedger.MayWrite(current["death"], "partly"),
+            "ledger: a new ok does not wipe out a fault somebody saw");
+        Check(!BossLedger.MayWrite("ok", "partly", true) && BossLedger.MayWrite("ok", "partly") && BossLedger.MayWrite("untested", "partly", true) && BossLedger.MayWrite("fixed", "partly", true),
+            "ledger: a part check does not replace a result, a fault does");
+        Check(BossLedger.Plain(new string('a', 200)).Length == 110 && BossLedger.Plain("the FSM of Boss_Scene") == "the state machine of Boss Scene", "ledger: notes short and without internal names");
+
+        // the calls themselves, against a stand-in for track.py
+        var fake = Path.Combine(Path.GetTempPath(), "harness-track-" + Guid.NewGuid().ToString("N")[..8] + ".py");
+        try {
+            File.WriteAllText(fake, "import sys\nif sys.argv[1] == 'show': print('  broken   death   x')\nelse: open(__file__ + '.log', 'a').write('|'.join(sys.argv[1:]) + '\\n')\n");
+            var ledger = BossLedger.From(new Args(["--ledger", "--by", "D", "--kit", "25", "--track", fake]))!;
+            ledger.Write("x", [new("start", "ok", "Starts", "/e"), new("death", "ok", "Fine", "/e")]).GetAwaiter().GetResult();
+            Check(File.ReadAllText(fake + ".log") == "set|bosses|x|start|ok|Starts|--src|/e|--by|D|--kit|25\n", "ledger: one `set` per check, none over a recorded fault");
+        } finally {
+            File.Delete(fake);
+            File.Delete(fake + ".log");
+        }
+
+        var dir = Path.Combine(Path.GetTempPath(), "harness-lateledger-" + Guid.NewGuid().ToString("N")[..8]);
+        Check(LateBatch.LedgerEntries(new LateBatch.Row { Result = "ok", Settings = 0, Late = 0 }, dir) is [{ Status: "ok" }] &&
+              LateBatch.LedgerEntries(new LateBatch.Row { Result = "ok", Settings = 0, Late = 2 }, dir) is [{ Status: "partly", Note: "Late joiner: 2 thing(s) in the room differ(s)" }] &&
+              LateBatch.LedgerEntries(new LateBatch.Row { Result = "fight not started (run 1)", Settings = 0, Late = 0 }, dir).Count == 0,
+            "late ledger: ok when quiet, partly with the number, nothing for a fight that did not start");
+    }
+
+    private static void Retry() {
+        var watch = new TransportWatch(new Failing());
+        var runs = 0;
+        var restores = 0;
+        Task<bool> Back() {
+            restores++;
+            return Task.FromResult(true);
+        }
+
+        async Task<string> Run(bool breakFirst) {
+            if (++runs == 1 && breakFirst) {
+                try {
+                    await watch.Call("a", "status", null, 1);
+                } catch (HttpRequestException) {
+                    return "error";
+                }
+            }
+
+            return runs == 1 ? "error" : "ok";
+        }
+
+        var result = watch.Once(() => Run(true), r => r == "ok", Back).GetAwaiter().GetResult();
+        Check(result == "ok" && runs == 2 && restores == 1, "batch: a request that did not get through: put back and one more try");
+        runs = restores = 0;
+        result = watch.Once(() => Run(false), r => r == "ok", Back).GetAwaiter().GetResult();
+        Check(result == "error" && runs == 1 && restores == 0, "batch: a bad result without a transport error is not tried again");
+    }
+
+    private sealed class Failing : HarnessCli.Client.IHarnessBackend {
+        public string Description => "fails";
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonArray> Instances() => throw new HttpRequestException("An error occurred while sending the request");
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) => throw new HttpRequestException("An error occurred while sending the request");
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => throw new HttpRequestException();
+        public Task<long> LatestEventSeq() => throw new HttpRequestException();
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => throw new HttpRequestException();
+    }
+}

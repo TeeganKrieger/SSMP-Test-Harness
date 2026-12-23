@@ -831,6 +831,34 @@ children, the hero apart from the settings above), static and private C# fields,
 mixer computes, audio volumes, and a mixer snapshot set before the plugin started. A walk takes many frames, so a snapshot is not one instant. Something that alternates with a
 period of the gap can look constant.
 
+## Fights step by step (`harness fight-batch`) and the ledger
+
+```
+harness fight-batch --host pc-a --client pc-a-2 --bosses all|mossmother,lace1,... [--out DIR] [--retry-failed] [--admin pc-a] [--var k=v]... [--ledger --by A [--kit 25]]
+```
+
+Per boss, with `boss-restore` between the fights; options, resume (`--out` again) and "a boss that cannot be put back ends the batch" as `late-batch`. Start and kill are the
+`boss-start` and `boss-defeat-shared` flows with the vars of `gen-plan boss-matrix`. Every step is PASS, FAIL or NOT TESTED; NOT TESTED means the harness could not get there
+(no answer, no fight, no kill) and says nothing about the mod. `<out>/summary.md` and `summary.json`; per boss `steps.json` (with what was seen) and `flows.log`.
+
+| step | what is looked at |
+|---|---|
+| start | both in the arena, living boss on both; a boss title FSM watched on both; forced when events had to be sent |
+| fight | 20 s: boss position within 4 units and same health; the scene host's boss does something |
+| damage | hits (`entities/damage`) from each player lower health on both |
+| death | each player killed through `TakeDamage`, respawns, is brought back: same boss and health, control, health display, camera, doors |
+| takeover | the scene host loads the staging scene: the other game runs the boss, no reset, not frozen for 24 s, traffic; then back: one boss, same health |
+| killhost / killclient | the kill flow by that player, then what both games show: dead, doors, control, corpses, defeat flag |
+| room | leave and re-enter: no boss, no shut doors (only when the defeat flag is set) |
+| reward | defeat flag on both; `rewardFlags` of bosses.json when a boss has them (none has yet) |
+
+**Not covered:** what a player sees or hears (attack animations, effects, sounds, music, a death animation), a title drawn by the HUD only, kills by real nail swings (hits are
+`entities/damage`), health scaling being the right number, partners of a two-body boss outside the kill, the mod's Spectate / Respawn outside death modes (death step: normal mode).
+
+`--ledger` (both batches) writes into `tools/status-report/track.py`: PASS = ok, or partly when only part was seen or the start was forced; FAIL = broken; NOT TESTED is not
+written. A new ok does not replace `broken` or `partly` somebody else recorded, and a `partly` that only means "not all of it was seen" replaces no result (both are printed). `late-batch` writes the check `late`: ok when nothing differs, partly with the number.
+A boss in which a request did not get through (and did not come out well) is put back and run once more.
+
 ## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
 
 Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes

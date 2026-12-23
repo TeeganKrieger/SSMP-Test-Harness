@@ -495,6 +495,98 @@ internal static class PlanGen {
 
     private static bool AreaMatches(string? area, string filter) => area != null && filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(f => area.Contains(f, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>The boss-start, boss-hp-sync, boss-defeat-shared and boss-restore steps of one boss and killer, with their vars from data/bosses.json (also used by `harness fight-batch`).</summary>
+    internal static (JsonObject start, JsonObject hp, JsonObject defeat, JsonObject restore) BossSteps(JsonObject b, string boss, string killer, string admin, string enc, List<string> warnings) {
+        var id = (string) b["id"]!;
+        var g = $"boss-{id}-{killer}";
+        var scene = (string?) b["scene"];
+        var additive = (string?) b["additiveScene"];
+        var flag = (b["defeatedFlags"] as JsonArray)?.FirstOrDefault()?.ToString();
+        var registered = (string?) b["registered"] == "registered";
+        var dataScene = (string?) b["dataScene"] ?? additive ?? scene;
+        var resetId = (b["battleSceneIds"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "";
+        var world = (string?) b["worldVariant"] is "blackthread" ? "blackthread" : "normal";
+        var waitMs = (int?) b["cutsceneWaitMs"] ?? 60000;
+        var expectEvent = (bool?) b["sharedDefeatEvent"] == true;
+        var start = new JsonObject {
+            ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["bossId"] = id, ["world"] = world, ["god"] = "true", ["serverReset"] = (resetId.Length > 0 || !string.IsNullOrEmpty(flag) || enc.Length > 0) ? "true" : "false",
+            ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
+            ["controllableTimeoutMs"] = waitMs.ToString(),
+            // One shared server: /worlddata needs the server host's admin rights; pair B's host is only a client of it.
+            ["admin"] = admin
+        };
+        var questCsv = string.Join(",", (b["questEntries"] as JsonArray ?? []).Select(q => q?.ToString()).Where(q => !string.IsNullOrEmpty(q)));
+        if (questCsv.Length > 0) start["quests"] = questCsv;
+        if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
+        if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
+        if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
+        // Arena the heroes must be INSIDE before the fight is triggered (Groal: x 48..75.5; arenaX = where both are put, arenaY optional).
+        foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) start[ak] = b[ak]!.ToString();
+        var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000 + waitMs, "pairs");
+        var s2 = FlowStep($"{g}-hp", $"{id} hp sync", "boss-hp-sync", new JsonObject {
+            ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
+        }, null, 90000, "pairs");
+        var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
+            ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = DefeatBossNames(b, boss).First(), ["defeatedFlag"] = flag ?? "",
+            ["killer"] = killer, ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false",
+            // defeatCriteria.noDeathEvent (Voltvyrm: ends in 'Open Arena', isDead stays false): only the boss_death_follow event checks are skipped; the end-state checks stay.
+            // defeatCriteria.deathEvents=false (forebrothers, phantom, grandmothersilk: no boss_death_follow is emitted for these bodies) skips them the same way.
+            ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true && (bool?) b["defeatCriteria"]?["deathEvents"] != false ? "true" : "false"
+        }, null, 180000, "pairs");
+        // The kill loop re-checks both heroes against the same arena (Flows/Arena.cs; heroes get knocked back / respawn elsewhere).
+        foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) s3["vars"]![ak] = b[ak]!.ToString();
+        // Every further living body of the fight (up to 3: partnerName, partnerName2, partnerName3) is hit and awaited like the boss itself.
+        var partnerNames = DefeatBossNames(b, boss).Skip(1).Take(3).ToList();
+        // partnerDyingIsDead (belleater: the Butt never gets isDead, hp<=0 and dying=true is its final state): a partner at hp<=0 and dying counts as dead on the scene host.
+        if ((bool?) b["defeatCriteria"]?["partnerDyingIsDead"] == true) s3["vars"]!["partnerDyingDead"] = "true";
+        for (var pi = 0; pi < partnerNames.Count; pi++) s3["vars"]![pi == 0 ? "partnerName" : $"partnerName{pi + 1}"] = partnerNames[pi];
+        // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
+        // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
+        var endStates = new List<string>();
+        if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) endStates.Add(defState);
+        if (b["defeatCriteria"]?["controlStates"] is JsonArray csa) endStates.AddRange(csa.Select(x => x?.ToString() ?? "").Where(x => x.Length > 0 && !endStates.Contains(x)));
+        for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
+        if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
+        if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
+        // parry (Phantom): {state, action?, nudgeHits?, timeoutMs?}: the end needs a real QuickCast within about 0.4 s of Control 'Parry Ready' (step "parry", Flows/Parry.cs).
+        if (b["defeatCriteria"]?["parry"] is JsonObject pry && (string?) pry["state"] is { Length: > 0 } pst) {
+            s3["vars"]!["parryState"] = pst;
+            if ((string?) pry["action"] is { Length: > 0 } pac) s3["vars"]!["parryAction"] = pac;
+            if (pry["nudgeHits"] != null) s3["vars"]!["parryNudgeHits"] = pry["nudgeHits"]!.ToString();
+            if (pry["timeoutMs"] != null) s3["vars"]!["parryTimeoutMs"] = pry["timeoutMs"]!.ToString();
+        }
+
+        // finisher (belleater): one hit every dyingGapMs from hp<=0 until the end signal. defeatFsm "Fsm Name=State" = end signal in another FSM of the boss entity (counts as defeated like a control state).
+        // endFsmMatch/endFsmState: the scene logic that must be in that state for the fight to END for the players (fsm/list on the scene host).
+        if ((bool?) b["defeatCriteria"]?["finisher"] == true) s3["vars"]!["finisher"] = "true";
+        if ((string?) b["defeatCriteria"]?["defeatFsm"] is { } dfsm && dfsm.IndexOf('=') is var di and > 0) {
+            s3["vars"]!["defeatFsmKey"] = "fsmStates." + dfsm[..di];
+            s3["vars"]!["defeatFsmKey2"] = dfsm[..di];
+            s3["vars"]!["defeatFsmState"] = dfsm[(di + 1)..];
+            // the end FSM is read from the boss by its EXACT object name (last path segment), never by substring (s29: 'Silk Boss' selected 'Silk Boss WebStrand (7)').
+            s3["vars"]!["defeatFsmMatch"] = DefeatGuard.ExactNameMatch(DefeatBossNames(b, boss).First());
+        }
+
+        if ((string?) b["defeatCriteria"]?["endFsmMatch"] is { Length: > 0 } efm && (string?) b["defeatCriteria"]?["endFsmState"] is { Length: > 0 } efs) { s3["vars"]!["endFsmMatch"] = efm; s3["vars"]!["endFsmState"] = efs; }
+        // No death event and no isDead (Voltvyrm): the shared defeat flag on both players is the cross-player end signal, so it is required, not just an INFO line.
+        if ((bool?) b["defeatCriteria"]?["noDeathEvent"] == true && !string.IsNullOrEmpty(flag)) s3["vars"]!["flagRequired"] = "true";
+        // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
+        var dc = b["defeatCriteria"] as JsonObject;
+        foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000") })
+            s3["vars"]![key] = dc?[key]?.ToString() ?? def;
+        // damagePct (percent of the boss max hp per hit, multi-phase bosses: grandmothersilk, phantom): about one hit per second instead of 750 ms overkill-style hits.
+        if (dc?["damagePct"] is { } dpct && double.TryParse(dpct.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var dpv) && dpv > 0) s3["vars"]!["hitIntervalMs"] = dc?["hitIntervalMs"]?.ToString() ?? "1000";
+        s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 120000) + 2 * (int.TryParse(s3["vars"]!["eventWaitMs"]!.ToString(), out var ew) ? ew : 120000) + 90000
+            + (int.TryParse(s3["vars"]!["dyingWaitMs"]!.ToString(), out var dyw) ? dyw : 20000) + ((int.TryParse(s3["vars"]!["dyingHits"]!.ToString(), out var dyh) ? dyh : 3) + 1) * (int.TryParse(s3["vars"]!["dyingGapMs"]!.ToString(), out var dyg) ? dyg : 10000);
+        if (s3["vars"]!["parryState"] != null) s3["timeoutMs"] = (int) s3["timeoutMs"]! + (int.TryParse(s3["vars"]!["parryTimeoutMs"]?.ToString(), out var pto) ? pto : 120000);
+        // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
+        var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin, ["hostSlot"] = "${hostSlot}", ["clientSlot"] = "${clientSlot}", ["port"] = "${port}" };
+        if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
+        if ((b["questEntries"] as JsonArray)?.Count > 0) restoreVars["quests"] = string.Join(",", b["questEntries"]!.AsArray().Select(q => q?.ToString()).Where(q => !string.IsNullOrEmpty(q)));
+        var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
+        return (s1, s2, s3, s4);
+    }
+
     /// <summary>
     /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-8.
     /// Options: --pairs, --slots, --killers nonhost,scenehost, --bosses-only id,id, --area A,B (substring of the area), --dlc-only, --no-dlc, --no-minibosses,
@@ -561,82 +653,7 @@ internal static class PlanGen {
                 var g = $"boss-{id}-{killer}";
                 var unitId = $"boss:{id}/{killer}";
                 pending.Add((unitId, id, () => {
-                var start = new JsonObject {
-                    ["scene"] = scene, ["gate"] = (string?) b["gate"] ?? "left1", ["bossName"] = boss, ["bossId"] = id, ["world"] = world, ["god"] = "true", ["serverReset"] = (resetId.Length > 0 || !string.IsNullOrEmpty(flag) || enc.Length > 0) ? "true" : "false",
-                    ["resetId"] = resetId, ["dataScene"] = dataScene, ["defeatedFlag"] = flag ?? "", ["encounteredFlag"] = enc, ["otherInstance"] = "${clientInstance}", ["waitMs"] = "10000",
-                    ["controllableTimeoutMs"] = waitMs.ToString(),
-                    // One shared server: /worlddata needs the server host's admin rights; pair B's host is only a client of it.
-                    ["admin"] = admin
-                };
-                var questCsv = string.Join(",", (b["questEntries"] as JsonArray ?? []).Select(q => q?.ToString()).Where(q => !string.IsNullOrEmpty(q)));
-                if (questCsv.Length > 0) start["quests"] = questCsv;
-                if (b["enterX"] != null) start["enterX"] = b["enterX"]!.ToString();
-                if (b["enterY"] != null) start["enterY"] = b["enterY"]!.ToString();
-                if (b["enterWalk"] != null) start["enterWalk"] = b["enterWalk"]!.ToString();
-                // Arena the heroes must be INSIDE before the fight is triggered (Groal: x 48..75.5; arenaX = where both are put, arenaY optional).
-                foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) start[ak] = b[ak]!.ToString();
-                var s1 = FlowStep($"{g}-start", $"{id} start", "boss-start", start, "${hostInstance}", 240000 + waitMs, "pairs");
-                var s2 = FlowStep($"{g}-hp", $"{id} hp sync", "boss-hp-sync", new JsonObject {
-                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["bossName"] = boss, ["registered"] = registered ? "true" : "false"
-                }, null, 90000, "pairs");
-                var s3 = FlowStep($"{g}-defeat", $"{id} defeat by {killer}", "boss-defeat-shared", new JsonObject {
-                    ["hostInstance"] = "${hostInstance}", ["clientInstance"] = "${clientInstance}", ["scene"] = scene, ["bossName"] = DefeatBossNames(b, boss).First(), ["defeatedFlag"] = flag ?? "",
-                    ["killer"] = killer, ["expectEvent"] = expectEvent ? "true" : "false", ["deathOnOther"] = registered ? "true" : "false",
-                    // defeatCriteria.noDeathEvent (Voltvyrm: ends in 'Open Arena', isDead stays false): only the boss_death_follow event checks are skipped; the end-state checks stay.
-                    // defeatCriteria.deathEvents=false (forebrothers, phantom, grandmothersilk: no boss_death_follow is emitted for these bodies) skips them the same way.
-                    ["deathEvents"] = registered && (bool?) b["defeatCriteria"]?["noDeathEvent"] != true && (bool?) b["defeatCriteria"]?["deathEvents"] != false ? "true" : "false"
-                }, null, 180000, "pairs");
-                // The kill loop re-checks both heroes against the same arena (Flows/Arena.cs; heroes get knocked back / respawn elsewhere).
-                foreach (var ak in new[] { "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef" }) if (b[ak] != null) s3["vars"]![ak] = b[ak]!.ToString();
-                // Every further living body of the fight (up to 3: partnerName, partnerName2, partnerName3) is hit and awaited like the boss itself.
-                var partnerNames = DefeatBossNames(b, boss).Skip(1).Take(3).ToList();
-                // partnerDyingIsDead (belleater: the Butt never gets isDead, hp<=0 and dying=true is its final state): a partner at hp<=0 and dying counts as dead on the scene host.
-                if ((bool?) b["defeatCriteria"]?["partnerDyingIsDead"] == true) s3["vars"]!["partnerDyingDead"] = "true";
-                for (var pi = 0; pi < partnerNames.Count; pi++) s3["vars"]![pi == 0 ? "partnerName" : $"partnerName{pi + 1}"] = partnerNames[pi];
-                // Per-boss defeat criteria (bosses.json defeatCriteria): sequences that end in a Control state with hp<=0 and never isDead (Blueblood).
-                // controlStates (list, up to 3; bosses.json defeatCriteria) = FSM end states that count as defeated besides isDead / inactive / gone (Voltvyrm: 'Open Arena', Blueblood: 'Activate Final NPC').
-                var endStates = new List<string>();
-                if ((string?) b["defeatCriteria"]?["controlState"] is { Length: > 0 } defState) endStates.Add(defState);
-                if (b["defeatCriteria"]?["controlStates"] is JsonArray csa) endStates.AddRange(csa.Select(x => x?.ToString() ?? "").Where(x => x.Length > 0 && !endStates.Contains(x)));
-                for (var k = 0; k < Math.Min(3, endStates.Count); k++) s3["vars"]![k == 0 ? "defeatState" : $"defeatState{k + 1}"] = endStates[k];
-                if (endStates.Count > 3) warnings.Add($"{id}: only the first 3 defeatCriteria.controlStates are used");
-                if ((bool?) b["defeatCriteria"]?["hpZeroOnOther"] == true) s3["vars"]!["hpZeroOnOther"] = "true";
-                // parry (Phantom): {state, action?, nudgeHits?, timeoutMs?}: the end needs a real QuickCast within about 0.4 s of Control 'Parry Ready' (step "parry", Flows/Parry.cs).
-                if (b["defeatCriteria"]?["parry"] is JsonObject pry && (string?) pry["state"] is { Length: > 0 } pst) {
-                    s3["vars"]!["parryState"] = pst;
-                    if ((string?) pry["action"] is { Length: > 0 } pac) s3["vars"]!["parryAction"] = pac;
-                    if (pry["nudgeHits"] != null) s3["vars"]!["parryNudgeHits"] = pry["nudgeHits"]!.ToString();
-                    if (pry["timeoutMs"] != null) s3["vars"]!["parryTimeoutMs"] = pry["timeoutMs"]!.ToString();
-                }
-
-                // finisher (belleater): one hit every dyingGapMs from hp<=0 until the end signal. defeatFsm "Fsm Name=State" = end signal in another FSM of the boss entity (counts as defeated like a control state).
-                // endFsmMatch/endFsmState: the scene logic that must be in that state for the fight to END for the players (fsm/list on the scene host).
-                if ((bool?) b["defeatCriteria"]?["finisher"] == true) s3["vars"]!["finisher"] = "true";
-                if ((string?) b["defeatCriteria"]?["defeatFsm"] is { } dfsm && dfsm.IndexOf('=') is var di and > 0) {
-                    s3["vars"]!["defeatFsmKey"] = "fsmStates." + dfsm[..di];
-                    s3["vars"]!["defeatFsmKey2"] = dfsm[..di];
-                    s3["vars"]!["defeatFsmState"] = dfsm[(di + 1)..];
-                    // the end FSM is read from the boss by its EXACT object name (last path segment), never by substring (s29: 'Silk Boss' selected 'Silk Boss WebStrand (7)').
-                    s3["vars"]!["defeatFsmMatch"] = DefeatGuard.ExactNameMatch(DefeatBossNames(b, boss).First());
-                }
-
-                if ((string?) b["defeatCriteria"]?["endFsmMatch"] is { Length: > 0 } efm && (string?) b["defeatCriteria"]?["endFsmState"] is { Length: > 0 } efs) { s3["vars"]!["endFsmMatch"] = efm; s3["vars"]!["endFsmState"] = efs; }
-                // No death event and no isDead (Voltvyrm): the shared defeat flag on both players is the cross-player end signal, so it is required, not just an INFO line.
-                if ((bool?) b["defeatCriteria"]?["noDeathEvent"] == true && !string.IsNullOrEmpty(flag)) s3["vars"]!["flagRequired"] = "true";
-                // Per-boss waits/damage (bosses.json defeatCriteria): multi-phase bosses need more hits and longer waits. Defaults for bosses: 60 s hit phase, 120 s death/event/flag waits (world flags of lace2/tormentedtrobbio arrive ~46 s after the kill, cogworkdancers die ~72 s after the fight start); all are polls, a fast boss passes fast; per boss via defeatCriteria.
-                var dc = b["defeatCriteria"] as JsonObject;
-                foreach (var (key, def) in new[] { ("damage", "200"), ("hits", "40"), ("timeoutMs", "60000"), ("deathWaitMs", "120000"), ("eventWaitMs", "120000"), ("flagWaitMs", "120000"), ("damagePct", "0"), ("dyingHits", "3"), ("dyingWaitMs", "20000"), ("dyingGapMs", "10000") })
-                    s3["vars"]![key] = dc?[key]?.ToString() ?? def;
-                // damagePct (percent of the boss max hp per hit, multi-phase bosses: grandmothersilk, phantom): about one hit per second instead of 750 ms overkill-style hits.
-                if (dc?["damagePct"] is { } dpct && double.TryParse(dpct.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var dpv) && dpv > 0) s3["vars"]!["hitIntervalMs"] = dc?["hitIntervalMs"]?.ToString() ?? "1000";
-                s3["timeoutMs"] = 120000 + 2 * (int.TryParse(s3["vars"]!["timeoutMs"]!.ToString(), out var tm) ? tm : 60000) + (int.TryParse(s3["vars"]!["deathWaitMs"]!.ToString(), out var dw) ? dw : 120000) + 2 * (int.TryParse(s3["vars"]!["eventWaitMs"]!.ToString(), out var ew) ? ew : 120000) + 90000
-                    + (int.TryParse(s3["vars"]!["dyingWaitMs"]!.ToString(), out var dyw) ? dyw : 20000) + ((int.TryParse(s3["vars"]!["dyingHits"]!.ToString(), out var dyh) ? dyh : 3) + 1) * (int.TryParse(s3["vars"]!["dyingGapMs"]!.ToString(), out var dyg) ? dyg : 10000);
-                if (s3["vars"]!["parryState"] != null) s3["timeoutMs"] = (int) s3["timeoutMs"]! + (int.TryParse(s3["vars"]!["parryTimeoutMs"]?.ToString(), out var pto) ? pto : 120000);
-                // Restore puts every flag back to its ORIGINAL value, captured by boss-start's snapshot (restoreFromSnapshot=true): no hardcoded values.
-                var restoreVars = new JsonObject { ["otherInstance"] = "${clientInstance}", ["defeatedFlag"] = flag ?? "", ["restoreFromSnapshot"] = "true", ["admin"] = admin, ["hostSlot"] = "${hostSlot}", ["clientSlot"] = "${clientSlot}", ["port"] = "${port}" };
-                if (resetId.Length > 0) { restoreVars["serverScene"] = dataScene; restoreVars["serverId"] = resetId; }
-                if ((b["questEntries"] as JsonArray)?.Count > 0) restoreVars["quests"] = string.Join(",", b["questEntries"]!.AsArray().Select(q => q?.ToString()).Where(q => !string.IsNullOrEmpty(q)));
-                var s4 = FlowStep($"{g}-restore", $"{id} restore", "boss-restore", restoreVars, "${hostInstance}", 180000, "pairs");
+                var (s1, s2, s3, s4) = BossSteps(b, boss, killer, admin, enc, warnings);
                 // Scene host: arenas are gated by the SCENE HOST's local story flags (the pair host = scene host). preferSceneHost = instances or slots (slot:N) whose save satisfies
                 // the arena: the group then only runs on a pair with such a host; else requiredFlags (personal bools) are set on the scene host before the entry and reverted by boss-restore
                 // (before-values are printed); else default.
