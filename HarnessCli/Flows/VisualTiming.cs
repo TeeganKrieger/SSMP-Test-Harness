@@ -169,7 +169,7 @@ internal static class VisualTiming {
             var id = (e.scene, Kind(e.key));
             if (!res.TryGetValue(id, out var all)) res[id] = all = new List<Appearance>();
             var p = new Appearance { Scene = e.scene, First = VisualLog.Item(e), Start = e.t0, Sample = log.Sample(e.t0), Event = e };
-            p.Path.Add((e.t0, e.x, e.y));
+            p.Path.Add((e.t0, p.First.x, p.First.y));
             if (e.t1 != 0) p.Path.Add((e.t1, e.x1, e.y1));
             all.Add(p);
         }
@@ -185,6 +185,21 @@ internal static class VisualTiming {
         var logged = logA != null && logB != null;
         var mine = logged ? Appearances(logA!, cfg) : Appearances(a, start, end, cfg);
         var theirs = logged ? Appearances(logB!, cfg) : Appearances(b, start, end, cfg);
+
+        // with logs, things are paired as whole objects first (any part finds the partner), then part by part within the pair
+        var fallingKinds = new HashSet<(string, string)>();
+        Dictionary<VisualEvent, VisualLog.Activation>? actA = null, actB = null;
+        Dictionary<VisualLog.Activation, VisualLog.Activation>? mate = null;
+        Dictionary<VisualLog.Activation, VisualLog.Activation>? back = null;
+        if (logged) {
+            static bool Down(Appearance p) => p.Falls && Math.Abs(p.Path[^1].x - p.Path[0].x) < 1;
+            foreach (var g in mine.Concat(theirs).GroupBy(p => p.Key))
+                if (g.SelectMany(p => p.Value).Count(Down) * 2 >= g.Sum(p => p.Value.Count)) fallingKinds.Add(g.Key);
+            actA = logA!.Activations(logB!, cfg);
+            actB = logB!.Activations(logA!, cfg);
+            mate = VisualLog.Mates(actA.Values.Distinct(), actB.Values.Distinct(), fallingKinds, cfg);
+            back = mate.ToDictionary(p => p.Value, p => p.Key);
+        }
 
         var sinceA = RoomSince(a, cfg);
         var sinceB = RoomSince(b, cfg);
@@ -217,11 +232,12 @@ internal static class VisualTiming {
             if (!theirs.TryGetValue(id, out var clients)) continue; // never on one side: the one-sided rule
             if (!Acts(id, hosts, clients) || Swarms(hosts, cfg) || Swarms(clients, cfg)) continue;
             // Falling: seen to fall, or (when each is caught only once) the two games caught it at one x and moment at different heights
-            var falls = !logged && (hosts.Concat(clients).Any(p => p.Falls) ||
-                        hosts.Any(h => clients.Any(c => Math.Abs(h.First.x - c.First.x) <= 0.3 && Math.Abs(h.Start - c.Start) <= 1000 && Math.Abs(h.First.y - c.First.y) > 2)));
+            var falls = logged ? fallingKinds.Contains(id) : hosts.Concat(clients).Any(p => p.Falls) ||
+                        hosts.Any(h => clients.Any(c => Math.Abs(h.First.x - c.First.x) <= 0.3 && Math.Abs(h.Start - c.Start) <= 1000 && Math.Abs(h.First.y - c.First.y) > 2));
             var cand = new List<(int elsewhere, double dt, int i, int j)>();
             for (var i = 0; i < hosts.Count; i++)
                 for (var j = 0; j < clients.Count; j++) {
+                    if (logged && !(mate!.TryGetValue(actA![hosts[i].Event!], out var same) && same == actB![clients[j].Event!])) continue;
                     var dt = Math.Abs(logged ? (clients[j].Start - hosts[i].Start) / 1000.0 : Later(hosts[i], clients[j]));
                     if (dt <= cfg.MatchSec) cand.Add((Apart(hosts[i], clients[j], falls) > PlaceTol(hosts[i], clients[j]) ? 1 : 0, dt, i, j));
                 }
@@ -238,6 +254,13 @@ internal static class VisualTiming {
             var churnB = clients.Where(p => Churns(p, clients, cfg)).ToHashSet();
             var total = 0;
             var matched = 0;
+            // parts that one of a pair of objects lacks altogether: in both directions that is an object that comes in varying looks, in one a part
+            // gone. (More copies of a part both have are a varying look, too.)
+            var onlyHost = new List<(Appearance?, Appearance?, double, double, bool, int)>();
+            var onlyClient = new List<(Appearance?, Appearance?, double, double, bool, int)>();
+            bool Has(VisualLog.Activation act) => act.Parts.Any(p => Kind(p.key) == id.kind);
+            bool Extra(Dictionary<VisualEvent, VisualLog.Activation> acts, VisualEvent e, IReadOnlyDictionary<VisualLog.Activation, VisualLog.Activation> pairs) =>
+                pairs.TryGetValue(acts[e], out var other) && Has(other);
             var (before, after) = ((long) (cfg.PairSec * 1000), (long) (cfg.MatchSec * 1000));
             // was there to see it all along, from the earliest to the latest moment its partner could have shown
             int There(IReadOnlyList<VisualSample> other, Appearance p) {
@@ -281,17 +304,19 @@ internal static class VisualTiming {
                     if (surely || apart > 0) off.Add((h, clients[j], later, apart, far, clients[j].Sample));
                 } else if (logged && There(b, h) >= 0 && logB!.Missable(h.Event!)) {
                     res.Unjudged++;
+                } else if (logged && Extra(actA!, h.Event!, mate!)) {
                 } else if ((logged || h.Lasts) && There(b, h) is var k and >= 0) {
                     if (!logged && Stays(clients, h, cfg)) continue;
                     res.Judged++;
                     total++;
-                    off.Add((h, null, 0, 0, far, k));
+                    (logged && mate!.ContainsKey(actA![h.Event!]) ? onlyHost : off).Add((h, null, 0, 0, far, k));
                 } else if (!logged && h.Lasts) res.OutOfView++;
             }
 
             for (var j = 0; j < clients.Count; j++) {
                 var c = clients[j];
                 if (used.Contains(j) || !(logged || c.Lasts) || !Judged(b, c) || churnB.Contains(c) || (!logged && Stays(hosts, c, cfg))) continue;
+                if (logged && Extra(actB!, c.Event!, back!)) continue;
                 var k = There(a, c);
                 if (k >= 0 && logged && logA!.Missable(c.Event!)) {
                     res.Unjudged++;
@@ -305,11 +330,20 @@ internal static class VisualTiming {
 
                 res.Judged++;
                 total++;
-                off.Add((null, c, 0, 0, HeroesApart(b[c.Sample]) > cfg.HeroesFar, k));
+                (logged && back!.ContainsKey(actB![c.Event!]) ? onlyClient : off).Add((null, c, 0, 0, HeroesApart(b[c.Sample]) > cfg.HeroesFar, k));
+            }
+
+            var (few, many) = (Math.Min(onlyHost.Count, onlyClient.Count), Math.Max(onlyHost.Count, onlyClient.Count));
+            if (few * 3 >= many) {
+                total -= few + many;
+                res.Judged -= few + many;
+            } else {
+                off.AddRange(onlyHost);
+                off.AddRange(onlyClient);
             }
 
             // a few odd ones among many are sampling chance; with no partner anywhere it is another object, not a timing
-            if (off.Count >= cfg.Episodes && off.Count >= cfg.OffShare * total && matched > 0) found.Add((id.scene, id.kind, off, total));
+            if (off.Count >= cfg.Episodes && off.Count >= (logged ? cfg.LogOffShare : cfg.OffShare) * total && matched > 0) found.Add((id.scene, id.kind, off, total));
         }
 
         // one finding per owning object: the first name of the key
