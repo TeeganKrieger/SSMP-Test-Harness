@@ -176,6 +176,13 @@ endpoints disabled until `harness launcher-token` exists), fixed action allowlis
 validation (zip-slip safe) on the PC, kills only processes with the instance's own `--harness-instance=` argument, `/api`
 stays local-only. No nginx change is needed (`/agent/` already covers `/agent/launcher/`).
 
+## Several copies on one PC (game 1.1.33502 and later)
+
+The game holds a mutex (`...SingleInstanceMutex-Default`, name not confirmed) and a second copy quits within seconds. With the harness enabled and
+`General.ReleaseSingleInstanceLock` (default `true`), the plugin closes that handle in its own process at start, and tries once more 5 s later if it
+found none. The event `single_instance_lock` (also in `LogOutput.log`) says `found`, `closed`, `name`, `mutants` (all named mutexes of the game),
+`error` and `secondsAfterStart`. Every copy but the last one started must have the plugin, enabled, and must be past that point before the next starts.
+
 ## Using the CLI (for agents)
 
 > **Agents: prefer flows + `harness status` over screenshots.** Screenshots cost many tokens and need
