@@ -332,8 +332,18 @@ public static class Arena {
 
                 var standY = states.Where(o => o.X != null && o.Y != null && o.Scene == expectedScene && arena.Rect.Contains(o.X.Value, o.Y.Value, 0))
                     .OrderBy(o => o.Name == h.Name ? 0 : 1).Select(o => o.Y).FirstOrDefault();
+                var lowered = false;
                 for (var attempt = 0; attempt < 3; attempt++) {
                     var (spot, why) = Choose(probed, arena, chosenX, standY);
+                    // a boss high in the air: the floor nearest to its height may be above the arena (Trobbio's stage), so look once from where heroes stand
+                    if (spot == null && !lowered && Hx.Ok(pr)) {
+                        lowered = true;
+                        var from = standY ?? arena.Rect.MinY + 3;
+                        var low = await Call(inst, "arena/probe", new JsonObject { ["candidates"] = new JsonArray(cands.Select(c => (JsonNode) new JsonObject { ["x"] = c.X, ["y"] = from }).ToArray()) }, 20000);
+                        if (Hx.Ok(low) && Hx.R(low)?["candidates"] is JsonArray lower) probed = lower.OfType<JsonObject>().Select(ReadProbed).ToList();
+                        (spot, why) = Choose(probed, arena, chosenX, standY);
+                    }
+
                     if (spot == null) { warn = $"{inst}: NO floor spot found in the arena {arena.Rect} ({why}); left at ({h.X:0.#},{h.Y:0.#}) ({verdicts[i].Reason})"; break; }
                     var set = await Call(inst, "hero/set", new JsonObject { ["x"] = spot.X, ["y"] = spot.FloorY!.Value + 0.5, ["snapToFloor"] = true, ["floorWaitMs"] = 3000 }, 15000);
                     if (!Hx.Ok(set)) { warn = $"{inst}: hero/set to ({spot.X:0.#},{spot.FloorY:0.#}) failed: {Hx.Err(set)}"; break; }

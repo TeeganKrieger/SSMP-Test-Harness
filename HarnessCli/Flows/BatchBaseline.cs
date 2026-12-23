@@ -8,8 +8,10 @@ namespace HarnessCli.Flows;
 /// <summary>
 /// What late-batch and fight-batch hold the games to: PlayerData, SceneData items (the semi-persistent ones too), quests, the named lists of PlayerData (collectables,
 /// relics, tools, journal) of both games and the server's stored values of the listed bosses, read before the first boss and written to DIR/baseline.json. After every
-/// boss-restore the state is read again; whatever differs is put back and listed ("restored extra"); what cannot be put back ends the batch. One exception: a room's
-/// SceneData mark that the live room sets again, also after a second try from another room, is warned about, left, and not compared any more.
+/// boss-restore the state is read again; whatever differs is put back and listed ("restored extra"). What does not stay is tried once more with both games in
+/// another room. What still differs then ends the batch only when it matters for a boss of the batch (<see cref="Matters"/>); else it is a remark:
+/// a room's SceneData mark is left and not compared any more, a bystander PlayerData field or a self-setting one (<see cref="SelfSetting"/>) is compared again
+/// next time. <see cref="Final"/> says at the end what differs from the baseline, all of it.
 /// </summary>
 internal sealed class BatchBaseline {
     public const string FileName = "baseline.json";
@@ -19,7 +21,22 @@ internal sealed class BatchBaseline {
 
     /// <summary>What the batch changes by being run: position, bench, clocks, geo, health and silk in hand.</summary>
     private static readonly Regex Own = new("^(health|healthBlue|silk|silkParts|geo|ShellShards|playTime|completionPercentage|version|atBench|mapZone|previousDarkness|" +
-                                            "respawn.*|.*Pos[XY]?|.*Position.*|.*[Tt]ime(r|Left)?|date.*|lastSaved.*|FisherWalker.*)$");
+                                            "LastSetFieldName|respawn.*|.*Pos[XY]?|.*Position.*|.*[Tt]ime(r|Left)?|date.*|lastSaved.*|FisherWalker.*)$");
+
+    /// <summary>PlayerData the game sets by itself, so a put-back does not stay: no second try, a remark with this reason.</summary>
+    internal static readonly Dictionary<string, string> SelfSetting = new(StringComparer.Ordinal) {
+        ["skullKingWillInvade"] = "the game clears it and rolls it again (30% once the Skull Tyrant is beaten) on scene changes (GameManager)"
+    };
+
+    /// <summary>The mod's story bundle (PlayerData with StoryBundle in its save-data.json; its scene items are the black thread ones).</summary>
+    private static readonly HashSet<string> StoryBundle = new(StringComparer.Ordinal) {
+        "CompletedRedMemory", "EncounteredLostLace", "act2Started", "act3_enclaveWakeSceneCompleted", "act3_wokeUp", "blackThreadWorld", "completedAbyssAscent",
+        "completedCog10_abyssBattle", "defeatedLaceTower", "defeatedLastJudge", "defeatedPhantom", "encounteredLaceTower", "encounteredLastJudge", "encounteredPhantom",
+        "encounteredPharloomEdgeAct3", "encounteredSilk"
+    };
+
+    /// <summary>Any boss's flag or an ability: the next boss could start from it.</summary>
+    private static readonly Regex Progress = new("(?i:defeated|encountered|killed)|^has[A-Z]|^blackThread|^act[23]");
 
     public sealed class Game {
         public Dictionary<string, JsonNode?> Pd { get; set; } = new();
@@ -95,9 +112,43 @@ internal sealed class BatchBaseline {
     private readonly State _state;
     private readonly List<string> _extra = new();
     private string _file = "";
+    private readonly HashSet<string> _flags = new(StringComparer.Ordinal), _rooms = new(StringComparer.Ordinal);
 
     private BatchBaseline(IHarnessBackend backend, string host, string client, string admin, string staging, State state) =>
         (_backend, _host, _client, _admin, _staging, _state) = (backend, host, client, admin, staging, state);
+
+    /// <summary>The flags and rooms of these bosses (data/bosses.json entries or boss-start vars) matter.</summary>
+    public void Protect(IEnumerable<JsonObject> bosses) {
+        foreach (var b in bosses) {
+            foreach (var key in new[] { "defeatedFlags", "encounteredFlags", "rewardFlags" })
+                foreach (var x in b[key] as JsonArray ?? []) _flags.Add(x?.ToString() ?? "");
+            foreach (var (name, _) in b["requiredFlags"] as JsonObject ?? new JsonObject()) _flags.Add(name);
+            foreach (var key in new[] { "scene", "dataScene", "additiveScene" })
+                if (b[key]?.ToString() is { Length: > 0 } room) _rooms.Add(room);
+        }
+    }
+
+    private void Protect(IReadOnlyList<Dictionary<string, string>> bosses) {
+        foreach (var v in bosses)
+            foreach (var (k, value) in v) {
+                if (value.Length == 0) continue;
+                if (k is "defeatedFlag" or "encounteredFlag" || k.StartsWith("req", StringComparison.Ordinal)) _flags.Add(value);
+                else if (k is "scene" or "dataScene") _rooms.Add(value);
+            }
+    }
+
+    /// <summary>
+    /// A difference that means a boss is not really back: its flags, the story bundle, anything that reads as progress, its room's items; quests and named lists
+    /// too. Everything else is a bystander.
+    /// </summary>
+    internal bool Matters(Change c) {
+        var part = c.Key.Split('|');
+        return c.Kind switch {
+            "pd" => _flags.Contains(c.Key) || StoryBundle.Contains(c.Key) || Progress.IsMatch(c.Key),
+            "sd" => _rooms.Contains(part[0]) || part[1].Contains("black_thread", StringComparison.OrdinalIgnoreCase),
+            _ => true
+        };
+    }
 
     /// <summary>What was put back since the last call.</summary>
     public List<string> Drain() {
@@ -114,6 +165,7 @@ internal sealed class BatchBaseline {
         if (stored != null && (!stored.Games.ContainsKey(host) || !stored.Games.ContainsKey(client)))
             throw new CliError($"{file} is of other games ({string.Join(", ", stored.Games.Keys)}): use another --out");
         var baseline = new BatchBaseline(backend, host, client, admin, staging, stored ?? new State()) { _file = file };
+        baseline.Protect(bosses);
         await baseline.Players();
         if (stored != null) {
             output.WriteLine($"baseline: taken by an earlier run of this folder, kept ({file})");
@@ -250,25 +302,43 @@ internal sealed class BatchBaseline {
         }
     }
 
-    /// <summary>Read, put back, read again. True: everything is as it was; else what is not is printed.</summary>
+    private async Task<State> Now() {
+        var now = new State();
+        foreach (var inst in new[] { _host, _client }) now.Games[inst] = await Read(inst);
+        return now;
+    }
+
+    private async Task<List<(string key, string now)>> ServerDiffs() {
+        var diffs = new List<(string, string)>();
+        foreach (var (key, was) in _state.Server) {
+            var value = await ServerGet(key);
+            if (value == null) diffs.Add((key, "no answer"));
+            else if (!SameServer(was, value)) diffs.Add((key, value));
+        }
+
+        return diffs;
+    }
+
+    /// <summary>Everything that differs from the baseline now, also what was left along the way; written to the folder's final-putback.txt. Changes nothing.</summary>
+    public async Task<List<string>> Final(TextWriter output) {
+        List<string> lines;
+        try {
+            var all = new State { Games = _state.Games, Server = _state.Server };
+            lines = Compare(all, await Now(), _staging).Select(c => c + (SelfSetting.TryGetValue(c.Key, out var why) ? $" ({why})" : "")).ToList();
+            lines.AddRange((await ServerDiffs()).Select(s => $"server: {s.key}: is {s.now}, was {_state.Server[s.key]}"));
+            if (lines.Count == 0) lines.Add("everything compared is as in the baseline");
+        } catch (CliError e) {
+            lines = ["not compared: " + e.Message];
+        }
+
+        output.WriteLine("final put-back:");
+        foreach (var line in lines) output.WriteLine("  " + line);
+        File.WriteAllLines(Path.Combine(Path.GetDirectoryName(_file)!, "final-putback.txt"), lines);
+        return lines;
+    }
+
+    /// <summary>Read, put back, read again. True: every boss of the batch is as it was (bystanders may be remarked on); else what is not is printed.</summary>
     public async Task<bool> Restore(TextWriter output, int settleMs = 1000) {
-        async Task<State> Now() {
-            var now = new State();
-            foreach (var inst in new[] { _host, _client }) now.Games[inst] = await Read(inst);
-            return now;
-        }
-
-        async Task<List<(string key, string now)>> ServerDiffs() {
-            var diffs = new List<(string, string)>();
-            foreach (var (key, was) in _state.Server) {
-                var value = await ServerGet(key);
-                if (value == null) diffs.Add((key, "no answer"));
-                else if (!SameServer(was, value)) diffs.Add((key, value));
-            }
-
-            return diffs;
-        }
-
         try {
             var server = await ServerDiffs();
             foreach (var (key, now) in server) {
@@ -285,16 +355,18 @@ internal sealed class BatchBaseline {
 
             var changes = Compare(_state, await Now(), _staging);
             var refused = false;
-            foreach (var c in changes) refused |= !await PutBack(c) && c.Kind == "sd";
+            foreach (var c in changes) refused |= !await PutBack(c) && c.Kind == "sd" && Matters(c);
             var put = server.Count + changes.Count;
             if (put == 0) return true;
             await Task.Delay(settleMs, FlowContext.Ct);
             var left = Compare(_state, await Now(), _staging);
             var serverLeft = await ServerDiffs();
-            bool OnlyMarks() => serverLeft.Count == 0 && left.Count > 0 && left.All(c => c.Kind == "sd");
-            if (OnlyMarks()) {
-                await GoAway(left, output);
-                foreach (var c in left) refused |= !await PutBack(c);
+            // room marks and bystanders are worth a second try; a field the game sets by itself is not
+            bool Harmless(Change c) => c.Kind == "sd" || !Matters(c);
+            var again = left.Where(c => !SelfSetting.ContainsKey(c.Key)).ToList();
+            if (serverLeft.Count == 0 && again.Count > 0 && left.All(Harmless)) {
+                await GoAway(again, output);
+                foreach (var c in again) refused |= !await PutBack(c) && c.Kind == "sd" && Matters(c);
                 await Task.Delay(settleMs, FlowContext.Ct);
                 left = Compare(_state, await Now(), _staging);
                 serverLeft = await ServerDiffs();
@@ -306,12 +378,19 @@ internal sealed class BatchBaseline {
             foreach (var line in extra) output.WriteLine("restored extra: " + line);
             if (left.Count + serverLeft.Count == 0) return true;
             // a write the game refused is not a mark that came back
-            if (OnlyMarks() && !refused) {
-                var warnings = left.Select(c => "WARNING, not put back (the live room sets it again), left and no longer compared: " + c).ToList();
-                _extra.AddRange(warnings);
-                foreach (var line in warnings) output.WriteLine("baseline: " + line);
-                _state.Left = _state.Left.Union(left.Select(c => c.Key)).ToList();
-                File.WriteAllText(_file, JsonSerializer.Serialize(_state));
+            if (serverLeft.Count == 0 && left.All(Harmless) && !refused) {
+                var marks = left.Where(c => c.Kind == "sd").ToList();
+                var remarks = marks.Select(c => "WARNING, not put back (the live room sets it again), left and no longer compared: " + c)
+                    .Concat(left.Where(c => c.Kind != "sd").Select(c => SelfSetting.TryGetValue(c.Key, out var why)
+                        ? $"remark, does not stay: {why}: {c}"
+                        : "remark, not put back (of no boss of this batch; set twice): " + c)).ToList();
+                _extra.AddRange(remarks);
+                foreach (var line in remarks) output.WriteLine("baseline: " + line);
+                if (marks.Count > 0) {
+                    _state.Left = _state.Left.Union(marks.Select(c => c.Key)).ToList();
+                    File.WriteAllText(_file, JsonSerializer.Serialize(_state));
+                }
+
                 return true;
             }
 

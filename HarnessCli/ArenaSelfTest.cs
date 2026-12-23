@@ -95,7 +95,8 @@ internal static class ArenaSelfTest {
         public readonly Dictionary<string, (double x, double y)> Pos = new() { ["pc-a"] = (10, 8), ["pc-a-2"] = (55.5, 8) };
         public readonly Dictionary<string, string> Scene = new() { ["pc-a"] = "Organ_01", ["pc-a-2"] = "Organ_01" };
         public readonly Dictionary<string, bool> Controllable = new() { ["pc-a"] = true, ["pc-a-2"] = true };
-        public bool NoProbe, NoFloor;
+        public bool NoProbe, NoFloor, HighCeiling;
+        private readonly HashSet<string> _asked = new();
         public readonly List<string> Sets = [];
         public string Description => "fake";
         public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
@@ -133,9 +134,11 @@ internal static class ArenaSelfTest {
                     var cands = new JsonArray();
                     foreach (var c in args?["candidates"] as JsonArray ?? []) {
                         var cx = c!["x"]!.GetValue<double>();
-                        cands.Add(new JsonObject { ["x"] = cx, ["y"] = 8, ["floorY"] = NoFloor ? null : 7.0, ["problem"] = NoFloor ? "no standable floor" : null, ["hazard"] = cx >= 48 && cx <= 50 ? "SPIKES 'Spikes'" : null });
+                        var high = HighCeiling && !_asked.Contains(i);
+                        cands.Add(new JsonObject { ["x"] = cx, ["y"] = 8, ["floorY"] = NoFloor ? null : high ? 40.0 : 7.0, ["problem"] = NoFloor ? "no standable floor" : null, ["hazard"] = cx >= 48 && cx <= 50 ? "SPIKES 'Spikes'" : null });
                     }
 
+                    _asked.Add(i);
                     res["candidates"] = cands;
                     return Task.FromResult(R(res));
                 }
@@ -154,6 +157,10 @@ internal static class ArenaSelfTest {
         Check(!g.Sets[0].Contains("@48") && !g.Sets[0].Contains("@50") && Math.Abs(xs["pc-a"] - xs["pc-a-2"]) >= MinGap, "step: spike spot skipped, heroes apart (" + xs["pc-a"].ToString("0.#") + " vs " + xs["pc-a-2"].ToString("0.#") + ")");
         Check((string?) r["summary"] is { } sm && sm.Contains("pc-a (") && sm.Contains("boss in view") && sm.Contains("boss (55,8)"), "step: summary names both heroes, the view state and the boss: " + r["summary"]);
         Check(r["ok"]!.GetValue<bool>(), "step: no warning when everything could be placed");
+
+        var g7 = new Fake { HighCeiling = true };
+        var r7 = await Arena.Run(g7, ["pc-a", "pc-a-2"], "Phantom", "test", d, false, true, 0, 0, CancellationToken.None);
+        Check((int) r7["moved"]! >= 1 && r7["ok"]!.GetValue<bool>(), "step: floor nearest to the boss above the arena: looked for again from where heroes stand");
 
         var g2 = new Fake { NoFloor = true };
         var r2 = await Arena.Run(g2, ["pc-a", "pc-a-2"], "Phantom", "test", d, false, true, 0, 0, CancellationToken.None);

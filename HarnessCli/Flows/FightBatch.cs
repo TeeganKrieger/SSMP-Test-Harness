@@ -71,6 +71,7 @@ internal static class FightBatch {
 
         var baseline = await BatchBaseline.Open(transport, host, client, admin, staging, dir,
             bosses.Where(x => x.skip == null).Select(x => new BossPlan(x.boss, host, client, admin, extra).Start).ToList(), Console.Out);
+        baseline.Protect(bosses.Where(x => x.skip == null).Select(x => x.boss));
         async Task<bool> Restore(JsonObject boss) =>
             await LateBatch.PutBack(transport, host, client, new BossPlan(boss, host, client, admin, extra).Start, staging, Console.Out) & await baseline.Restore(Console.Out);
 
@@ -84,6 +85,8 @@ internal static class FightBatch {
         var rows = await Batch<Row>.Run(bosses, dir, "summary.json", a.Flag("retry-failed"), RunOne,
             boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)), r => "# Fights, all bosses\n\n" + Table(r),
             ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss), host, client)), baseline.Drain);
+        var final = await baseline.Final(Console.Out);
+        File.AppendAllText(Path.Combine(dir, "summary.md"), "\n## Final put-back\n\n" + string.Concat(final.Select(l => $"- {Hx.Md(l)}\n")));
         Console.WriteLine();
         Console.Write(Table(rows));
         Console.WriteLine($"fight-batch: {Path.Combine(dir, "summary.md")}");
