@@ -42,6 +42,9 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             return;
         }
 
+        // before anything else: another copy of the game may be started any moment
+        ReleaseSingleInstanceLock();
+
         if (string.IsNullOrWhiteSpace(Settings.ServerUrl.Value) || string.IsNullOrWhiteSpace(Settings.Token.Value)) {
             Logger.LogWarning($"{Name}: Connection.ServerUrl and Connection.Token must be set in " +
                               $"{Config.ConfigFilePath}; harness stays idle");
@@ -50,6 +53,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
 
         try {
             Events = new EventLog(Settings.EventBufferSize.Value);
+            foreach (var data in _lockEvents) Events.AddState("single_instance_lock", data);
+            _lockEvents.Clear();
             BepInEx.Logging.Logger.Listeners.Add(new EventLogListener(Events, Logger.SourceName));
             try {
                 var dbg = Environment.GetEnvironmentVariable("SSMP_HARNESS_DEBUG_LOG");
@@ -142,6 +147,25 @@ public partial class HarnessPlugin : BaseUnityPlugin {
                            $"SSMP {(Ssmp.Present ? "present" : "not present")}");
         } catch (Exception e) {
             Logger.LogError($"{Name} failed to start: {e}");
+        }
+    }
+
+    // results from before the event log existed
+    private readonly System.Collections.Generic.List<JObject> _lockEvents = new();
+
+    private void ReleaseSingleInstanceLock() {
+        try {
+            if (!Settings.ReleaseSingleInstanceLock.Value) return;
+            void Report(JObject data) {
+                if (Events != null) Events.AddState("single_instance_lock", data);
+                else _lockEvents.Add(data);
+            }
+
+            var first = SingleInstanceLock.Release(Logger, 1);
+            Report(first);
+            if ((bool?) first["found"] != true) StartCoroutine(SingleInstanceLock.Again(Logger, Report));
+        } catch (Exception e) {
+            Logger.LogWarning($"single_instance_lock: {e.Message}");
         }
     }
 

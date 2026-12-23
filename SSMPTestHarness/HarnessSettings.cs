@@ -40,6 +40,7 @@ internal sealed class HarnessSettings {
     public ConfigEntry<bool> KeepRunningInBackground { get; }
     public ConfigEntry<bool> AllowCheats { get; }
     public ConfigEntry<int> FpsCap { get; }
+    public ConfigEntry<bool> ReleaseSingleInstanceLock { get; }
     public ConfigEntry<bool> OverlayEnabled { get; }
     public ConfigEntry<OverlayCorner> OverlayCorner { get; }
     public ConfigEntry<float> OverlayScale { get; }
@@ -98,6 +99,9 @@ internal sealed class HarnessSettings {
         KeepRunningInBackground = config.Bind("General", "KeepRunningInBackground", true,
             "Keep the game (and the harness) running while the window is unfocused. Required for two instances " +
             "on one PC and for unattended runs.");
+
+        ReleaseSingleInstanceLock = config.Bind("General", "ReleaseSingleInstanceLock", true,
+            "Windows: at start, close this game's own single-instance mutex (game 1.1.33502), so that more copies can be started. Only this process, only that handle.");
 
         AllowCheats = config.Bind("General", "AllowCheats", true,
             "Allow state-changing test-setup commands (hero/set, hero/damage, entities/damage, scene/load, time). " +

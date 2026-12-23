@@ -78,6 +78,7 @@ public static class SelfTest {
         _failures += FlagMapSelfTest.Run();
         _failures += FightSelfTest.Run();
         _failures += BaselineSelfTest.Run();
+        _failures += SingleInstanceSelfTest.Run();
         _failures += SaveStopSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
