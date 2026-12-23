@@ -30,6 +30,7 @@ public static class SelfTest {
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "companion") return CompanionSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "visual") return VisualSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "roomdiff") return RoomDiffSelfTest.Run();
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "fight") return FightSelfTest.Run();
         RowLabels();
         Simplify();
         Grid();
@@ -72,6 +73,7 @@ public static class SelfTest {
         _failures += WatchSelfTest.Run();
         _failures += VisualSelfTest.Run();
         _failures += RoomDiffSelfTest.Run();
+        _failures += FightSelfTest.Run();
         _failures += SaveStopSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;

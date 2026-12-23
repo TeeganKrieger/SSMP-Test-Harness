@@ -12,10 +12,10 @@ namespace HarnessCli.Flows;
 /// </summary>
 internal static class LateBatch {
     private const string Usage = "usage: harness late-batch --host INSTANCE --client INSTANCE --bosses all|ID,ID,... [--out DIR (again: resume)] [--retry-failed] [--after 15] " +
-                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v]...";
+                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v]... [--ledger --by A|B|C|D|main [--kit N]]";
 
     /// <summary>One row of the table. Result: "ok", "fight not started ...", "error: ...", "skipped: ...", "running".</summary>
-    internal sealed class Row {
+    internal sealed class Row : IBatchRow {
         public string Boss { get; set; } = "";
         public string Result { get; set; } = "";
         public int? Settings { get; set; }
@@ -43,7 +43,8 @@ internal static class LateBatch {
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"late-batch-{DateTime.Now:yyyyMMdd-HHmmss}");
         var staging = a.Option("staging") ?? "Bay_01";
         Environment.SetEnvironmentVariable("HARNESS_NO_RECIPES", "1");
-        await using var backend = await Program.BackendFor(a);
+        await using var transport = new TransportWatch(await Program.BackendFor(a));
+        IHarnessBackend backend = transport;
 
         Dictionary<string, string> Vars(JsonObject b) {
             var v = RoomDiff.BossVars(b);
@@ -54,23 +55,43 @@ internal static class LateBatch {
         Task<RoomDiff.LateOutcome> RunOne(JsonObject boss) => RoomDiff.RunLate(backend, host, client, Vars(boss), Path.Combine(dir, boss["id"]!.ToString()), after, staging);
 
         // out of the arena first (a scene writes its saved data when it is left), then every changed value back
-        async Task<bool> Restore(JsonObject boss) {
-            var vars = Vars(boss);
-            foreach (var inst in new[] { client, host }) {
-                var r = await Hx.Call(backend, inst, "scene/load", new JsonObject { ["scene"] = staging, ["gate"] = "left1", ["noRecipes"] = true }, 90000);
-                var error = !Hx.Ok(r) ? Hx.Err(r) : await Hx.EnsureHeroReady(backend, inst, staging, "left1", 90000);
-                if (error != null) Console.Error.WriteLine($"late-batch: {inst}: {staging}: {error}");
-            }
+        Task<bool> Restore(JsonObject boss) => PutBack(backend, host, client, Vars(boss), staging, Console.Out);
 
-            return await Program.RunFlowAny(backend, "boss-restore", RestoreVars(vars, client), new JsonObject { ["game"] = host }, Console.Out, 240000) == "passed";
-        }
-
-        var rows = await Run(bosses, dir, a.Flag("retry-failed"), RunOne, Restore);
+        var ledger = BossLedger.From(a);
+        var rows = await Run(bosses, dir, a.Flag("retry-failed"), transport.Retrying(RunOne, Restore), boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)),
+            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))));
         Console.WriteLine();
         Console.Write(Table(rows));
         Console.WriteLine($"late-batch: {Path.Combine(dir, "summary.md")}");
         return rows.All(r => r.Restored) && rows.Count(r => r.Result != "") == bosses.Count ? 0 : 2;
     }
+
+    /// <summary>Out of the arena first (a scene writes its saved data when it is left), then boss-restore. True: every changed value is back.</summary>
+    internal static async Task<bool> PutBack(IHarnessBackend backend, string host, string client, Dictionary<string, string> startVars, string staging, TextWriter output) {
+        foreach (var inst in new[] { client, host }) {
+            var r = await Hx.Call(backend, inst, "scene/load", new JsonObject { ["scene"] = staging, ["gate"] = "left1", ["noRecipes"] = true }, 90000);
+            var error = !Hx.Ok(r) ? Hx.Err(r) : await Hx.EnsureHeroReady(backend, inst, staging, "left1", 90000);
+            if (error != null) output.WriteLine($"batch: {inst}: {staging}: {error}");
+        }
+
+        return await Program.RunFlowAny(backend, "boss-restore", RestoreVars(startVars, client), new JsonObject { ["game"] = host }, output, 240000) == "passed";
+    }
+
+    /// <summary>The ledger's 'late' check: ok when a late joiner found nothing, partly with the number of real late-only lines; nothing for a run that did not get there.</summary>
+    internal static List<BossLedger.Entry> LedgerEntries(Row row, string dir) {
+        if (row.Result != "ok" || row.Late == null || row.Settings == null) return new();
+        var src = Path.Combine(dir, "late-later", "summary.md");
+        // the grouped intro leftovers are not something a player notices
+        var real = row.Late.Value - IntroLines(dir);
+        if (real <= 0 && row.Settings == 0) return [new("late", "ok", "Late joiner: room compared with being there from the start, nothing differs", src)];
+        var parts = new List<string>();
+        if (real > 0) parts.Add($"{real} thing(s) in the room");
+        if (row.Settings > 0) parts.Add($"{row.Settings} room setting(s)");
+        return [new("late", "partly", $"Late joiner: {string.Join(" and ", parts)} differ(s)", src)];
+    }
+
+    private static int IntroLines(string dir) => new[] { "late-early", "late-later" }.Select(l => Path.Combine(dir, l, "summary.json"))
+        .Any(f => File.Exists(f) && (JsonNode.Parse(File.ReadAllText(f))?["findings"] as JsonArray ?? []).Any(x => (string?) x?["object"] == RoomCompare.IntroLeftovers)) ? 1 : 0;
 
     /// <summary>The vars of boss-restore that undo what boss-start did with these.</summary>
     internal static Dictionary<string, string> RestoreVars(Dictionary<string, string> start, string client) {
@@ -95,74 +116,14 @@ internal static class LateBatch {
         }).DistinctBy(x => x.found["id"]!.ToString()).ToList();
     }
 
-    /// <summary>
-    /// Each boss: run, then restore (also after a failure). A boss with a result is not run again (errors and unfinished ones are; "fight not started" with
-    /// retryFailed). A boss that cannot be put back ends the batch: the next one would start from changed values.
-    /// </summary>
-    internal static async Task<List<Row>> Run(List<(JsonObject boss, string? skip)> bosses, string dir, bool retryFailed,
-        Func<JsonObject, Task<RoomDiff.LateOutcome>> run, Func<JsonObject, Task<bool>> restore) {
-        Directory.CreateDirectory(dir);
-        var file = Path.Combine(dir, "batch.json");
-        var rows = File.Exists(file) ? JsonSerializer.Deserialize<List<Row>>(File.ReadAllText(file))! : new List<Row>();
-
-        void Save() {
-            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(file + ".tmp", file, true);
-            File.WriteAllText(Path.Combine(dir, "summary.md"), "# Late entry, all bosses\n\n" + Table(rows));
-        }
-
-        async Task<bool> PutBack(JsonObject boss, Row row) {
-            try {
-                row.Restored = await restore(boss);
-            } catch (Exception e) when (e is not (SaveAlertException or OperationCanceledException)) {
-                Console.Error.WriteLine($"late-batch: boss-restore of {row.Boss}: {e.Message}");
-                row.Restored = false;
-            }
-
-            Save();
-            if (!row.Restored) Console.Error.WriteLine($"late-batch: {row.Boss} could not be put back; stopping. Fix it (boss-restore), then run the same command again.");
-            return row.Restored;
-        }
-
-        // first what an earlier run left changed
-        foreach (var (boss, _) in bosses) {
-            var left = rows.FirstOrDefault(r => r.Boss == boss["id"]!.ToString());
-            if (left is { Restored: false } && !await PutBack(boss, left)) return rows;
-        }
-
-        foreach (var (boss, skip) in bosses) {
-            var id = boss["id"]!.ToString();
-            var row = rows.FirstOrDefault(r => r.Boss == id);
-            var done = row != null && row.Result != "running" && !row.Result.StartsWith("error", StringComparison.Ordinal) && !row.Result.StartsWith("skipped", StringComparison.Ordinal) &&
-                       !(retryFailed && row.Result != "ok");
-            if (done) continue;
-            if (row == null) rows.Add(row = new Row { Boss = id });
-            if (skip != null) {
-                row.Result = "skipped: " + skip;
-                Save();
-                continue;
-            }
-
-            Console.WriteLine($"=== late-batch: {id} ===");
-            (row.Result, row.Settings, row.Late, row.Restored) = ("running", null, null, false);
-            Save();
-            var clock = Stopwatch.StartNew();
-            try {
-                var outcome = await run(boss);
-                (row.Result, row.Settings, row.Late) = (outcome.Result, outcome.Settings, outcome.Late);
-            } catch (Exception e) when (e is not (SaveAlertException or OperationCanceledException)) {
-                Console.Error.WriteLine($"late-batch: {id}: {e.Message}");
-                row.Result = "error: " + e.Message;
-            }
-
-            var restored = await PutBack(boss, row);
-            row.Minutes = Math.Round(clock.Elapsed.TotalMinutes, 1);
-            Save();
-            if (!restored) break;
-        }
-
-        return rows;
-    }
+    /// <summary>The table of a late batch: what a finished boss's run was, and the late-entry specific part of <see cref="Batch"/>.</summary>
+    internal static Task<List<Row>> Run(List<(JsonObject boss, string? skip)> bosses, string dir, bool retryFailed,
+        Func<JsonObject, Task<RoomDiff.LateOutcome>> run, Func<JsonObject, Task<bool>> restore, Func<Row, Task>? done = null) =>
+        Batch<Row>.Run(bosses, dir, "batch.json", retryFailed, async (boss, row) => {
+            (row.Settings, row.Late) = (null, null);
+            var outcome = await run(boss);
+            (row.Result, row.Settings, row.Late) = (outcome.Result, outcome.Settings, outcome.Late);
+        }, restore, rows => "# Late entry, all bosses\n\n" + Table(rows), done);
 
     internal static string Table(List<Row> rows) {
         var s = new StringBuilder("| boss | settings lines | late-only lines | result | minutes |\n|---|---|---|---|---|\n");

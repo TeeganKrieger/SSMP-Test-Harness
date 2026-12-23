@@ -88,6 +88,8 @@ public static class Program {
               Boss fight with both from the start (baseline), then with the client entering late, room-diff in both.
           harness late-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed]
               late-entry per boss with boss-restore after each, one summary table; the same --out again goes on where it stopped.
+          harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed] [--ledger --by X]
+              Each boss's fight step by step (start, fight, damage, death, takeover, kills, re-entry): PASS/FAIL/NOT TESTED.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -133,6 +135,7 @@ public static class Program {
                 "room-diff" => await Flows.RoomDiff.Command(args),
                 "late-entry" => await Flows.RoomDiff.LateEntry(args),
                 "late-batch" => await Flows.LateBatch.Command(args),
+                "fight-batch" => await Flows.FightBatch.Command(args),
                 "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
                 "saves" => await Saves(args),
@@ -1319,7 +1322,8 @@ public sealed class Args {
             if (eq >= 0) {
                 value = key[(eq + 1)..];
                 key = key[..eq];
-            } else if (!FlagNames.Contains(key)) {
+            } else if (!FlagNames.Contains(key) && !(key == "ledger" && (i + 1 >= list.Count || list[i + 1].StartsWith("--")))) {
+                // --ledger is a path for gen-plan and session, a switch for the batches
                 if (i + 1 >= list.Count) throw new UsageException($"--{key} needs a value");
                 value = list[++i];
             }
