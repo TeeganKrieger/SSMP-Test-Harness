@@ -134,7 +134,7 @@ internal sealed class VisualCommands {
             ["gameFrameMsMaxStart"] = Math.Round(_frameMaxStart, 1), ["gameFrameMsMax"] = Math.Round(_frameMax, 1),
             // a sample is taken over several frames: its longest step (samplesOver4ms counts samples with one), and the most frames one took
             ["sampleStepMsMax"] = Math.Round(_stepMsMax, 2), ["sampleFramesMax"] = _sampleFramesMax,
-            // every long frame with what the recorder did in it; gc = collections in it. Heap and what the recording itself added to it, MB
+            // every long frame with what the recorder did in it; gc = collections in it or just before. Heap and what the recording itself added to it, MB
             ["longFrames"] = _longFrames.DeepClone(), ["heapMbStart"] = _heapStart >> 20, ["heapMb"] = GC.GetTotalMemory(false) >> 20,
             ["recorderAllocMb"] = _allocated >> 20,
             ["activation"] = _logged, ["now"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -199,6 +199,7 @@ internal sealed class VisualCommands {
     /// <summary>Times every frame and notes the long ones with what the recorder did in them.</summary>
     private IEnumerator Monitor() {
         var gcs = GC.CollectionCount(0);
+        var before = 0;
         while (true) {
             yield return null;
             // the frame that just ended; the first one after "start" began before the recording
@@ -210,8 +211,10 @@ internal sealed class VisualCommands {
             if (ms >= LongFrameMs && _longFrames.Count < 20)
                 _longFrames.Add(new JObject {
                     ["t"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["afterSec"] = Math.Round(Time.realtimeSinceStartup - _startedAt, 1),
-                    ["ms"] = Math.Round(ms), ["gc"] = collected, ["recorder"] = _work.ToString().Trim(), ["logMs"] = Math.Round(_log.LastMs, 2)
+                    ["ms"] = Math.Round(ms), ["gc"] = collected + before, ["recorder"] = _work.ToString().Trim(), ["logMs"] = Math.Round(_log.LastMs, 2)
                 });
+            // a collection late in a frame is counted one turn before that frame's length shows
+            before = collected;
             _work.Clear();
         }
     }
