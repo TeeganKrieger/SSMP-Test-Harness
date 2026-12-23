@@ -50,7 +50,21 @@ internal static class ArenaSyncSelfTest {
         Check(r.Diffs.Count == 1 && r.Diffs[0].Key.StartsWith("corpse-anim|"), "arena sync: corpse still animating on the client");
         r = ArenaSync.Compare(a, State(false, 20, true, true), "h", "c", true, true);
         Check(r.Diffs.Count == 1 && r.Diffs[0].Key.StartsWith("corpse-count|"), "arena sync: corpse on one side only");
-        Check(ArenaSync.Compare(a, State(false, 20, true, true, Corpse("Corpse Boss", false, 25)), "h", "c", true, true).Diffs.Single().Key.StartsWith("corpse-pos|"), "arena sync: corpse lies elsewhere");
+        var apart = ArenaSync.Compare(a, State(false, 20, true, true, Corpse("Corpse Boss", false, 18.5)), "h", "c", true, true);
+        Check(apart.Diffs.Count == 0 && apart.Info.Single() == "corpse/body 'Corpse Boss': 3.5 units apart, (15,1) on h, (18.5,1) on c" &&
+              ArenaSync.Compare(a, State(false, 20, true, true, Corpse("Corpse Boss", false, 17.5)), "h", "c", true, true).Info.Count == 0,
+            "arena sync: a body more than 3 units apart is information: " + string.Join("", apart.Info));
+
+        Check(ArenaSync.Compare(a, State(false, 20, true, true, Corpse("Corpse Boss", false, 25)), "h", "c", true, true).Diffs.Single().Key.StartsWith("corpse-pos|"),
+            "arena sync: a body 10 units apart is a fault");
+
+        string Body(string name, string extra) => $$$"""[{"name":"{{{name}}}","x":15,"y":1,"clip":"Fly","playing":false{{{extra}}}}]""";
+        ArenaSync.Result Against(string bodies) => ArenaSync.Compare(State(false, 20, true, true, bodies), State(false, 20, true, true), "h", "c", true, true);
+        Check(Against(Body("Corpse Shot", ",\"drawn\":false")).Diffs.Count == 0 && Against(Body("Corpses", "")).Diffs.Count == 0 && Against(Body("Corpse Projectiles", "")).Diffs.Count == 0 &&
+              Against(Body("Corpse Boss", ",\"drawn\":true")).Diffs.Single().Text == "corpse/body 'Corpse Boss': 1 on h ((15,1), 6 units from the player), 0 on c",
+            "arena sync: only drawn bodies count; an old plugin's holders are left out: " + Against(Body("Corpse Boss", ",\"drawn\":true")).Diffs.Single().Text);
+        Check(FightRules.MarkOffScreen(["corpse/body 'x': y", "door z"], ["pc-a"]).SequenceEqual(["corpse/body 'x': y (kill off screen on pc-a)", "door z"]),
+            "arena sync: a kill off screen is said");
         var first = ArenaSync.Compare(State(true, 20), State(false, 20), "h", "c", false, false);
         Check(ArenaSync.Lasting(first, ArenaSync.Compare(State(true, 20), State(true, 20), "h", "c", false, false)).Count == 0 && ArenaSync.Lasting(first, first).Count == first.Diffs.Count,
             "arena sync: only differences of both looks count (a closing door is not one)");

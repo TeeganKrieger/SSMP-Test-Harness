@@ -9,12 +9,19 @@ namespace HarnessCli.Flows;
 /// difference is a WARNING (scenario step "arenaCompare", watch-sync kind "arena"), never a failure. Compare/Inside are pure (ArenaSyncSelfTest).
 /// </summary>
 public static class ArenaSync {
-    public const double CorpseApart = 4;
+    /// <summary>Bodies further apart than this are listed, for information.</summary>
+    public const double CorpseApart = 3;
+
+    /// <summary>This far apart it is a fault: one player finds the body, the other does not.</summary>
+    public const double CorpseFarApart = 8;
     private const double GateSpanY = 15;
 
     public sealed record Diff(string Key, string Text);
 
-    public sealed record Result(List<Diff> Diffs, bool? HostInside, bool? ClientInside, List<string> Skipped);
+    public sealed record Result(List<Diff> Diffs, bool? HostInside, bool? ClientInside, List<string> Skipped) {
+        /// <summary>Worth knowing, no fault: where the same body lies on the two games.</summary>
+        public List<string> Info { get; init; } = new();
+    }
 
     private static double N(JsonNode? n) => Hx.Num(n) ?? 0;
 
@@ -119,8 +126,9 @@ public static class ArenaSync {
         }
 
         Doors(ByPath(Objs(host["gates"])), ByPath(Objs(client["gates"])), [], afterEnd, "the scene");
-        if (corpses) CorpseDiffs(host, client, hostName, clientName, diffs);
-        return new Result(diffs, hostIn, clientIn, skipped);
+        var info = new List<string>();
+        if (corpses) CorpseDiffs(host, client, hostName, clientName, diffs, info);
+        return new Result(diffs, hostIn, clientIn, skipped) { Info = info };
     }
 
     private static string CorpseName(JsonObject o) {
@@ -129,9 +137,17 @@ public static class ArenaSync {
         return i > 0 && n.EndsWith(')') && n[(i + 2)..^1].All(char.IsDigit) ? n[..i] : n;
     }
 
-    private static void CorpseDiffs(JsonNode host, JsonNode client, string hostName, string clientName, List<Diff> diffs) {
-        // boss-named helpers without an animator (particles, hit boxes) say nothing about the body
+    /// <summary>Holders of other objects, for a plugin that does not say what is drawn: what is in them is listed by itself.</summary>
+    private static readonly string[] Folders = ["Corpses", "Corpse Projectiles"];
+
+    private static string At(JsonObject o) => FormattableString.Invariant($"({N(o["x"]):0.#},{N(o["y"]):0.#})");
+
+    private static double Apart(JsonNode a, JsonNode b) => Math.Sqrt(Math.Pow(N(a["x"]) - N(b["x"]), 2) + Math.Pow(N(a["y"]) - N(b["y"]), 2));
+
+    private static void CorpseDiffs(JsonNode host, JsonNode client, string hostName, string clientName, List<Diff> diffs, List<string> info) {
+        // only what a player can see; boss-named helpers without an animator (particles, hit boxes) say nothing about the body
         static Dictionary<string, List<JsonObject>> Group(JsonNode s) => Objs(s["corpses"])
+            .Where(o => (bool?) o["drawn"] != false && !(o["drawn"] == null && Folders.Contains(CorpseName(o))))
             .Where(o => ((string?) o["name"])?.StartsWith("Corpse", StringComparison.Ordinal) == true || o["clip"] != null)
             .GroupBy(CorpseName).ToDictionary(g => g.Key, g => g.OrderBy(o => N(o["x"])).ToList(), StringComparer.Ordinal);
         var h = Group(host);
@@ -140,16 +156,23 @@ public static class ArenaSync {
             var a = h.GetValueOrDefault(name) ?? [];
             var b = c.GetValueOrDefault(name) ?? [];
             if (a.Count != b.Count) {
-                diffs.Add(new Diff("corpse-count|" + name, $"corpse/body '{name}': {a.Count} on {hostName}, {b.Count} on {clientName}"));
+                // where the ones are that are seen, and how far that is from who sees them
+                string Seen(List<JsonObject> list, JsonNode game, string who) => list.Count == 0 ? $"0 on {who}"
+                    : $"{list.Count} on {who} (" + string.Join(", ", list.Take(3).Select(o => At(o) + (game["hero"] is { } hero
+                        ? FormattableString.Invariant($", {Apart(o, hero):0} units from the player") : ""))) + ")";
+                diffs.Add(new Diff("corpse-count|" + name, $"corpse/body '{name}': {Seen(a, host, hostName)}, {Seen(b, client, clientName)}"));
                 continue;
             }
 
             for (var i = 0; i < a.Count; i++) {
                 string Anim(JsonObject o) => (bool?) o["playing"] == true ? $"playing '{o["clip"]}'" : $"still on '{o["clip"]}'";
                 if ((bool?) a[i]["playing"] != (bool?) b[i]["playing"] || (string?) a[i]["clip"] != (string?) b[i]["clip"])
-                    diffs.Add(new Diff($"corpse-anim|{name}|{i}", $"corpse/body '{name}': {hostName} {Anim(a[i])}, {clientName} {Anim(b[i])}"));
-                var d = Math.Sqrt(Math.Pow(N(a[i]["x"]) - N(b[i]["x"]), 2) + Math.Pow(N(a[i]["y"]) - N(b[i]["y"]), 2));
-                if (d > CorpseApart) diffs.Add(new Diff($"corpse-pos|{name}|{i}", $"corpse/body '{name}': {d:0.0} units apart"));
+                    diffs.Add(new Diff($"corpse-anim|{name}|{i}", $"corpse/body '{name}' at {At(a[i])}: {hostName} {Anim(a[i])}, {clientName} {Anim(b[i])}"));
+                var d = Apart(a[i], b[i]);
+                if (d > CorpseFarApart)
+                    diffs.Add(new Diff($"corpse-pos|{name}|{i}", FormattableString.Invariant($"corpse/body '{name}': {d:0.0} units apart, {At(a[i])} on {hostName}, {At(b[i])} on {clientName}")));
+                else if (d > CorpseApart)
+                    info.Add(FormattableString.Invariant($"corpse/body '{name}': {d:0.0} units apart, {At(a[i])} on {hostName}, {At(b[i])} on {clientName}"));
             }
         }
     }
@@ -197,6 +220,7 @@ public static class ArenaSync {
 
         foreach (var d in Lasting(first, second)) warnings.Add(d.Text);
         foreach (var s in second.Skipped) skipped.Add(s);
+        res["info"] = new JsonArray(second.Info.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
         res["inside"] = new JsonObject { [host] = second.HostInside, [client] = second.ClientInside };
         return res;
     }

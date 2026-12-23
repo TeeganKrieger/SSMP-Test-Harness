@@ -357,8 +357,23 @@ internal static class FightBatch {
         private async Task<bool?> FlagOf(string inst, string flag) =>
             flag.Length == 0 ? null : (await Ask(inst, "playerdata/get", new JsonObject { ["names"] = new JsonArray(flag) }))["values"]?[flag] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
 
+        // what the last look at the arena found worth knowing
+        private List<string> _info = new();
+
+        /// <summary>The players whose camera does not show this point.</summary>
+        private async Task<List<string>> OffScreen(double x, double y) {
+            var names = new List<string>();
+            foreach (var inst in new[] { p.Host, p.Client }) {
+                var r = await Hx.Call(backend, inst, "arena/probe", new JsonObject { ["points"] = new JsonArray() }, 15000);
+                if (Hx.Ok(r) && Hx.R(r)?["camera"]?["view"] is { } v && (x < Hx.Num(v["minX"]) || x > Hx.Num(v["maxX"]) || y < Hx.Num(v["minY"]) || y > Hx.Num(v["maxY"]))) names.Add(inst);
+            }
+
+            return names;
+        }
+
         private async Task<IReadOnlyList<string>> ArenaDiffs(bool afterEnd) {
             var r = await ArenaSync.Run(backend, p.Host, p.Client, p.BossName, afterEnd, 2000, 3000, FlowContext.Ct);
+            _info = (r["info"] as JsonArray ?? []).Select(w => w!.ToString()).ToList();
             return (r["warnings"] as JsonArray ?? []).Select(w => w!.ToString()).ToList();
         }
 
@@ -837,8 +852,14 @@ internal static class FightBatch {
 
             var still = await FightRules.StillShut(async () => (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToList(), shut, seconds => Sleep(seconds));
             if (still.Count > 0) Note($"doors still shut: {string.Join(", ", still)}");
-            return FightRules.Kill(killer, h, c, still, await ArenaDiffs(true), await FlagOf(p.Host, p.Flag), await FlagOf(p.Client, p.Flag),
+            var spot = FightRules.Real(h, c);
+            var unseen = spot.Present ? await OffScreen(spot.X, spot.Y) : new();
+            var diffs = FightRules.MarkOffScreen(await ArenaDiffs(true), unseen);
+            var step = FightRules.Kill(killer, h, c, still, diffs, await FlagOf(p.Host, p.Flag), await FlagOf(p.Client, p.Flag),
                 failure.Length > 0 ? ": " + Hx.Trunc(failure, 80) : "", FightRules.EndsInPrompt.Contains(p.Id));
+            foreach (var line in _info) Note("for information: " + line);
+            if (_info.Count > 0) step.Note += "; for information: " + string.Join("; ", FightRules.MarkOffScreen(_info, unseen));
+            return step;
         }
     }
 
