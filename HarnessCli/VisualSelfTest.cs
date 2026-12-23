@@ -33,6 +33,7 @@ internal static class VisualSelfTest {
         Coverage();
         CamerasApart();
         ShortThings();
+        Activations();
         Files();
         return _failures;
     }
@@ -582,6 +583,71 @@ internal static class VisualSelfTest {
         };
         r = Cmp(Flicker(2), Flicker(1));
         Check(Off(r).Count == 0, "visual: quick flicker at one place is not a timing: " + Show(r));
+    }
+
+    // one game's activation log: watching the room all along, plus what is given (times in seconds, on that game's clock)
+    private static List<VisualEvent> Log(double secs, IEnumerable<VisualEvent> events) =>
+        events.Append(new VisualEvent { scene = "Wisp_02", t0 = 1_000_000, t1 = 1_000_000 + (long) (secs * 1000) }).ToList();
+
+    private static VisualEvent On(string key, double sec, double lasts, double x, double y, double endX = double.NaN, double endY = double.NaN, double heroX = 20, double heroY = 0) => new() {
+        key = key, scene = "Wisp_02", role = "gameplay", t0 = 1_000_000 + (long) (sec * 1000), t1 = 1_000_000 + (long) ((sec + lasts) * 1000),
+        x = x, y = y, x1 = double.IsNaN(endX) ? x : endX, y1 = double.IsNaN(endY) ? y : endY, hx = heroX, hy = heroY
+    };
+
+    private static void Activations() {
+        const double secs = 30;
+        // twelve rocks, one every 1.5 s, at five places in turn
+        static IEnumerable<VisualEvent> Fall(Func<int, double> late, double aside = 0) => Enumerable.Range(0, 12).Select(k =>
+            On("Boulder/Sprites/Sprite", 5 + 1.5 * k + late(k), 0.3, 40 + 5 * (k % 5) + aside, 16, endY: 9));
+        var samplesA = Side(true, secs: secs);
+        var samplesB = Side(false, offset: 0.23, secs: secs);
+        VisualResult Cmp(IEnumerable<VisualEvent> host, IEnumerable<VisualEvent> client, IReadOnlyList<VisualSample>? a = null, IReadOnlyList<VisualSample>? b = null, VisualConfig? cfg = null) =>
+            VisualCompare.Run(a ?? samplesA, b ?? samplesB, cfg ?? new VisualConfig(), Log(secs, host), Log(secs, client));
+        static string Say(VisualResult r) => Show(r) + " " + string.Join("|", r.Findings.Select(f => f.Detail));
+
+        var r = Cmp(Fall(_ => 0), Fall(_ => 0));
+        Check(r.Logged && r.Findings.Count == 0 && r.Judged == 12, $"visual log: rocks in step: nothing, {r.Judged} judged: " + Say(r));
+        r = Cmp(Fall(_ => 0), Fall(_ => 1.0));
+        Check(r.Findings is [{ Kind: "out-of-step" } late] && late.Detail.Contains("12 of 12") && late.Detail.Contains("client later"), "visual log: rocks 1 s late are reported once: " + Say(r));
+        r = Cmp(Fall(_ => 0), Fall(_ => 0, aside: 2));
+        Check(r.Findings.Any(f => f.Kind == "out-of-step" && f.Detail.Contains("another place")), "visual log: rocks 2 units aside are reported: " + Say(r));
+        r = Cmp(Fall(_ => 0), Fall(_ => 0, aside: 5));
+        Check(r.Findings.Any(f => f.Kind == "out-of-step"), "visual log: rocks 5 units aside are reported: " + Say(r));
+        r = Cmp(Fall(_ => 0), Fall(k => k % 2 == 0 ? 0.2 : -0.2));
+        Check(r.Findings.Count == 0, "visual log: 0.2 s of jitter is fine: " + Say(r));
+
+        static IEnumerable<VisualEvent> Flash(int n) => Enumerable.Range(0, n).Select(k => On("Pods/flash", 6 + 4 * k, 0.1, 47, 9));
+        r = Cmp(Flash(3), Flash(3));
+        Check(r.Findings.Count == 0, "visual log: a flash of 0.1 s on both sides: nothing: " + Say(r));
+        r = Cmp(Flash(3), []);
+        Check(r.Findings is [{ Kind: "one-sided" } only] && only.Key == "Pods/flash" && only.Detail.Contains("3 times on the host"), "visual log: a flash of 0.1 s on one side only, 3 times: " + Say(r));
+        r = Cmp(Flash(2), []);
+        Check(r.Findings.Count == 0, "visual log: twice is not enough: " + Say(r));
+        r = Cmp(Flash(3), [], cfg: new VisualConfig { Log = false });
+        Check(!r.Logged && r.Findings.Count == 0, "visual log: switched off, the samples alone are judged: " + Say(r));
+
+        // heroes 40 apart: each game has its own camera and hero, the log sees the rocks all the same
+        static Action<VisualSample> Hero(double x) => s => { s.camX = x; s.heroes.Add(new VisualHero { name = "local", x = x, y = 9 }); };
+        r = Cmp(Fall(_ => 0), Fall(_ => 0), Side(true, secs: secs, all: Hero(20)), Side(false, offset: 0.23, secs: secs, all: Hero(60)));
+        Check(r.Findings.All(f => f.Kind is not ("out-of-step" or "one-sided" or "aims-own")), "visual log: heroes 40 apart, rocks in step: no report: " + Say(r));
+        // the client only watches from second 12 (still loading): earlier things are nobody's
+        var lateLog = Log(secs, Fall(_ => 0).Where(e => e.t0 >= 1_012_000));
+        lateLog.Single(e => e.key.Length == 0).t0 = 1_012_000;
+        r = VisualCompare.Run(samplesA, samplesB, new VisualConfig(), Log(secs, Fall(_ => 0)), lateLog);
+        Check(r.Findings.Count == 0 && r.Judged is > 0 and < 12, $"visual log: nothing before both logs watched the room ({r.Judged} judged): " + Say(r));
+        // effects at a hero are that player's own
+        r = Cmp(Flash(3), [], Side(true, secs: secs, all: Hero(47)), Side(false, offset: 0.23, secs: secs));
+        Check(r.Findings.Count == 0, "visual log: what starts at a hero is that player's own: " + Say(r));
+        r = Cmp(Flash(3).Select(e => { e.key = "Slash Impact R"; return e; }), []);
+        Check(r.Findings.Count == 0, "visual log: a player's own hit effects stay out: " + Say(r));
+
+        // homing shots: one start, each game's shot ends at that game's own hero (heroes at x = 30 on the host and 65 on the client)
+        static IEnumerable<VisualEvent> Shots(double endX, double heroX) => Enumerable.Range(0, 4).Select(k =>
+            On("Whale/Shot", 6 + 4 * k, 1.5, 50, 14, endX: endX, endY: 8, heroX: heroX, heroY: 8));
+        r = Cmp(Shots(30.5, 30), Shots(64.5, 65));
+        Check(r.Findings is [{ Kind: "aims-own" } own] && own.Detail.Contains("4 of 4") && own.Detail.Contains("own hero"), "visual log: shots ending at each game's own hero: " + Say(r));
+        r = Cmp(Shots(30.5, 30), Shots(30.5, 65));
+        Check(r.Findings.Count == 0, "visual log: shots that both chase the host's hero are fine: " + Say(r));
     }
 
     // a row of the same thing at x = 30, 40 ... 90; each game records only what its camera (centre camX, about 29 wide) has in view

@@ -21,7 +21,7 @@ namespace SSMPTestHarness.Game;
 /// visual/record, visual/read, visual/view: keeps samples of what this game draws for `harness visual-check` (format: <see cref="VisualSample"/>). Read-only for the game.
 /// </summary>
 internal sealed class VisualCommands {
-    private const int ImgW = 320, ImgH = 180, MaxItems = 1500, UiLayer = 5;
+    private const int ImgW = 320, ImgH = 180, MaxItems = 1500, UiLayer = 5, EventsPerRead = 200;
     private const float ViewMargin = 2f, SliceMs = 3f, LimitMs = 8f, StartSeconds = 3f;
 
     private sealed class Entry {
@@ -53,18 +53,24 @@ internal sealed class VisualCommands {
     private int _capacity = 120, _startFrame, _frames, _samples, _errors;
     private double _totalMs, _maxMs;
     private string? _lastError;
+    private readonly ActivationLog _log;
+    private bool _logged;
+    private Dictionary<GameObject, (ushort id, string role, string type)> _entities = new();
 
     public VisualCommands(HarnessPlugin plugin) {
         _plugin = plugin;
+        _log = new ActivationLog(plugin, t => Key(t, _entities), Role, RemotePlayer, Guard);
     }
 
     public void Register(CommandDispatcher d) {
         d.RegisterSync("visual/record",
             "Record what this game draws, for `harness visual-check`. Args: action=start|stop|status, hz=2, seconds=60 (ring buffer), image=true (320x180, without HUD " +
-            "and overlay), list=true (visible renderers), maxMinutes=30 (stops by itself). status reports the main thread cost per sample and per frame.",
+            "and overlay), list=true (visible renderers), log=true (activation log of short effects and attack objects, needs list), maxMinutes=30 (stops " +
+            "by itself). status reports the main thread cost per sample and per frame, the activation log's own (activationMs*), and now (unix ms).",
             Record);
         d.Register("visual/read",
-            "Samples recorded after since. Args: since=0, limit=4. Returns samples, lastSeq (pass as since), latestSeq, more, lost (dropped from the ring before being read).",
+            "Samples recorded after since. Args: since=0, limit=4, eventsSince=0. Returns samples, lastSeq (pass as since), latestSeq, more, lost (dropped " +
+            "from the ring before being read), events (activation log) and eventsNext (pass as eventsSince).",
             Read);
         d.Register("visual/view",
             "EXPERIMENTAL, refused unless experimental=true: one extra off-screen render from another camera position. Args: x, y, zoom? (zoom factor as in a sample). " +
@@ -91,6 +97,8 @@ internal sealed class VisualCommands {
             _keyScene = "";
             _lastError = null;
             _startFrame = Time.frameCount;
+            _logged = list && (req.Bool("log") ?? true);
+            if (_logged) _log.Start();
             _loop = _plugin.StartCoroutine(Loop(1f / hz, image, list, Mathf.Clamp(req.Float("maxMinutes") ?? 30f, 1f, 240f) * 60f));
         } else if (action == "stop") StopLoop();
         else if (action != "status") throw new HarnessException("bad_args", "action must be start, stop or status");
@@ -104,11 +112,17 @@ internal sealed class VisualCommands {
             ["startMsMax"] = Math.Round(_startMsMax, 2), ["warmups"] = _warmups, ["samplesOver8ms"] = _slow, ["samplesOver8msWithGc"] = _slowWithGc,
             ["gcs"] = _loop != null ? GC.CollectionCount(0) - _gcStart : _gcs, ["readbackMsMax"] = Math.Round(_readbackMsMax, 2), ["readMsMax"] = Math.Round(_readMsMax, 2),
             // whole frames of the game, whatever made them long: in the first 3 s of the recording and after
-            ["gameFrameMsMaxStart"] = Math.Round(_frameMaxStart, 1), ["gameFrameMsMax"] = Math.Round(_frameMax, 1)
+            ["gameFrameMsMaxStart"] = Math.Round(_frameMaxStart, 1), ["gameFrameMsMax"] = Math.Round(_frameMax, 1),
+            // the activation log, not part of the numbers above: mean and longest step per frame after each room's start-up
+            ["activation"] = _logged, ["activationMsMean"] = Math.Round(_log.MeanMs, 3), ["activationMsMax"] = Math.Round(_log.MaxMs, 2),
+            ["activationStartMsMax"] = Math.Round(_log.StartMs, 2), ["activationWatched"] = _log.WatchedCount, ["activationEvents"] = _log.Count,
+            ["activationDropped"] = _log.Dropped, ["activationCycleFramesMax"] = _log.CycleFrames,
+            ["now"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
     }
 
     private void StopLoop() {
+        _log.Stop();
         if (_loop == null) return;
         _plugin.StopCoroutine(_loop);
         _loop = null;
@@ -157,6 +171,7 @@ internal sealed class VisualCommands {
 
         _frames = Time.frameCount - _startFrame;
         _loop = null;
+        _log.Stop();
     }
 
     private void FrameTime() {
@@ -205,6 +220,7 @@ internal sealed class VisualCommands {
         Guard(() => {
             renderers = Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None);
             if (_plugin.Ssmp.Present) entities = _plugin.Ssmp.EntityMap();
+            _entities = entities;
         });
         foreach (var r in renderers) {
             if (watch.Elapsed.TotalMilliseconds >= SliceMs) {
@@ -225,6 +241,10 @@ internal sealed class VisualCommands {
         }
 
         Started(watch);
+        if (!_log.Running) yield break;
+        yield return null;
+        var attach = _log.Attach(_keyScene);
+        while (attach.MoveNext()) yield return attach.Current;
     }
 
     private void Rekey(string scene) {
@@ -412,7 +432,7 @@ internal sealed class VisualCommands {
 
     private void Collect(VisualSample s, Transform? hero) {
         Rekey(s.scene);
-        var entities = _plugin.Ssmp.Present ? _plugin.Ssmp.EntityMap() : new Dictionary<GameObject, (ushort id, string role, string type)>();
+        var entities = _entities = _plugin.Ssmp.Present ? _plugin.Ssmp.EntityMap() : new Dictionary<GameObject, (ushort id, string role, string type)>();
         var found = _found;
         found.Clear();
         foreach (var r in Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None)) {
@@ -606,7 +626,9 @@ internal sealed class VisualCommands {
         var limit = Mathf.Clamp(req.Int("limit") ?? 4, 1, 20);
         var samples = new JArray();
         var last = since;
-        var more = false;
+        var eventsSince = Math.Max(0, req.Int("eventsSince") ?? 0);
+        var events = _logged ? _log.Read(eventsSince, EventsPerRead) : new List<VisualEvent>();
+        var more = events.Count == EventsPerRead;
         long lost = 0;
         foreach (var e in _ring.ToArray()) {
             if (e.Sample.seq <= since) continue;
@@ -630,6 +652,7 @@ internal sealed class VisualCommands {
         }
 
         req.Result = new JObject {
+            ["events"] = new JRaw(JsonConvert.SerializeObject(events)), ["eventsNext"] = eventsSince + events.Count,
             ["samples"] = samples, ["lastSeq"] = last, ["latestSeq"] = _seq, ["more"] = more, ["lost"] = Math.Max(0, lost), ["recording"] = _loop != null
         };
     }

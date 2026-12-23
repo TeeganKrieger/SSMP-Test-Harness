@@ -63,6 +63,22 @@ public sealed class VisualSample {
     public int imgW, imgH;
 }
 
+
+/// <summary>
+/// One line of the activation log: something that was switched on while a recording ran, on or off camera. With an empty key: the log was watching
+/// this room from t0 to t1.
+/// </summary>
+public sealed class VisualEvent {
+    public string key = "", scene = "";
+    /// <summary>"s" sprite or mesh, "p" particle system.</summary>
+    public string kind = "s";
+    public string? role;
+    /// <summary>Unix ms (the samples' clock) of switching on and off; t1 = 0: still on when the watching ended.</summary>
+    public long t0, t1;
+    /// <summary>Place at the start, the last place seen while on, and where this game's own hero was then.</summary>
+    public double x, y, z, x1, y1, hx, hy;
+}
+
 /// <summary>Names that are equal for the same object on the scene host (original) and on a scene client (copy "Name(Clone)" at scene root).</summary>
 public static class VisualKey {
     public static string Normalize(string path) {
