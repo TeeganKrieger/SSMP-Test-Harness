@@ -282,7 +282,7 @@ internal static class FightBatch {
             for (var attempt = 0; attempt < 3; attempt++) {
                 if (GateOf(scene, wanted) is not { } gate) break;
                 FlowContext.Ct.ThrowIfCancellationRequested();
-                var r = await Hx.Call(backend, inst, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 90000);
+                var r = await LoadGuard.Load(backend, inst, scene, new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 90000);
                 var error = Hx.Ok(r) ? await Hx.EnsureHeroReady(backend, inst, scene, gate, 90000) : Hx.Err(r);
                 if (error == null) {
                     await ReadGates(inst, scene);
@@ -291,7 +291,9 @@ internal static class FightBatch {
 
                 errors.Add($"gate {gate}: {error}");
                 _failedGates.Add((scene, gate));
-                await Unstick(inst, scene);
+                // a game that stands in another room is not stuck
+                if (error.Contains(" instead of ", StringComparison.Ordinal)) Note($"{inst}: {error}");
+                else await Unstick(inst, scene);
                 // the other player may stand in the scene: its gates say what else there is to try
                 await ReadGates(inst == p.Host ? p.Client : p.Host, scene);
                 if (!_gates.ContainsKey(scene) && SceneGates.Choose([], "right1", Failed(scene)) is { } other) wanted = other;
@@ -353,7 +355,11 @@ internal static class FightBatch {
         private async Task<(bool fighting, bool titleHost, bool titleClient)> StartFight(bool retryGate = true) {
             // a top or door gate in the data: see first whether the room has a side gate (which is safer to enter by)
             if (!p.Gate.StartsWith("left", StringComparison.Ordinal) && !p.Gate.StartsWith("right", StringComparison.Ordinal) && !_gates.ContainsKey(p.Scene))
-                await Load(p.Host, p.Scene, p.Gate);
+                // boss-start has not reset the boss yet: a beaten arena may throw the hero out again
+                await LoadGuard.Unbeaten(backend, p.Host, p.Start, async () => {
+                    await Load(p.Host, p.Scene, p.Gate);
+                    await Load(p.Host, staging, "left1");
+                });
             await Load(p.Client, staging, "left1");
             await Load(p.Host, staging, "left1");
             var gate = GateOf(p.Scene, p.Gate) ?? throw new CouldNotRun($"no gate of {p.Scene} left to try");

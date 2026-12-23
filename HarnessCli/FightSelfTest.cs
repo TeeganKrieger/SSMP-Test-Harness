@@ -34,6 +34,7 @@ internal static class FightSelfTest {
         ArenaBox();
         Leaving();
         Stopping();
+        Elsewhere();
         Asleep();
         return _failures;
     }
@@ -272,6 +273,63 @@ internal static class FightSelfTest {
             FlowContext.Ct = outer;
             Directory.Delete(dir, true);
         }
+    }
+
+    private sealed class Rooms(string before, string after, Dictionary<string, JsonNode> values) : HarnessCli.Client.IHarnessBackend {
+        public readonly List<string> Calls = new();
+        private bool _loading;
+
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            if (command == "scene/load") {
+                _loading = true;
+                return new TaskCompletionSource<JsonObject>().Task;
+            }
+
+            if (command.EndsWith("/set", StringComparison.Ordinal)) Calls.Add($"{command} {args!["values"]!.ToJsonString()}");
+            var result = command == "status"
+                ? new JsonObject { ["game"] = new JsonObject { ["scene"] = _loading ? after : before, ["gameState"] = "PLAYING", ["isInSceneTransition"] = false, ["hasFinishedEnteringScene"] = true } }
+                : command == "playerdata/get" ? new JsonObject { ["values"] = values["pd"].DeepClone() } : new JsonObject { ["value"] = values["sd"].DeepClone() };
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = result });
+        }
+
+        public string Description => "rooms";
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject());
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => Task.FromResult(new JsonObject());
+    }
+
+    /// <summary>Crawfather, 2026-12-23: the beaten room was loaded before boss-start and the hero left it at once.</summary>
+    private static void Elsewhere() {
+        JsonObject Game(string scene, string state = "PLAYING", bool moving = false) => new() { ["scene"] = scene, ["gameState"] = state, ["isInSceneTransition"] = moving };
+        var at = DateTime.UtcNow;
+        var room = new WrongRoom("Court_02", "Bay_01");
+        Check(room.See(Game("Bay_01"), at) == null && room.See(Game("Bay_01"), at.AddSeconds(30)) == null && room.See(Game("Court", "ENTERING_LEVEL"), at.AddSeconds(31)) == null &&
+              room.See(Game("Court"), at.AddSeconds(32)) == null && room.See(Game("Court", moving: true), at.AddSeconds(34)) == null && room.See(Game("Court"), at.AddSeconds(36)) == null &&
+              room.See(Game("Court"), at.AddSeconds(41)) == "arrived in Court instead of Court_02" && room.See(Game("Court_02"), at.AddSeconds(50)) == null,
+            "wrong room: only after 5 s settled elsewhere; a load that has not begun is not one");
+
+        var fake = new Rooms("Bay_01", "Court", new Dictionary<string, JsonNode> {
+            ["pd"] = new JsonObject { ["defeatedCrowCourt"] = true, ["encounteredCrowCourt"] = false }, ["sd"] = JsonValue.Create(true)!
+        });
+        var r = LoadGuard.Load(fake, "a", "Court_02", new JsonObject(), 90000, 1).GetAwaiter().GetResult();
+        Check(Hx.Err(r) == "wrong_room: arrived in Court instead of Court_02", "wrong room: the wait for scene/load ends: " + Hx.Err(r));
+
+        var vars = new Dictionary<string, string> {
+            ["serverReset"] = "true", ["defeatedFlag"] = "defeatedCrowCourt", ["encounteredFlag"] = "encounteredCrowCourt", ["resetId"] = "Battle Scene", ["dataScene"] = "Court"
+        };
+        var loadedAfter = -1;
+        try {
+            LoadGuard.Unbeaten(fake, "a", vars, () => {
+                loadedAfter = fake.Calls.Count;
+                throw new InvalidOperationException("load failed");
+            }).GetAwaiter().GetResult();
+        } catch (InvalidOperationException) { }
+
+        Check(loadedAfter == 2 && string.Join("; ", fake.Calls) == "playerdata/set {\"defeatedCrowCourt\":false}; scenedata/set {\"Battle Scene\":false}; " +
+              "playerdata/set {\"defeatedCrowCourt\":true}; scenedata/set {\"Battle Scene\":true}",
+            "preload: the boss is unbeaten while loading, and the save's values come back even when the load fails: " + string.Join("; ", fake.Calls));
     }
 
     /// <summary>The runs of 2026-12-23 where a boss that did not fight got PASS.</summary>

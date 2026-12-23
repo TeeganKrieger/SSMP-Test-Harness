@@ -308,6 +308,10 @@ internal sealed class GameCommands {
 
         // Give the transition a frame to start, then wait for it to finish entering the target scene.
         yield return null;
+        // settled in another room (the entry led straight on): no reason to wait until the command times out
+        var moved = false;
+        var elsewhereSince = -1f;
+        var elsewhere = "";
         while (!req.Cancelled) {
             if (blurred && CurrentScene() == scene && from != scene) {
                 blurred = false;
@@ -320,6 +324,13 @@ internal sealed class GameCommands {
                 HeroController.UnsafeInstance != null) {
                 break;
             }
+
+            var now = CurrentScene();
+            moved |= now != from;
+            if (moved && now != scene && gm.GameState == GameState.PLAYING && !gm.IsInSceneTransition && gm.HasFinishedEnteringScene) {
+                if (now != elsewhere) (elsewhere, elsewhereSince) = (now, Time.realtimeSinceStartup);
+                if (Time.realtimeSinceStartup - elsewhereSince >= 5f) throw new HarnessException("wrong_room", $"arrived in {now} instead of {scene}");
+            } else elsewhere = "";
 
             yield return null;
         }
