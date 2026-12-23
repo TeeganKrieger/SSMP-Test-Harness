@@ -28,7 +28,7 @@ internal sealed class RoomCommands {
     private readonly HarnessPlugin _plugin;
     private readonly List<Component> _components = new();
     /// <summary>Last snapshot every audio mixer was told to go to (the game has no way to ask a mixer for it).</summary>
-    private static readonly Dictionary<string, string> Snapshots = new();
+    internal static readonly Dictionary<string, string> Snapshots = new();
 
     public RoomCommands(HarnessPlugin plugin) {
         _plugin = plugin;

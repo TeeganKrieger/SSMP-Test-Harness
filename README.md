@@ -1434,3 +1434,17 @@ alone or are not connected: rooms entered on a tour set flags, which would reach
 (`save/block`) for the whole tour; at the end PlayerData and SceneData are compared, put back, the game returns to the
 menu without saving and the save folders are hashed again. One file per room under `OUT/scenes`, so a rerun resumes.
 `--analyse --out DIR` rebuilds the reports without a game. A field that only C# code names is not found.
+
+## Sound check
+
+```
+harness sound-check --host A --client B --seconds 60 --mark "Widow, fight"   [--rtt MS] [--out DIR]
+harness sound-check --replay DIR
+harness fight-batch --host A --client B --bosses ... --sound      # the same around fight, killhost and killclient
+```
+
+The plugin (`sound/record`, `sound/read`; off until asked, nothing hooked before) logs what a game plays: every audio source that starts and stops (polled each frame), every `PlayOneShot`, the random clip table a clip was picked from, volume, pitch, loop, owner, position and fading distance, where its own ears and hero are, the music and atmos cue and the mixer snapshots. The command compares the two on one clock and prints one line: `ok` (exit 0), `differs: ...` (1) or `cannot judge: ...` (2). `DIR` holds `verdict.md`, `verdict.json`, `host.jsonl.gz`, `client.jsonl.gz`. In a fight batch the line is added to the step's note and does not decide the step.
+
+Compared only while both games are playing in the same room. Variants of one sound (one random table, or names that differ by a number) are one family; two sounds are the same within 0.3 s plus the round trip (`--rtt`, 200 ms). A sound counts as missing only where the other game's ears would have heard it. Reported: a sound one game never played (once is enough), or lacks twice or more in one direction only; a loop missing, extra or still playing at the end (2 s or more); another music or atmos cue or music/atmos snapshot (3 s); volume twice as high or low (at least two matches). Single mismatches of a sound both play are notes.
+
+Cannot judge: how loud a mixer makes a group (only which snapshot it was told to use) or how anything sounds; the players' own sounds (hero and the other player's figure), UI sounds, and one-sided sounds within 2 units of the own hero; custom fade curves are taken as linear for the other game's ears; occlusion and effects; a `Play()` the engine calls without going through the script method is still seen by polling, a `PlayOneShot` of that kind is not; sounds shorter than a frame. Random ambient sounds and clips with a chance to play can show as notes, rarely as differences: look at the count.

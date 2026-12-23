@@ -15,7 +15,7 @@ namespace HarnessCli.Flows;
 /// </summary>
 internal static class FightBatch {
     private const string Usage = "usage: harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,ID,... [--out DIR (again: resume)] [--retry-failed] " +
-                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]]\n" +
+                                 "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]] [--sound]\n" +
                                  "       harness fight-batch --stop --host INSTANCE   (that host's batch ends after its current boss is put back)\n" +
                                  "       harness fight-batch --recheck DIR [--out FILE] [--track track.py]   (what the still-boss rules change in an earlier run; writes nothing)";
     private const int Damaging = 5, DamageWindowMs = 30000;
@@ -77,7 +77,7 @@ internal static class FightBatch {
 
         async Task RunOne(JsonObject boss, Row row) {
             var plan = new BossPlan(boss, host, client, admin, extra);
-            row.Steps = await transport.Once(() => new Fight(transport, plan, Path.Combine(dir, plan.Id), staging, () => Restore(boss)).Run(),
+            row.Steps = await transport.Once(() => new Fight(transport, plan, Path.Combine(dir, plan.Id), staging, () => Restore(boss)) { Sound = a.Flag("sound") }.Run(),
                 steps => steps.Values.All(s => s.Status != NotTested), () => Restore(boss));
             row.Result = ResultOf(row.Steps);
         }
@@ -380,10 +380,20 @@ internal static class FightBatch {
             return (r["warnings"] as JsonArray ?? []).Select(w => w!.ToString()).ToList();
         }
 
+        public bool Sound { get; init; }
+
+        private async Task<SoundRecorder?> Listen(string into) {
+            var recorder = await SoundRecorder.Start(backend, p.Host, p.Client, into);
+            if (recorder.Error == null) return recorder;
+            Console.WriteLine($"sound is not recorded: {recorder.Error}");
+            return null;
+        }
+
         private async Task Step(string name, Func<Task<Step>> run) {
             Console.WriteLine($"--- {p.Id}: {name}");
             var from = _seen.Count;
             Step step;
+            await using var sound = Sound && name is "fight" or "killhost" or "killclient" ? await Listen(Path.Combine(dir, "sound-" + name)) : null;
             try {
                 step = await run();
             } catch (CouldNotRun e) {
@@ -392,6 +402,8 @@ internal static class FightBatch {
                 step = Skip("could not run: " + e.Message);
             }
 
+            // what was heard goes into the note; it does not decide the step
+            if (sound != null) step.Note += " | sound: " + (await sound.Finish($"{p.Id} {name}")).Verdict;
             step.Evidence = _seen.Skip(from).ToList();
             _steps[name] = step;
             Console.WriteLine($"{step.Status} {name}: {step.Note}");
