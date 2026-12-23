@@ -737,15 +737,7 @@ A difference is reported only if it lasts (`--duration`, default 1.5 s; particle
 
 **Picture differences are explained**: a differing tile on which a differing object is drawn (from its recorded size), or any tile while a setting differs, is listed under that finding. What nothing explains is `unexplained` and sorted first: a fault the data does not see yet. A large object or a single differing setting can claim tiles it did not cause.
 
-**Third game (design only, not built)**: `--third INSTANCE` adds a second scene client standing with the first. The two clients are the pair that should be alike. All three recordings are paired by time, giving host/client, host/third and client/third:
-
-| client/third differ | host/client differ | host/third differ | meaning |
-|---|---|---|---|
-| yes | any | any | noise of this room (random content, phase): to "Ignored" with that reason |
-| no | yes | yes | both clients differ from the host alike: a fault of the client side as such, keep |
-| no | yes | no | only this client is wrong (late join, lost message): keep, mark "one client" |
-
-"Same difference" means same scene, kind, object, place and time, so it can reuse the matching of `ApplyBaseline` with a time condition, which a baseline recorded earlier cannot give. The host alone can never be the noise reference, since there is one scene host. Limits: a third running game (same PC, more load, so check the pair delay); noise that happens to hit only one of the two clients stays; random content that is equal between clients but not with the host still looks like a fault. Exit: build it only if two-game reports are still too noisy in fights.
+**Three games** (`--client2 INSTANCE`; `--replay` of a folder with `client2.jsonl`): the pair rules run on host/client 1, host/client 2 and client 1/client 2, and the same difference (kind of difference, object, place, time) is judged by the three. Verdicts, high priority first: `client 1 is off` / `client 2 is off` (the other two agree); `only the host has it` / `lacks it` / `differs` (the clients agree: sent wrongly or never sent). `different in every game` is chance: its own section, one line per object, not counted. Normal priority: `only two could judge` (the third was not there, had not joined yet or did not look: the pair finding stands), `not confirmed` (the third matches both). Personal and own-hero things stay out as in pairs. Pictures show host, client 1, client 2 side by side, labelled (each 320x180, starting at x 0, 324, 648 and y 12; boxes in `summary.json` are relative to each game's own picture). A third game that does not record, or an empty recording, leaves a pair with `TWO GAMES ONLY`. Two games work as before. Limits: a random choice between two looks often falls the same in two games and reads as "the third is off": record twice, a verdict that changes games is chance. Objects grouped into one line are judged as one.
 
 Findings are listed most important first. The weight is 1 within 3 units of a hero or synced entity and falls smoothly to 0.3 at 12 units.
 

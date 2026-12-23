@@ -73,7 +73,7 @@ public static class Program {
               Live sync watch while people play (read-only): compares both games' enemies, deaths, hp, positions, world flags, effect/shake/title/reward
               events, errors, frame rate and hang signs; prints only differences that last; writes watch.jsonl, summary.md and summary.json under
               <reports>/watch-<time>/. Runs until Ctrl+C (or --for). See README "Watching a live session".
-          harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]
+          harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log] [--client2 INSTANCE]
           harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]
               Compare what two games draw (object list, and images when the cameras agree); only lasting differences; writes summary.md/json and picture
               pairs. Informational: the exit code does not depend on findings. See README "Visual sync check".
