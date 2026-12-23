@@ -94,6 +94,9 @@ internal sealed class SoundCommands {
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
+    /// <summary>Notes in a running log that the harness itself hits something now: its sounds are the test's, not the game's.</summary>
+    internal static void HarnessHit() => _current?.Add(new SoundEvent { kind = "hit", t = Now });
+
     private void Add(SoundEvent e) {
         if (_events.Count >= MaxEvents) _dropped++;
         else _events.Add(e);

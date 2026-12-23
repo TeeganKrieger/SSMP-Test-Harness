@@ -455,6 +455,7 @@ internal sealed class EntityCommands {
         var before = hm.hp;
         var wasDead = hm.isDead;
         string? response = null;
+        SoundCommands.HarnessHit();
         switch (method) {
             case "hit":
                 response = hm.Hit(hit).ToString();

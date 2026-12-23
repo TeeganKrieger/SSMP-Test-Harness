@@ -25,7 +25,7 @@ internal sealed class SoundResult {
 internal static class SoundCompare {
     private const long Step = 250;
     private static readonly string[] Names = ["host", "client"];
-    private static readonly Regex Variant = new(@"(\s*\(\d+\)|[ _\-]*\d+|[ _\-][a-hA-H])+$", RegexOptions.Compiled);
+    private static readonly Regex Variant = new(@"(\s*\(\d+\)|[ _\-]*\d+[a-hA-H]?|[ _\-][a-hA-H])+$", RegexOptions.Compiled);
 
     /// <summary>Numbered variants of one sound are one family.</summary>
     internal static string Base(string clip) => Variant.Replace(clip, "") is { Length: > 0 } b ? b : clip;
@@ -81,16 +81,37 @@ internal static class SoundCompare {
         var tables = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var e in host.Concat(client))
             if (e.table.Length > 0) tables[e.clip] = e.table;
-        string Family(SoundEvent e) => tables.TryGetValue(e.clip, out var table) ? table : Base(e.clip);
+        // a table holds for the whole name stem: not every pick of a variant was seen
+        var stems = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (clip, table) in tables.OrderBy(p => p.Key, StringComparer.Ordinal)) stems.TryAdd(Base(clip), table);
+        string Family(SoundEvent e) => tables.TryGetValue(e.clip, out var table) || stems.TryGetValue(Base(e.clip), out table) ? table : Base(e.clip);
 
         var sounds = sides.Select(s => s.All.Where(e => e.kind is "shot" or "play" or "loop").ToList()).ToArray();
         res.Personal = sounds.Sum(l => l.Count(e => e.who.Length > 0));
         foreach (var list in sounds) list.RemoveAll(e => e.who.Length > 0);
         var families = sounds.SelectMany(l => l).Select(Family).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToList();
+        // shots heard on both: first within a family, then what one source played at the same instant (each game picks its own random line)
+        var used = new HashSet<SoundEvent>(ReferenceEqualityComparer.Instance);
+        var shots = sounds.Select(l => l.Where(e => e.kind != "loop").ToList()).ToArray();
+        var pairs = Pair(shots, used, (a, b) => Family(a) == Family(b), cfg);
+        foreach (var (a, b) in Pair(shots, used, SameSource, cfg)) {
+            var note = $"one source, one instant: host '{a.clip}', client '{b.clip}': taken as each game's own random pick";
+            if ((a.gain >= cfg.Audible || b.gain >= cfg.Audible) && !res.Notes.Contains(note)) {
+                res.Judged++;
+                res.Notes.Add(note);
+            }
+        }
+
         foreach (var family in families) {
             var mine = sounds.Select(l => l.Where(e => Family(e) == family).ToList()).ToArray();
             var loud = new List<(double host, double client)>();
-            Shots(res, sides, mine.Select(l => l.Where(e => e.kind != "loop").ToList()).ToArray(), mine, family, loud, Both, cfg);
+            foreach (var (a, b) in pairs.Where(p => Family(p.Item1) == family)) {
+                if (a.gain < cfg.Audible && b.gain < cfg.Audible) continue;
+                res.Judged++;
+                loud.Add((a.vol, b.vol));
+            }
+
+            Shots(res, sides, mine.Select(l => l.Where(e => e.kind != "loop").ToList()).ToArray(), mine, family, used, Both, cfg);
             Loops(res, sides, mine.Select(l => l.Where(e => e.kind == "loop").ToList()).ToArray(), mine, family, loud, start, end, Both, cfg);
             if (loud.Count >= 2) {
                 var ratios = loud.Select(p => (p.client + 0.001) / (p.host + 0.001)).OrderBy(r => r).ToList();
@@ -106,24 +127,37 @@ internal static class SoundCompare {
         return res;
     }
 
-    private static void Shots(SoundResult res, Side[] sides, List<SoundEvent>[] shots, List<SoundEvent>[] all, string family, List<(double, double)> loud,
-        Func<long, bool> both, SoundConfig cfg) {
+    private static List<(SoundEvent, SoundEvent)> Pair(List<SoundEvent>[] shots, HashSet<SoundEvent> used, Func<SoundEvent, SoundEvent, bool> same, SoundConfig cfg) {
         var tol = (long) (cfg.TolSec * 1000);
-        var used = new HashSet<SoundEvent>(ReferenceEqualityComparer.Instance);
-        var pairs = new Dictionary<SoundEvent, SoundEvent>(ReferenceEqualityComparer.Instance);
-        foreach (var (a, b) in shots[0].SelectMany(a => shots[1].Where(b => Math.Abs(a.t - b.t) <= tol).Select(b => (a, b))).OrderBy(p => Math.Abs(p.a.t - p.b.t))) {
-            if (pairs.ContainsKey(a) || used.Contains(b)) continue;
-            pairs[a] = b;
+        var res = new List<(SoundEvent, SoundEvent)>();
+        foreach (var (a, b) in shots[0].SelectMany(a => shots[1].Where(b => Math.Abs(a.t - b.t) <= tol && same(a, b)).Select(b => (a, b))).OrderBy(p => Math.Abs(p.a.t - p.b.t))) {
+            if (used.Contains(a) || used.Contains(b)) continue;
             used.Add(a);
             used.Add(b);
-            if (a.gain >= cfg.Audible || b.gain >= cfg.Audible) {
-                res.Judged++;
-                loud.Add((a.vol, b.vol));
-            }
+            res.Add((a, b));
         }
 
+        return res;
+    }
+
+    private static string Source(SoundEvent e) => e.path[(e.path.LastIndexOf('/') + 1)..];
+
+    /// <summary>A pooled player that any sound of the game goes through.</summary>
+    private static bool Pooled(SoundEvent e) => Source(e).StartsWith("Audio Player", StringComparison.Ordinal);
+
+    /// <summary>The same object of the game, not a pooled player, and clips of one owner ("Lace_giggle", "Lace_short_laugh").</summary>
+    private static bool SameSource(SoundEvent a, SoundEvent b) =>
+        Source(a).Length > 0 && Source(a) == Source(b) && !Pooled(a) && a.clip.Split(' ', '_', '-')[0] == b.clip.Split(' ', '_', '-')[0];
+
+    /// <summary>Played by a pooled player of the game in which the harness had just hit something (entities/damage).</summary>
+    private static bool HarnessHit(SoundEvent e, Side side) => Pooled(e) && side.All.Any(h => h.kind == "hit" && e.t >= h.t - 100 && e.t <= h.t + 500);
+
+    private static void Shots(SoundResult res, Side[] sides, List<SoundEvent>[] shots, List<SoundEvent>[] all, string family, HashSet<SoundEvent> used,
+        Func<long, bool> both, SoundConfig cfg) {
+        var tol = (long) (cfg.TolSec * 1000);
         var alone = new int[2];
         var judged = new int[2];
+        var byHit = new int[2];
         for (var side = 0; side < 2; side++) {
             var other = sides[1 - side];
             foreach (var e in shots[side]) {
@@ -146,12 +180,19 @@ internal static class SoundCompare {
 
                 // a loop of the same family on the other side covers it
                 if (all[1 - side].Any(o => o.kind == "loop" && o.t - tol <= e.t && (o.t1 == 0 || o.t1 + tol >= e.t))) continue;
+                if (HarnessHit(e, sides[side])) {
+                    byHit[side]++;
+                    continue;
+                }
+
                 judged[side]++;
                 alone[side]++;
                 res.Judged++;
             }
         }
 
+        for (var side = 0; side < 2; side++)
+            if (byHit[side] > 0) res.Notes.Add($"{family}: {byHit[side]} on the {Names[side]} only, right after a harness hit there (entities/damage): made by the test, no verdict");
         if (alone[0] + alone[1] == 0) return;
         for (var side = 0; side < 2; side++) {
             var (n, o) = (alone[side], alone[1 - side]);
