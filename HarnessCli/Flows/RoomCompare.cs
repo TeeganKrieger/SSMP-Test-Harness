@@ -11,6 +11,8 @@ public sealed record RoomDiffEntry(string Path, string Key, string? Host, string
     public string? Note { get; init; }
     /// <summary>For an object that only one game has: objects in its subtree.</summary>
     public int Objects { get; init; } = 1;
+    /// <summary>Nothing to see, hear or bump into here or below, in either game.</summary>
+    public bool Unperceived { get; init; }
 }
 
 /// <summary>One finding: an object (or "settings") with everything that differs on it and, when it differs as a whole, below it.</summary>
@@ -269,6 +271,8 @@ public static class RoomCompare {
         }
 
         var alone = new List<Lone>();
+        // spawned copies both games have, by place in the tree: instance ids of the host's (made at runtime: negative, and lower the later)
+        var spawned = new Dictionary<(string, string), List<int>>();
         // names of equal siblings are numbered in the host's order, so that the same object gets the same path in another run
         void Walk(List<Node> xs, List<Node> ys, string prefix, bool copy) {
             var pairs = Pair(xs, ys);
@@ -284,8 +288,15 @@ public static class RoomCompare {
                 var path = prefix + numbers[pair];
                 var one = x ?? y!;
                 res.Positions.TryAdd(path, (one.O.x, one.O.y));
-                if (x == null || y == null) alone.Add(new(one, x != null, path, copy));
-                else Compare(x, y, path, copy, false);
+                if (x == null || y == null) alone.Add(new(one, x != null, path, copy, prefix));
+                else {
+                    if (Spawned(x)) {
+                        if (!spawned.TryGetValue((prefix, x.Name), out var ids)) spawned[(prefix, x.Name)] = ids = new();
+                        ids.Add(x.O.id);
+                    }
+
+                    Compare(x, y, path, copy, false);
+                }
             }
         }
 
@@ -299,6 +310,7 @@ public static class RoomCompare {
             var cb = b.Changing.GetValueOrDefault(y.O.id);
             var hidden = !x.O.hier && !y.O.hier;
             var undrawn = p.GetValueOrDefault("renderer.enabled") == "false" && q.GetValueOrDefault("renderer.enabled") == "false";
+            bool? unperceived = null, bare = null;
             foreach (var key in p.Keys.Union(q.Keys).OrderBy(k => k, StringComparer.Ordinal)) {
                 var u = p.GetValueOrDefault(key);
                 var v = q.GetValueOrDefault(key);
@@ -310,7 +322,10 @@ public static class RoomCompare {
                 if (hidden) category = Rest;
                 else if (key == "active") category = ContentCategory([x, y]);
                 else if (undrawn && key.StartsWith("renderer.", StringComparison.Ordinal)) category = Rest;
-                var entry = new RoomDiffEntry(path, key, u, v, category);
+                // an FSM is judged by its own object; what switches or places the object also by everything below it
+                var whole = !key.StartsWith("fsm:", StringComparison.Ordinal);
+                var quiet = whole ? unperceived ??= !Perceived(x) && !Perceived(y) : bare ??= !Perceived(x, false) && !Perceived(y, false);
+                var entry = new RoomDiffEntry(path, key, u, v, category) { Unperceived = quiet };
                 var noise = onCopy && key.StartsWith("fsm:", StringComparison.Ordinal) ? "synced copy: its FSMs are off, the host drives it"
                     : hidden && Unseen(key) ? "looks of an object that is off in both games"
                     : key == "renderer.sprite" && OtherFrame(u, v) ? "another frame or instance of the same picture"
@@ -341,11 +356,14 @@ public static class RoomCompare {
             }
         }
 
-        foreach (var (one, onHost, path, _) in alone) {
+        foreach (var (one, onHost, path, _, prefix) in alone) {
             if ((onHost ? a : b).Transient.Contains(one.O.id)) continue;
             var category = one.O.hier ? ContentCategory([one]) : Rest;
-            var entry = new RoomDiffEntry(path, "exists", onHost ? "yes" : "no", onHost ? "no" : "yes", category) { Objects = Subtree(one).Count() };
-            var noise = !one.O.hier ? "only one game has it, switched off (a spare)"
+            var entry = new RoomDiffEntry(path, "exists", onHost ? "yes" : "no", onHost ? "no" : "yes", category) { Objects = Subtree(one).Count(), Unperceived = !Perceived(one) };
+            // an effect the host made before the other game was there: newer copies of it are in both games, only older ones are missing, and it cannot touch anybody
+            var leftover = onHost && Spawned(one) && spawned.TryGetValue((prefix, one.Name), out var both) && both.All(id => id < one.O.id) && !Subtree(one).Any(Touches);
+            var noise = leftover ? "a spawned effect from before the client entered, nothing solid or audible on it (newer ones are in both games)"
+                : !one.O.hier ? "only one game has it, switched off (a spare)"
                 : Subtree(one).All(Bare) ? "only one game has it, nothing on it to see or hear (a helper)"
                 : null;
             if (noise != null) res.Noise.Add(entry with { Note = noise });
@@ -356,7 +374,40 @@ public static class RoomCompare {
         return res;
     }
 
-    private sealed record Lone(Node Node, bool Host, string Path, bool Copy);
+    private sealed record Lone(Node Node, bool Host, string Path, bool Copy, string Prefix);
+
+    private static bool Spawned(Node n) => !n.Entity && n.O.id < 0 && n.O.n.EndsWith("(Clone)", StringComparison.Ordinal);
+
+    private static double Number(string? s, double otherwise) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : otherwise;
+
+    /// <summary>A switched-on collider or a playing sound.</summary>
+    private static bool Touches(Node n) => n.O.hier && n.O.c is { } c && c.Any(k =>
+        k.Key.StartsWith("collider", StringComparison.Ordinal) && k.Key.EndsWith(".enabled", StringComparison.Ordinal) && k.Value == "true" ||
+        k.Key.StartsWith("audio", StringComparison.Ordinal) && k.Value != "off");
+
+    /// <summary>Something here or below can be seen (drawn and not faded out, or particles), heard, or bumped into (a collider that is not a trigger).</summary>
+    private static bool Perceived(Node root, bool below = true) {
+        var fade = 1.0;
+        for (var p = root.Parent; p != null; p = p.Parent) fade *= Number(p.O.c?.GetValueOrDefault("fade.alpha"), 1);
+
+        bool Look(Node n, double alpha) {
+            if (n.O.c is { } c) {
+                alpha *= Number(c.GetValueOrDefault("fade.alpha"), 1);
+                if (n.O.hier) {
+                    if (c.GetValueOrDefault("particles") == "true") return true;
+                    // a particle renderer has neither: only its playing system counts
+                    if (c.GetValueOrDefault("renderer.enabled") == "true" && !c.ContainsKey("particles") && alpha > 0.05 && Number(c.GetValueOrDefault("renderer.alpha"), 1) > 0.05) return true;
+                    if (c.Any(k => k.Key.StartsWith("audio", StringComparison.Ordinal) && k.Value != "off")) return true;
+                    if (c.Any(k => k.Key.StartsWith("collider", StringComparison.Ordinal) && k.Key.EndsWith(".enabled", StringComparison.Ordinal) && k.Value == "true" &&
+                                   c.GetValueOrDefault(k.Key[..^".enabled".Length] + ".trigger") != "true")) return true;
+                }
+            }
+
+            return below && n.Children.Any(x => Look(x, alpha));
+        }
+
+        return Look(root, fade);
+    }
 
     private static bool Unseen(string key) => key is "position" or "scale" || key.StartsWith("renderer.", StringComparison.Ordinal) || key.StartsWith("anim.", StringComparison.Ordinal);
 
@@ -402,7 +453,11 @@ public static class RoomCompare {
             return path;
         }
 
-        var found = entries.GroupBy(e => Owner(e.Path)).Select(g => {
+        // what an intro left behind is one line, as long as nothing of it can be seen, heard or bumped into on either side
+        bool Leftover(RoomDiffEntry e) => e.Unperceived && e.Path != "settings" && IntroPath.IsMatch(e.Path);
+        var intro = entries.Where(Leftover).OrderBy(e => e.Path, StringComparer.Ordinal).ToList();
+
+        var found = entries.Where(e => !Leftover(e)).GroupBy(e => Owner(e.Path)).Select(g => {
             var at = res.Positions.GetValueOrDefault(g.Key);
             var diffs = g.OrderBy(e => e.Path == g.Key ? 0 : 1).ThenBy(e => e.Category).ToList();
             return new RoomFinding(g.Key, g.Min(e => e.Category), diffs) { X = at.x, Y = at.y };
@@ -416,8 +471,12 @@ public static class RoomCompare {
             found.Add(first with { Path = g.Key.Item1, Count = g.Count() });
         }
 
+        if (intro.Count > 0) found.Add(new RoomFinding(IntroLeftovers, Rest, intro));
         return found.OrderBy(f => f.Category).ThenByDescending(f => f.Diffs.Sum(d => d.Objects) * f.Count).ThenBy(f => f.Path, StringComparer.Ordinal).ToList();
     }
+
+    public const string IntroLeftovers = "intro leftovers";
+    private static readonly System.Text.RegularExpressions.Regex IntroPath = new("intro|title|emerge", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private static string Strip(string path) => path.EndsWith(']') && path.LastIndexOf('[') is var i && i > 0 ? path[..i] : path;
 }

@@ -86,6 +86,10 @@ internal static class RoomDiffSelfTest {
         Baseline();
         Noise();
         Files();
+        Spawned();
+        Intro();
+        Engaging();
+        Batch();
         return _failures;
     }
 
@@ -182,6 +186,107 @@ internal static class RoomDiffSelfTest {
         Action<RoomSnapshot> Joint(bool under) => s => Add("Joint", 7, true, under ? s.objects.FindIndex(o => o.n == "Gate") : -1, ("renderer.enabled", "true"))(s);
         var hung = With(Joint(true), Joint(false));
         Check(hung.Findings.All(f => !f.Path.Contains("Joint")), "room-diff: the same object hung elsewhere at the same place is one object: " + Show(hung.Findings));
+    }
+
+    private static void Spawned() {
+        // the fight throws the same short-lived effect again and again: copies made at runtime have falling negative ids
+        static Action<RoomSnapshot> Effects(int[] ids, double[] xs, string collider = "false", string name = "Tendrils(Clone)") => s => {
+            for (var i = 0; i < ids.Length; i++) {
+                s.objects.Add(new RoomObject { id = ids[i], p = -1, n = name, self = true, hier = true, x = xs[i], y = 2, lx = xs[i], ly = 2, c = new() { ["renderer.enabled"] = "true" } });
+                s.objects.Add(new RoomObject { id = ids[i] - 1, p = s.objects.Count - 1, n = "damager", self = true, hier = true, x = xs[i], y = 2, c = new() { ["collider0:PolygonCollider2D.enabled"] = collider } });
+            }
+        };
+        RoomResult With(Action<RoomSnapshot> host, Action<RoomSnapshot> client) => Run(new Room { Edit = host }, new Room { Edit = client });
+
+        var newer = Effects(new[] { -300, -400 }, new[] { 30.0, 40.0 });
+        var r = With(Effects(new[] { -100, -300, -400 }, new[] { 20.0, 30, 40 }), newer);
+        Check(r.Findings.All(f => !f.Path.StartsWith("Tendrils")) && r.Noise.Any(n => n.Path.StartsWith("Tendrils") && n.Note!.Contains("before the client entered")),
+            "room-diff noise: a spawned effect older than every one both games have, nothing solid on it: " + Show(r.Findings));
+        r = With(Effects(new[] { -300, -400, -500 }, new[] { 30.0, 40, 50 }), newer);
+        Check(r.Findings.Any(f => f.Path.StartsWith("Tendrils")), "room-diff: a newer effect that only the host has stays");
+        r = With(Effects(new[] { -100, -300, -400 }, new[] { 20.0, 30, 40 }, "true"), Effects(new[] { -300, -400 }, new[] { 30.0, 40 }, "true"));
+        Check(r.Findings.Any(f => f.Path.StartsWith("Tendrils")), "room-diff: an older spawned object that can still hit stays: " + Show(r.Findings));
+        r = With(Effects(new[] { -100 }, new[] { 20.0 }), _ => { });
+        Check(r.Findings.Any(f => f.Path.StartsWith("Tendrils")), "room-diff: a spawned object the client has none of at all stays");
+    }
+
+    private static void Intro() {
+        static Action<RoomSnapshot> Objects(string state, string antic, string alpha, string solid) => s => {
+            void Add(string name, int parent, double x, params (string, string)[] props) =>
+                s.objects.Add(new RoomObject { id = 9000 + s.objects.Count, p = parent, n = name, self = true, hier = true, x = x, y = 2, lx = x, ly = 2, c = props.ToDictionary(p => p.Item1, p => p.Item2) });
+            Add("Intro Control", -1, 1, ("fsm:Control.enabled", "true"), ("fsm:Control.state", state), ("collider0:BoxCollider2D.enabled", state == "Wait" ? "true" : "false"),
+                ("collider0:BoxCollider2D.trigger", "true"));
+            Add("Lost_Lace_appear_emerge", -1, 5);
+            Add("splash", s.objects.Count - 1, 5, ("particles", antic), ("renderer.enabled", "true"));
+            Add("Boss Title", -1, 9, ("renderer.enabled", "true"), ("renderer.alpha", alpha), ("anim.state", alpha == "0" ? "1" : "2"));
+            Add("Title Wall", -1, 13, ("collider0:BoxCollider2D.enabled", solid), ("collider0:BoxCollider2D.trigger", "false"));
+        };
+        var r = Run(new Room { Edit = Objects("Done", "false", "0", "false") }, new Room { Edit = Objects("Wait", "false", "0", "false") });
+        Check(r.Findings.Count(f => f.Path == RoomCompare.IntroLeftovers) == 1 && r.Findings.All(f => !f.Path.StartsWith("Intro") && !f.Path.StartsWith("Lost_Lace_appear")),
+            "room-diff: what an intro left behind and nobody can see, hear or bump into is one line: " + Show(r.Findings));
+        r = Run(new Room { Edit = Objects("Done", "false", "0", "false") }, new Room { Edit = Objects("Done", "true", "1", "true") });
+        Check(r.Findings.All(f => f.Path != RoomCompare.IntroLeftovers) && new[] { "Lost_Lace_appear_emerge", "Boss Title", "Title Wall" }.All(p => r.Findings.Any(f => f.Path.StartsWith(p))),
+            "room-diff: an intro object that is visible or solid on one side keeps its own line: " + Show(r.Findings));
+    }
+
+    private static void Engaging() {
+        static JsonArray Fsms(string state) => new(new JsonObject { ["path"] = "Boss Scene/Wisp Pyre Effigy", ["fsmName"] = "Summon Control", ["activeState"] = state, ["active"] = true, ["enabled"] = true });
+        Check(Engage.RunningControl(Fsms("Close Gates"), "Wisp Pyre Effigy") != null && Engage.RunningControl(Fsms("Dormant"), "Wisp Pyre Effigy") == null &&
+              Engage.RunningControl(Fsms("Close Gates"), "Lace Boss1") == null, "engage: a boss without a health object of its name is judged by its own Control FSM");
+        Check(EntityLive.IsEntityNamed("Wisp Pyre Effigy(Clone)", "FatherOfTheFlame", "Wisp Pyre Effigy") && EntityLive.IsEntityNamed("Effigy", "FatherOfTheFlame", "Father Of The Flame") &&
+              !EntityLive.IsEntityNamed("Core", "WispPyreLantern", "Wisp Pyre Effigy"), "entities: a synced entity is found by its object name or type");
+    }
+
+    private static void Batch() {
+        // the shipped table, not a driver's override of it
+        var overrides = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");
+        Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", Path.Combine(Path.GetTempPath(), "harness-none"));
+        var known = RoomDiff.AllBosses();
+        Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", overrides);
+        var father = LateBatch.Select(known, "fatheroftheflame", new())[0];
+        var vars = RoomDiff.BossVars(father.boss);
+        Check(father.skip == null && vars["scene"] == "Belltown_08" && vars["gate"] == "right1" && vars["enterX"] == "85" && vars["enterY"] == "12" && vars["enterWalk"] == "-25" &&
+              vars["serverReset"] == "true" && vars["defeatedFlag"] == "defeatedWispPyreEffigy", "late-batch: Father of the Flame is a known boss");
+        var all = LateBatch.Select(known, "all", new());
+        Check(all.Count == known.Count && all.Any(x => x.skip != null) && all.Count(x => x.skip == null) > 30, "late-batch: 'all' is every boss, those that cannot run with the reason");
+        var undo = LateBatch.RestoreVars(vars, "b");
+        Check(undo["otherInstance"] == "b" && undo["defeatedFlag"] == "defeatedWispPyreEffigy" && undo["restoreFromSnapshot"] == "true", "late-batch: boss-restore gets the other game and the flag");
+
+        var dir = Path.Combine(Path.GetTempPath(), "harness-latebatch-" + Guid.NewGuid().ToString("N")[..8]);
+        try {
+            var bosses = new[] { "a", "b", "c", "d" }.Select(id => (new JsonObject { ["id"] = id }, id == "d" ? "no scene" : null)).ToList();
+            var calls = new List<string>();
+            var restoreWorks = false;
+            Task<RoomDiff.LateOutcome> One(JsonObject b) {
+                var id = b["id"]!.ToString();
+                calls.Add("run " + id);
+                if (id == "a") throw new CliError("no start");
+                return Task.FromResult(new RoomDiff.LateOutcome(id == "c" ? "fight not started (run 1)" : "ok", 1, 2));
+            }
+
+            Task<bool> Back(JsonObject b) {
+                calls.Add("restore " + b["id"]);
+                return Task.FromResult(b["id"]!.ToString() != "b" || restoreWorks);
+            }
+
+            List<LateBatch.Row> Go(bool retry = false) {
+                calls.Clear();
+                return LateBatch.Run(bosses, dir, retry, One, Back).GetAwaiter().GetResult();
+            }
+
+            var rows = Go();
+            Check(string.Join(",", calls) == "run a,restore a,run b,restore b" && rows.Count == 2 && rows[0].Result.StartsWith("error") && !rows[1].Restored,
+                "late-batch: goes on after a failed start and stops at a boss that cannot be put back: " + string.Join(",", calls));
+            restoreWorks = true;
+            rows = Go();
+            Check(string.Join(",", calls) == "restore b,run a,restore a,run c,restore c" && rows.Count == 4 && rows.All(r => r.Restored) && rows.Single(r => r.Boss == "d").Result.StartsWith("skipped"),
+                "late-batch resume: first puts back, then the errors and the rest: " + string.Join(",", calls));
+            Go(retry: true);
+            Check(string.Join(",", calls) == "run a,restore a,run c,restore c", "late-batch --retry-failed: " + string.Join(",", calls));
+            Check(File.ReadAllText(Path.Combine(dir, "summary.md")).Contains("| b | 1 | 2 | ok |"), "late-batch: the summary table");
+        } finally {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 
     private static void Files() {

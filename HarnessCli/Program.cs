@@ -86,6 +86,8 @@ public static class Program {
               Compare the complete state of the room in two games: what a player who entered late is missing.
           harness late-entry --host INSTANCE --client INSTANCE --boss NAME [--after 15] [--admin INSTANCE] [--var k=v]...
               Boss fight with both from the start (baseline), then with the client entering late, room-diff in both.
+          harness late-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed]
+              late-entry per boss with boss-restore after each, one summary table; the same --out again goes on where it stopped.
           harness selftest
               Check the Unity-free logic shared with the plugin (UI row labels, map geometry, ASCII grid).
           harness token [--regenerate]
@@ -130,6 +132,7 @@ public static class Program {
                 "visual-check" => await Flows.VisualCheck.Command(args),
                 "room-diff" => await Flows.RoomDiff.Command(args),
                 "late-entry" => await Flows.RoomDiff.LateEntry(args),
+                "late-batch" => await Flows.LateBatch.Command(args),
                 "watch-mark" => Flows.WatchSync.MarkCommand(args),
                 "selftest" => SelfTest.Run(),
                 "saves" => await Saves(args),
