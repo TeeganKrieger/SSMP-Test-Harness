@@ -105,9 +105,54 @@ internal static class BaselineSelfTest {
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
+        Bystanders();
         Stopping();
         Doors();
         return _failures;
+    }
+
+    /// <summary>What three fight batches stopped on (2026-12-23): fields of no boss that do not stay.</summary>
+    private static void Bystanders() {
+        var dir = Path.Combine(Path.GetTempPath(), "harness-bystanders-" + Guid.NewGuid().ToString("N")[..8]);
+        try {
+            var world = new Fake();
+            foreach (var g in world.Games.Values) {
+                g.Pd["skullKingWillInvade"] = true;
+                g.Pd["LastSetFieldName"] = "visitedStage";
+                g.Pd["visitedStage"] = true;
+                g.Pd["wokeGreyWarrior"] = false;
+            }
+
+            var bosses = new List<Dictionary<string, string>> { new() { ["scene"] = "Tut_03", ["resetId"] = "Battle Scene", ["defeatedFlag"] = "defeatedMossMother" } };
+            var text = new StringWriter();
+            var baseline = BatchBaseline.Open(world, "a", "b", "a", "Bay_01", dir, bosses, text).GetAwaiter().GetResult();
+            baseline.Protect([new JsonObject { ["scene"] = "Tut_03", ["encounteredFlags"] = new JsonArray("wokeGreyWarrior") }]);
+            bool Restore() => baseline.Restore(text, 0).GetAwaiter().GetResult();
+
+            world.Games["b"].Pd["LastSetFieldName"] = "collectedGiantGullRemains";
+            Check(Restore() && world.Sets.Count == 0, "bystanders: LastSetFieldName is not compared");
+
+            world.StickyPd.Add(("b", "skullKingWillInvade", false));
+            world.Games["b"].Pd["skullKingWillInvade"] = false;
+            Check(Restore() && world.Loads.Count == 0 && baseline.Drain().Any(x => x.StartsWith("remark, does not stay") && x.Contains("skullKingWillInvade")),
+                "bystanders: a field the game sets by itself is a remark with its reason, no second room");
+
+            world.StickyPd.Add(("b", "visitedStage", false));
+            world.Games["b"].Pd["visitedStage"] = false;
+            Check(Restore() && world.Loads.Count == 2 && baseline.Drain().Any(x => x.StartsWith("remark, not put back") && x.Contains("visitedStage")),
+                "bystanders: a field of no boss is set once more and then only remarked on");
+
+            var final = baseline.Final(text).GetAwaiter().GetResult();
+            Check(final.Count == 2 && final.Any(x => x.Contains("visitedStage")) && final.Any(x => x.Contains("skullKingWillInvade")) &&
+                  File.ReadAllLines(Path.Combine(dir, "final-putback.txt")).Length == 2, "bystanders: the final put-back names all that differs: " + final.Count);
+
+            world.StickyPd.Add(("b", "wokeGreyWarrior", true));
+            world.Games["b"].Pd["wokeGreyWarrior"] = true;
+            text.GetStringBuilder().Clear();
+            Check(!Restore() && text.ToString().Contains("CANNOT PUT BACK") && text.ToString().Contains("b: PlayerData wokeGreyWarrior"), "bystanders: a boss's own flag that stays still stops");
+        } finally {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 
     private static void Stopping() {
@@ -167,6 +212,8 @@ internal static class BaselineSelfTest {
         /// <summary>Values the game sets again after that many writes of them.</summary>
         public readonly List<(string instance, string key, int times)> Sticky = new();
         public readonly List<string> Loads = new();
+        /// <summary>PlayerData that stays at this value whatever is written.</summary>
+        public readonly List<(string instance, string name, bool value)> StickyPd = new();
         private readonly List<JsonObject> _events = new();
 
         private static JsonObject Ok(JsonNode result) => new() { ["ok"] = true, ["result"] = result };
@@ -197,7 +244,10 @@ internal static class BaselineSelfTest {
                     result = new JsonObject { ["lists"] = lists };
                     break;
                 case "playerdata/set":
-                    foreach (var (k, v) in args!["values"]!.AsObject()) g.Pd[k] = v?.DeepClone();
+                    foreach (var (k, v) in args!["values"]!.AsObject()) {
+                        var held = StickyPd.FindIndex(s => s.instance == instance && s.name == k);
+                        g.Pd[k] = held < 0 ? v?.DeepClone() : JsonValue.Create(StickyPd[held].value);
+                    }
                     break;
                 case "scenedata/set":
                     foreach (var (k, v) in args!["values"]!.AsObject()) {

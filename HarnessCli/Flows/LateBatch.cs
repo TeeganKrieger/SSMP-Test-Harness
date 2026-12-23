@@ -62,12 +62,16 @@ internal static class LateBatch {
         var baseline = await BatchBaseline.Open(backend, host, client, extra.GetValueOrDefault("admin", host), staging, dir,
             bosses.Where(x => x.skip == null).Select(x => Vars(x.boss)).ToList(), Console.Out);
 
+        baseline.Protect(bosses.Where(x => x.skip == null).Select(x => x.boss));
+
         // out of the arena first (a scene writes its saved data when it is left), then every changed value back, then whatever still differs from the baseline
         async Task<bool> Restore(JsonObject boss) => await PutBack(backend, host, client, Vars(boss), staging, Console.Out) & await baseline.Restore(Console.Out);
 
         var ledger = BossLedger.From(a);
         var rows = await Run(bosses, dir, a.Flag("retry-failed"), transport.Retrying(RunOne, Restore), boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)),
             ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))), baseline.Drain);
+        var final = await baseline.Final(Console.Out);
+        File.AppendAllText(Path.Combine(dir, "summary.md"), "\n## Final put-back\n\n" + string.Concat(final.Select(l => $"- {Hx.Md(l)}\n")));
         Console.WriteLine();
         Console.Write(Table(rows));
         Console.WriteLine($"late-batch: {Path.Combine(dir, "summary.md")}");

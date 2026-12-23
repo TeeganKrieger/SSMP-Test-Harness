@@ -882,7 +882,11 @@ for `late-batch` too. A softlock found by the exit step makes that kill `broken`
 
 **Baseline (both batches).** Before the first boss the state of both games (PlayerData, SceneData items, quests, the named lists: collectables, relics, tools, journal) and the server's
 values of the listed bosses go to `<out>/baseline.json`. After every `boss-restore` it is read again; what differs is put back and listed as `restored extra` (summary json and
-summary.md), and a value that cannot be put back ends the batch. Left out: position, bench, clocks, geo, health and silk in hand, the staging scene's items. Not covered: PlayerData
+summary.md). What does not stay is tried once more with both games in another room. What differs even then ends the batch only when it matters for a boss of the batch: its
+defeat, encounter, reward and required flags, story bundle flags, anything that reads as progress (defeated, encountered, killed, has*, act*), the items of its room, quests,
+named lists and the server's values. Anything else is a remark under "Restored extra" and the next steps run; so are the fields the game sets by itself
+(`BatchBaseline.SelfSetting`, now `skullKingWillInvade`), with the reason. At the end of the run everything that differs from the baseline, remarked or left values
+included, is listed under "Final put-back" in summary.md and in `<out>/final-putback.txt`. Left out: `LastSetFieldName`, position, bench, clocks, geo, health and silk in hand, the staging scene's items. Not covered: PlayerData
 lists without names (visited rooms and the like), a new persistent number, the server's values of keys no listed boss declares and that did not change in a game. The named
 lists need a plugin with `playerdata/named`; with an older one they are skipped with a warning.
 
