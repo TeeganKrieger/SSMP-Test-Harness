@@ -33,7 +33,7 @@ public sealed class ManualSession {
 
     // Pure parts (selftested) ------------------------------------------------------------------------------------------------------
 
-    /// <summary>Null = fine. Host and client must differ, slots 1..6 (5/6 hidden test slots) and different, slot 1 only with allowSlot1.</summary>
+    /// <summary>Null = fine. Host and client must differ, slots 1..8 (5..8 hidden test slots) and different, slot 1 only with allowSlot1.</summary>
     public static string? Validate(string host, string client, int hostSlot, int clientSlot, bool allowSlot1) {
         if (host.Length == 0 || client.Length == 0) return "host and client instance names are required";
         if (string.Equals(host, client, StringComparison.OrdinalIgnoreCase)) return "host and client must be two different instances";

@@ -8,7 +8,7 @@
 // After connecting: join_slot_selected (slot, source argument|setting) and world_overlay_applied (the host's world
 // laid over the own save). {joinNewGame}=true: the slot is empty, a new game starts (get-controllable); false: an
 // existing save is continued (stand-up only). Slots 2-4 of the multiplayer save folder hold copies of real saves.
-// {slot}=5 or 6 (hidden test slots): SSMP's /joinslot stops at 4, so /joinslot ask is run instead and the harness picks
+// {slot}=5..8 (hidden test slots): SSMP's /joinslot stops at 4, so /joinslot ask is run instead and the harness picks
 // the slot when SSMP shows its selection (join_slot_selected source=ui; needs SSMP_JOIN_SLOT / --ssmp-join-slot unset).
 {
   "name": "join",

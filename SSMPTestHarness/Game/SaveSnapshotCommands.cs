@@ -22,7 +22,7 @@ namespace SSMPTestHarness.Game;
 /// Safety, all enforced here (no override flag, no arg can widen them):
 /// * only SSMP's multiplayer save folder (`&lt;default save dir&gt;/ssmp`) is read or written: refused when SSMP cannot resolve it, when it is not the `ssmp` subfolder of the default
 ///   save folder or equals / contains it (the save/read pattern); the snapshot folder must lie outside both save folders;
-/// * restore only at the main menu, not connected / hosting, no save running, only for the slots named in the call (required, 1..4, hidden 5/6 while the multiplayer folder is active, no default), only slots the snapshot holds;
+/// * restore only at the main menu, not connected / hosting, no save running, only for the slots named in the call (required, 1..4, hidden 5..8 while the multiplayer folder is active, no default), only slots the snapshot holds;
 /// * before anything is overwritten the current files of those slots are copied to a pre-restore backup (itself a normal snapshot named pre-restore-STAMP-NAME);
 ///   writes go to a temp file next to the target (hash-checked) and are swapped in with File.Replace / File.Move, then hash-checked again;
 /// * a snapshot is never deleted or overwritten: an existing name is refused (replace=true moves the old one to replaced/ instead); the temp folder of a failed snapshot is the only thing removed;
@@ -39,20 +39,20 @@ internal sealed class SaveSnapshotCommands {
     public void Register(CommandDispatcher d) {
         d.Register("save/snapshot",
             "Copy the multiplayer slot files byte for byte to a snapshot folder outside the save folders (user{N}.dat, its .bak backups, version backups and Restore_Points{N}), sha256 checked before and after. " +
-            "Args: name (required; letters, digits . _ -), slots? ([1..4], hidden 5/6 while the multiplayer folder is active (ssmp/open-menu); default: every slot that has a user{N}.dat), replace=false (an existing name is refused; replace=true moves the old snapshot to replaced/, nothing is ever deleted). " +
+            "Args: name (required; letters, digits . _ -), slots? ([1..4], hidden 5..8 while the multiplayer folder is active (ssmp/open-menu); default: every slot that has a user{N}.dat), replace=false (an existing name is refused; replace=true moves the old snapshot to replaced/, nothing is ever deleted). " +
             "Only SSMP's multiplayer save folder is read (refused when it cannot be resolved or equals the default folder). Works in game too (the game replaces slot files atomically). " +
             "Result: name, dir, slots {N: [{path, size, sha256, sha256Copy, sourceUnchanged}]}, emptySlots, files, bytes. Snapshot folder: config Saves.SnapshotDirectory / env SSMP_HARNESS_SNAPSHOT_DIR, default %LOCALAPPDATA%/ssmp-harness/save-snapshots.",
             Snapshot);
         d.Register("save/restore-snapshot",
-            "Put a snapshot's slot files back (byte for byte). Args: name (required), slots (REQUIRED list, e.g. [3,4]; slot 0 and anything outside 1..4 refused (hidden slots 5/6 only while the multiplayer folder is active); only the slots named are touched; each source slot must exist in the snapshot). " +
-            "fromSlots? (one per entry of slots, same order): take slots[i] from the snapshot's slot fromSlots[i], renaming the files; a different source is allowed for targets 5/6 only, e.g. slots=[5,6] fromSlots=[3,4]. " +
+            "Put a snapshot's slot files back (byte for byte). Args: name (required), slots (REQUIRED list, e.g. [3,4]; slot 0 and anything outside 1..4 refused (hidden slots 5..8 only while the multiplayer folder is active); only the slots named are touched; each source slot must exist in the snapshot). " +
+            "fromSlots? (one per entry of slots, same order): take slots[i] from the snapshot's slot fromSlots[i], renaming the files; a different source is allowed for targets 5..8 only, e.g. slots=[5,6] fromSlots=[3,4]. " +
             "moveExtra=true (the restore after save/empty-slot or after a new game in the slot): files of the slot that the snapshot does not contain are MOVED to replaced/extra-STAMP-NAME (never deleted), and a slot the snapshot recorded as empty is accepted (its files are moved away). " +
             "Only at the main menu while not connected / hosting and with no save running. Before overwriting, the current files of those slots are copied to a pre-restore backup (a normal snapshot named pre-restore-STAMP-NAME, in the result); " +
             "files are written atomically (temp + replace) and sha256-verified before and after; files of the slot that the snapshot does not contain stay in place (leftInPlace). dryRun=true checks everything and writes nothing. " +
             "Only SSMP's multiplayer save folder is written, never the default folder; no override. Result: name, slots, backup, files [{path, sha256Snapshot, sha256Before, sha256After, ok}], leftInPlace, verified.",
             Restore);
         d.Register("save/empty-slot",
-            "Make multiplayer slots EMPTY so a new game can start in them, without deleting anything. Args: slots (REQUIRED list, e.g. [3,4]; 1..4, hidden 5/6 while the multiplayer folder is active), allowSlot1=false (slot 1 holds a copy of the 100% save: refused unless allowSlot1=true is given explicitly). " +
+            "Make multiplayer slots EMPTY so a new game can start in them, without deleting anything. Args: slots (REQUIRED list, e.g. [3,4]; 1..4, hidden 5..8 while the multiplayer folder is active), allowSlot1=false (slot 1 holds a copy of the 100% save: refused unless allowSlot1=true is given explicitly). " +
             "Only at the main menu while not connected / hosting and with no save running. Order: (1) a verified snapshot of those slots (pre-empty-STAMP-slotsN, in the result; sha256 checked before and after), " +
             "(2) the slot files (user{N}.dat, .bak, version backups, Restore_Points{N}/) are MOVED, sha256 checked, to replaced/emptied-STAMP-slotsN/files (the primary user{N}.dat last). Only SSMP's multiplayer folder is touched, never the default folder, shared.dat or SSMP's settings. " +
             "save/restore-snapshot name=<snapshot> slots=... moveExtra=true brings it all back byte for byte. dryRun=true lists what would be moved. Result: snapshot, movedTo, slots {N: [{path, sha256}]}, emptiedSlots, alreadyEmpty.",
