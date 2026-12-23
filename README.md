@@ -849,8 +849,15 @@ Per boss, with `boss-restore` between the fights; options, resume (`--out` again
 | death | each player killed through `TakeDamage`, respawns, is brought back: same boss and health, control, health display, camera, doors |
 | takeover | the scene host loads the staging scene: the other game runs the boss, no reset, not frozen for 24 s, traffic; then back: one boss, same health |
 | killhost / killclient | the kill flow by that player, then what both games show: dead, doors, control, corpses, defeat flag |
+| exithost / exitclient | after that kill both players leave by a normal exit (`hero/goto gate=`, or the ending takes them out) within 60 s; else FAIL "stuck" with position, control, shut gates and `stuck-*.jpg`, then freed by a scene load. NOT TESTED when the only way out is up |
 | room | leave and re-enter: no boss, no shut doors (only when the defeat flag is set) |
 | reward | defeat flag on both; `rewardFlags` of bosses.json when a boss has them (none has yet) |
+
+**Gates, arena, stopping.** A scene is entered by a gate it has: `bosses.json` names one, the real list is read from the loaded scene (`scene/map`), a side gate wins over a top or
+missing one, and a load that failed is not repeated with the same gate (`/unstick` first). A step counts only when both players stand inside the arena; an impossible box (the boss
+waiting above the ceiling) is refused and the battle gates are used. With `all`, bosses with an open softlock (crustking, nyleth, karmelita-memory, widow) are skipped; named, they run.
+Ctrl+C or kill puts the running boss back before quitting (a second Ctrl+C quits at once); after a hard kill the next run with the same `--out` does it first (`open-restore.json`),
+for `late-batch` too. A softlock found by the exit step makes that kill `broken` in the ledger.
 
 **Not covered:** what a player sees or hears (attack animations, effects, sounds, music, a death animation), a title drawn by the HUD only, kills by real nail swings (hits are
 `entities/damage`), health scaling being the right number, partners of a two-body boss outside the kill, the mod's Spectate / Respawn outside death modes (death step: normal mode).

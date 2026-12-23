@@ -30,6 +30,10 @@ internal static class FightSelfTest {
         Plan();
         Ledger();
         Retry();
+        Gates();
+        ArenaBox();
+        Leaving();
+        Stopping();
         return _failures;
     }
 
@@ -174,6 +178,97 @@ internal static class FightSelfTest {
         runs = restores = 0;
         result = watch.Once(() => Run(false), r => r == "ok", Back).GetAwaiter().GetResult();
         Check(result == "error" && runs == 1 && restores == 0, "batch: a bad result without a transport error is not tried again");
+    }
+
+    /// <summary>Replays of the first real run (mossmother, 2026-12-22).</summary>
+    private static void Gates() {
+        // Tut_03 as recorded: no left1 (the game took top1, and the joining client fell through into Bonetown)
+        var tut = new List<SceneGates.Gate> { new("door2", 10, 17, true, true), new("top1", 28, 31, false, false), new("right1", 122.5, 4, false, false), new("door1", 28, 17, true, false) };
+        var none = new HashSet<string>();
+        Check(SceneGates.Choose(tut, "left1", none) == "right1" && SceneGates.Choose(tut, "top1", none) == "right1", "gates: a side gate is taken over a missing or a top gate");
+        Check(SceneGates.Choose(tut, "right1", new HashSet<string> { "right1" }) == "door1" && SceneGates.Choose(tut, "right1", new HashSet<string> { "right1", "door1" }) == "top1" &&
+              SceneGates.Choose(tut, "right1", new HashSet<string> { "right1", "door1", "top1" }) == null && SceneGates.Choose([], "left1", new HashSet<string> { "left1" }) == null,
+            "gates: a failed load is never repeated with the same gate");
+        Check(SceneGates.Choose(tut, "top1", none, new HashSet<string> { "right1" }) == "right1", "gates: a side gate without floor is still before a top gate");
+
+        var overrides = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");
+        Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", Path.Combine(Path.GetTempPath(), "harness-none"));
+        try {
+            // scenes where the census (data of 2026-12-19) saw "Couldn't find transition point left1"
+            string[] noLeft = ["Tut_03", "Bone_01", "Bone_Steel_Servant", "Bonegrave", "Memory_Ant_Queen", "Shellwood_22", "Peak_07", "Belltown_08", "Belltown_Shrine",
+                "Bellway_Centipede_Arena", "Coral_33", "Coral_39", "Crawl_10", "Song_Tower_01", "Room_CrowCourt_02", "Ward_02", "Abyss_02b", "Abyss_Cocoon", "Cradle_03",
+                "Bay_Island_Basement", "Bay_Island_Pillars", "Bay_Treasure_Island"];
+            var known = RoomDiff.AllBosses();
+            var wrong = known.Where(b => noLeft.Contains(b["scene"]?.ToString()) && b["gate"]?.ToString() == "left1").Select(b => b["id"]!.ToString()).ToList();
+            Check(wrong.Count == 0, "gates: no boss is loaded by a gate its scene lacks " + string.Join(",", wrong));
+            var all = FightBatch.Select(known, "all", new()).ToDictionary(x => x.boss["id"]!.ToString(), x => x.skip);
+            Check(FightBatch.Softlocks.Keys.All(k => all.ContainsKey(k) && all[k] != null) && FightBatch.Select(known, "widow", new())[0].skip == null,
+                "fight: bosses with an open softlock are left out of 'all', not out of an explicit list");
+        } finally {
+            Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", overrides);
+        }
+    }
+
+    private static void ArenaBox() {
+        // the boss waits above the ceiling (54.8,99) of a 126 x 35 scene: the log had "arena x 40.4..69.2 y 90.9..35"
+        Arena.HeroState Hero(string n, double x) => new(n, "Tut_03", x, 17.6, true, new Arena.Rect(x - 14.4, x + 14.4, 10, 26), [], [], null, [], 126, 35);
+        var heroes = new[] { Hero("a", 37.2), Hero("b", 28) };
+        var waiting = new Arena.BossState(54.8, 99, true, false);
+        var data = new Arena.Data(null, null, null, null);
+        Check(Arena.ArenaRectOf(data, waiting, heroes) == null, "arena: a box that cannot exist is refused");
+        var gates = Arena.ReadGates(JsonNode.Parse("""
+            {"battleScenes":[{"gates":[{"path":"Battle Gate Mossbone","x":69.98,"y":18.42},{"path":"Battle Gate Mossbone (1)","x":44.1,"y":18.42}]}],
+             "gates":[{"path":"Some Door Gate","x":54,"y":18}]}
+            """));
+        var arena = Arena.ArenaRectOf(data, waiting, heroes, gates);
+        Check(gates.Count == 2 && arena != null && arena.Rect.MinY < arena.Rect.MaxY && arena.Rect.Contains(55, 17.6) && !arena.Rect.Contains(37.2, 17.6) && !arena.BossIsRef &&
+              Arena.Candidates(arena, -1).All(c => c.X is > 44.1 and < 69.98), "arena: the box between the gates, heroes at x 37 and 28 are outside it");
+        Check(Arena.ArenaRectOf(data, new(54.8, 20, true, false), heroes) is { } seen && seen.Rect.Contains(54.8, 20), "arena: around the boss once it is in the room");
+    }
+
+    private static void Leaving() {
+        Leaver Out(string n, bool placed = false) => new(n, true, "walked out through right1", placed, 0, 0, true, [], false);
+        Leaver In(string n, bool control = true, string[]? shut = null, bool onlyUp = false) => new(n, false, "", false, 50, 17.6, control, shut ?? None, onlyUp);
+        var widow = Exit(Out("a"), In("b", shut: ["Gate"]));
+        Check(Exit(Out("a"), Out("b")) is { Status: Pass, Partial: false } && Exit(Out("a"), Out("b", true)).Partial && widow.Status == Fail && widow.Note.Contains("stuck: b") &&
+              widow.Note.Contains("Gate") && widow.Note.Contains("(50,17.6)"), "leave: a player behind shut gates is stuck, with position and gates");
+        Check(Exit(Out("a"), In("b")).Status == Fail && Exit(In("a", false), In("b", false)).Status == Fail && Exit(In("a", onlyUp: true), In("b", onlyUp: true)).Status == NotTested,
+            "leave: stranded in a memory arena fails; a room with its way out above is not tested");
+        var row = new FightBatch.Row { Boss = "x", Steps = new() { ["killhost"] = Ok("dead on both"), ["exithost"] = Bad("stuck: b could not leave"), ["killclient"] = Ok("dead"), ["exitclient"] = Ok("out") } };
+        Check(string.Join(",", FightBatch.LedgerEntries(row, "/tmp/x").Select(l => $"{l.Check}={l.Status}")) == "killhost=broken,killclient=ok", "leave: a stuck player makes that kill broken in the ledger");
+    }
+
+    private static void Stopping() {
+        var dir = Path.Combine(Path.GetTempPath(), "harness-stop-" + Guid.NewGuid().ToString("N")[..8]);
+        var bosses = new List<(JsonObject, string?)> { (new JsonObject { ["id"] = "one" }, null), (new JsonObject { ["id"] = "two" }, null) };
+        var put = new List<string>();
+        var ran = new List<string>();
+        using var cancel = new CancellationTokenSource();
+        var outer = FlowContext.Ct;
+        FlowContext.Ct = cancel.Token;
+        try {
+            var rows = Batch<FightBatch.Row>.Run(bosses, dir, "summary.json", false, async (b, _) => {
+                ran.Add(b["id"]!.ToString());
+                cancel.Cancel();
+                await Task.Delay(5000, FlowContext.Ct);
+            }, b => {
+                put.Add(b["id"]!.ToString());
+                return Task.FromResult(true);
+            }, _ => "").GetAwaiter().GetResult();
+            Check(string.Join(",", ran) == "one" && string.Join(",", put) == "one" && rows.Single().Restored && !File.Exists(Path.Combine(dir, Batch<FightBatch.Row>.OpenRestore)),
+                "batch: stopped by cancel: the running boss is put back, the next one is not started");
+            FlowContext.Ct = outer;
+            File.WriteAllText(Path.Combine(dir, Batch<FightBatch.Row>.OpenRestore), """{"id":"gone"}""");
+            put.Clear();
+            Batch<FightBatch.Row>.Run([], dir, "summary.json", false, (_, _) => Task.CompletedTask, b => {
+                put.Add(b["id"]!.ToString());
+                return Task.FromResult(true);
+            }, _ => "").GetAwaiter().GetResult();
+            Check(string.Join(",", put) == "gone" && !File.Exists(Path.Combine(dir, Batch<FightBatch.Row>.OpenRestore)), "batch: a boss left open by a killed run is put back first");
+        } finally {
+            FlowContext.Ct = outer;
+            Directory.Delete(dir, true);
+        }
     }
 
     private sealed class Failing : HarnessCli.Client.IHarnessBackend {

@@ -16,7 +16,18 @@ internal static class FightBatch {
                                  "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]]";
     private const int Damaging = 5, DamageWindowMs = 30000;
 
-    internal static readonly string[] Columns = ["start", "fight", "damage", "death", "takeover", "killhost", "killclient", "room", "reward"];
+    internal static readonly string[] Columns = ["start", "fight", "damage", "death", "takeover", "killhost", "exithost", "killclient", "exitclient", "room", "reward"];
+
+    /// <summary>Left out of "all" while their softlocks are open (named explicitly they run).</summary>
+    internal static readonly Dictionary<string, string> Softlocks = new() {
+        ["crustking"] = "open softlock: the client is left in the memory arena after the fight",
+        ["nyleth"] = "open softlock after the fight (memory arena), not fixed yet",
+        ["karmelita-memory"] = "open softlock after the fight (memory arena), not fixed yet",
+        ["widow"] = "open softlock: the watcher stays behind the closed gates"
+    };
+
+    internal static List<(JsonObject boss, string? skip)> Select(List<JsonObject> known, string list, HashSet<string> slow) =>
+        LateBatch.Select(known, list, slow).Select(x => (x.boss, x.skip ?? (list == "all" ? Softlocks.GetValueOrDefault(x.boss["id"]!.ToString()) : null))).ToList();
 
     internal sealed class Row : IBatchRow {
         public string Boss { get; set; } = "";
@@ -41,7 +52,7 @@ internal static class FightBatch {
             extra[kv[..i]] = kv[(i + 1)..];
         }
 
-        var bosses = LateBatch.Select(RoomDiff.AllBosses(), list, SlowScenes.Load().Keys.ToHashSet(StringComparer.Ordinal));
+        var bosses = Select(RoomDiff.AllBosses(), list, SlowScenes.Load().Keys.ToHashSet(StringComparer.Ordinal));
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"fight-batch-{DateTime.Now:yyyyMMdd-HHmmss}");
         var staging = a.Option("staging") ?? "Bay_01";
         var admin = a.Option("admin") ?? host;
@@ -91,9 +102,13 @@ internal static class FightBatch {
 
     /// <summary>PASS is ok, or partly when only part was seen or the start was forced; FAIL is broken; NOT TESTED is not written (it would wipe what others saw).</summary>
     internal static List<BossLedger.Entry> LedgerEntries(Row row, string dir) => Columns
-        .Where(c => row.Steps.TryGetValue(c, out var s) && s.Status != NotTested)
-        .Select(c => {
-            var s = row.Steps[c];
+        // the ledger has no check of its own for leaving the room: a player stuck after a kill makes that kill broken
+        .Where(c => !c.StartsWith("exit", StringComparison.Ordinal))
+        .Select(c => (c, exit: row.Steps.GetValueOrDefault(c.Replace("kill", "exit"))))
+        .Select(x => (x.c, s: x.c.StartsWith("kill", StringComparison.Ordinal) && x.exit is { Status: Fail } ? x.exit : row.Steps.GetValueOrDefault(x.c)))
+        .Where(x => x.s != null && x.s.Status != NotTested)
+        .Select(x => {
+            var (c, s) = (x.c, x.s!);
             return new BossLedger.Entry(c, s.Status == Fail ? "broken" : s.Partial ? "partly" : "ok", char.ToUpperInvariant(s.Note.FirstOrDefault(' ')) + s.Note[Math.Min(1, s.Note.Length)..],
                 Path.Combine(dir, "steps.json"), s.Status == Pass && s.Partial);
         }).ToList();
@@ -105,6 +120,8 @@ internal static class FightBatch {
         public string Client { get; }
         public string Scene { get; }
         public string Gate { get; }
+        public Arena.Data ArenaData { get; }
+        public bool ArenaRef { get; }
         public string BossName { get; }
         public string Flag { get; }
         public List<string> Rewards { get; }
@@ -117,6 +134,9 @@ internal static class FightBatch {
             (Id, Host, Client) = (b["id"]!.ToString(), host, client);
             Scene = b["scene"]!.ToString();
             Gate = b["gate"]?.ToString() ?? "left1";
+            double? D(string key) => Hx.Num(b[key]);
+            ArenaData = new Arena.Data(D("arenaMinX"), D("arenaMaxX"), D("arenaX"), D("arenaY"));
+            ArenaRef = b["arenaRef"]?.ToString() == "arena";
             BossName = b["bossEntityName"]!.ToString();
             Flag = (b["defeatedFlags"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "";
             Rewards = (b["rewardFlags"] as JsonArray ?? []).Select(x => x?.ToString() ?? "").Where(x => x.Length > 0).ToList();
@@ -185,7 +205,27 @@ internal static class FightBatch {
             Console.WriteLine($"  {line}");
         }
 
+        private readonly Dictionary<string, List<SceneGates.Gate>> _gates = new();
+        private readonly HashSet<(string scene, string gate)> _failedGates = new();
+
+        private HashSet<string> Failed(string scene) => _failedGates.Where(f => f.scene == scene).Select(f => f.gate).ToHashSet();
+
+        /// <summary>The gate to enter a scene by: the data's until the scene's real gates were read; never one that already failed.</summary>
+        private string? GateOf(string scene, string wanted) => SceneGates.Choose(_gates.GetValueOrDefault(scene) ?? [], wanted, Failed(scene));
+
+        /// <summary>Reads the real gates of the scene an instance stands in (once).</summary>
+        private async Task ReadGates(string inst, string scene) {
+            if (_gates.ContainsKey(scene)) return;
+            var r = await Hx.Call(backend, inst, "scene/map", new JsonObject { ["include"] = new JsonArray("transitions") }, 15000);
+            if (!Hx.Ok(r)) return;
+            var gates = SceneGates.Parse(Hx.R(r));
+            if (gates.Count == 0) return;
+            _gates[scene] = gates;
+            Note($"gates of {scene}: {string.Join(", ", gates.Select(g => g.Name + (g.Inactive ? " (off)" : "")))}");
+        }
+
         private async Task<JsonNode> Ask(string inst, string command, JsonObject? args = null, int timeoutMs = 20000) {
+            FlowContext.Ct.ThrowIfCancellationRequested();
             var r = await Hx.Call(backend, inst, command, args, timeoutMs);
             return Hx.Ok(r) && Hx.R(r) is { } result ? result : throw new CouldNotRun($"{command} on {inst}: {Hx.Err(r)}");
         }
@@ -217,9 +257,35 @@ internal static class FightBatch {
 
         private Task God(string inst, bool on) => Ask(inst, "hero/godmode", new JsonObject { ["on"] = on });
 
-        private async Task Load(string inst, string scene, string gate) {
-            await Ask(inst, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 90000);
-            if (await Hx.EnsureHeroReady(backend, inst, scene, gate, 90000) is { } error) throw new CouldNotRun($"{inst} did not arrive in {scene}: {error}");
+        /// <summary>Loads a scene by a gate it has; a load that fails is not repeated with the same gate.</summary>
+        private async Task Load(string inst, string scene, string wanted) {
+            var errors = new List<string>();
+            for (var attempt = 0; attempt < 3; attempt++) {
+                if (GateOf(scene, wanted) is not { } gate) break;
+                FlowContext.Ct.ThrowIfCancellationRequested();
+                var r = await Hx.Call(backend, inst, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 90000);
+                var error = Hx.Ok(r) ? await Hx.EnsureHeroReady(backend, inst, scene, gate, 90000) : Hx.Err(r);
+                if (error == null) {
+                    await ReadGates(inst, scene);
+                    return;
+                }
+
+                errors.Add($"gate {gate}: {error}");
+                _failedGates.Add((scene, gate));
+                await Unstick(inst, scene);
+                // the other player may stand in the scene: its gates say what else there is to try
+                await ReadGates(inst == p.Host ? p.Client : p.Host, scene);
+                if (!_gates.ContainsKey(scene) && SceneGates.Choose([], "right1", Failed(scene)) is { } other) wanted = other;
+            }
+
+            throw new CouldNotRun($"{inst} did not arrive in {scene}: {string.Join("; ", errors)}");
+        }
+
+        /// <summary>Frees a game that hangs in a transition (SSMP's /unstick).</summary>
+        private async Task Unstick(string inst, string scene) {
+            Note($"{inst}: the load of {scene} failed; /unstick");
+            await Hx.Call(backend, inst, "ssmp/command", new JsonObject { ["text"] = "/unstick" }, 15000);
+            await Task.Delay(3000, FlowContext.Ct);
         }
 
         private async Task Join(string mover, Side to) =>
@@ -265,9 +331,13 @@ internal static class FightBatch {
         }
 
         /// <summary>boss-start, while both games are watched for a boss title (it shows for a few seconds only).</summary>
-        private async Task<(bool fighting, bool titleHost, bool titleClient)> StartFight() {
+        private async Task<(bool fighting, bool titleHost, bool titleClient)> StartFight(bool retryGate = true) {
+            // a top or door gate in the data: see first whether the room has a side gate (which is safer to enter by)
+            if (!p.Gate.StartsWith("left", StringComparison.Ordinal) && !p.Gate.StartsWith("right", StringComparison.Ordinal) && !_gates.ContainsKey(p.Scene))
+                await Load(p.Host, p.Scene, p.Gate);
             await Load(p.Client, staging, "left1");
             await Load(p.Host, staging, "left1");
+            var gate = GateOf(p.Scene, p.Gate) ?? throw new CouldNotRun($"no gate of {p.Scene} left to try");
             var seen = new HashSet<string>();
             using var stop = new CancellationTokenSource();
             async Task Watch(string inst) {
@@ -287,7 +357,7 @@ internal static class FightBatch {
             var watching = Task.WhenAll(Watch(p.Host), Watch(p.Client));
             string result, log;
             try {
-                (result, log) = await Flow("boss-start", new Dictionary<string, string>(p.Start) { ["otherInstance"] = p.Client }, 420000);
+                (result, log) = await Flow("boss-start", new Dictionary<string, string>(p.Start) { ["otherInstance"] = p.Client, ["gate"] = gate }, 420000);
             } finally {
                 stop.Cancel();
                 await watching;
@@ -295,24 +365,52 @@ internal static class FightBatch {
 
             _engageForced = log.Contains("ENGAGED via fsm event", StringComparison.Ordinal);
             Note($"boss-start: {result}");
+            var stuck = new List<string>();
+            foreach (var inst in new[] { p.Host, p.Client }) {
+                var st = await Ask(inst, "status");
+                if ((string?) st["game"]?["scene"] != p.Scene || (string?) st["game"]?["gameState"] is "ENTERING_LEVEL" or "LOADING") stuck.Add(inst);
+            }
+
+            if (result != "passed" && stuck.Count > 0) {
+                // a load that did not work: not again with this gate
+                _failedGates.Add((p.Scene, gate));
+                foreach (var inst in stuck) await Unstick(inst, p.Scene);
+                if (retryGate && GateOf(p.Scene, p.Gate) != null) return await StartFight(false);
+            } else await ReadGates(p.Host, p.Scene);
+
             return (result == "passed", seen.Contains(p.Host), seen.Contains(p.Client));
+        }
+
+        /// <summary>Both players must really stand in the arena (put there if not) for what follows to count.</summary>
+        private async Task InArena() {
+            var r = await Arena.Run(backend, [p.Host, p.Client], p.BossName, "fight-batch", p.ArenaData, p.ArenaRef, true, 5000, 1500, FlowContext.Ct);
+            foreach (var line in r["lines"] as JsonArray ?? []) Note("arena " + line);
+            if ((bool?) r["inside"] != true)
+                throw new CouldNotRun(r["arena"] == null ? "where the arena is cannot be told (no sensible box from data, camera lock zones, gates or the boss)"
+                    : "not both players stand in the arena: " + Hx.Trunc((string?) r["summary"] ?? "", 200));
         }
 
         /// <summary>Both players in the arena with the boss alive; else the boss is put back and started again.</summary>
         private async Task EnsureFight() {
             var (h, c) = await LookBoth("before the step");
-            if (h.Scene == p.Scene && c.Scene == p.Scene && h.Boss.Alive && c.Boss.Alive && !h.Dead && !c.Dead) return;
+            if (h.Scene == p.Scene && c.Scene == p.Scene && h.Boss.Alive && c.Boss.Alive && !h.Dead && !c.Dead) {
+                await InArena();
+                return;
+            }
+
             Note("the fight is not running any more: putting the boss back and starting again");
             if (!await restore()) throw new CouldNotRun("the boss could not be put back");
             if (!(await StartFight()).fighting) throw new CouldNotRun("the fight did not start again");
             (h, c) = await LookBoth("after starting again");
             if (!h.Boss.Alive || !c.Boss.Alive) throw new CouldNotRun("no living boss on both after starting again");
+            await InArena();
         }
 
         public async Task<Dictionary<string, Step>> Run() {
             Directory.CreateDirectory(dir);
             await Step("start", async () => {
                 var (fighting, titleHost, titleClient) = await StartFight();
+                if (fighting) await InArena();
                 var (h, c) = await LookBoth("after the start");
                 return Start(h, c, p.Scene, fighting, p.Forced || _engageForced, titleHost, titleClient);
             });
@@ -339,6 +437,7 @@ internal static class FightBatch {
             await Step("death", async () => Both(await Guarded(() => Death(p.Client, p.Host)), await Guarded(() => Death(p.Host, p.Client))));
             await Step("takeover", Takeover);
             await Step("killhost", () => Kill("host"));
+            await Step("exithost", () => Leave("killhost"));
             bool? flagHost = null, flagClient = null;
             var rewards = new Dictionary<string, (bool?, bool?)>();
             await Step("room", async () => {
@@ -358,8 +457,10 @@ internal static class FightBatch {
             await Step("killclient", async () => {
                 if (!await restore()) throw new CouldNotRun("the boss could not be put back");
                 if (!(await StartFight()).fighting) return Skip("the fight did not start a second time");
+                await InArena();
                 return await Kill("client");
             });
+            await Step("exitclient", () => Leave("killclient"));
             return _steps;
         }
 
@@ -472,6 +573,82 @@ internal static class FightBatch {
             var (back, stayed) = leaver == p.Host ? (h, c) : (c, h);
             Note($"entity packets out: {trafficBefore} ({leaver} before), {trafficAfter} ({stayer} after)");
             return FightRules.Takeover(hp, became, alone, back, stayed, trafficBefore, trafficAfter);
+        }
+
+        /// <summary>After a kill both players must get out of the room by a normal exit; whoever cannot is screenshotted and then freed by a scene load.</summary>
+        private async Task<Step> Leave(string kill) {
+            if (_steps[kill].Status == NotTested) return Skip("no kill to leave after");
+            var both = await Task.WhenAll(LeaveOne(p.Client), LeaveOne(p.Host));
+            var step = Exit(both[1], both[0]);
+            foreach (var l in both.Where(l => !l.Out)) {
+                var shot = await Hx.Call(backend, l.Name, "screenshot", new JsonObject { ["maxWidth"] = 960 }, 20000);
+                if (Hx.Ok(shot) && (string?) Hx.R(shot)?["data"] is { Length: > 0 } data) {
+                    var path = Path.Combine(dir, $"stuck-{kill}-{l.Name}.jpg");
+                    File.WriteAllBytes(path, Convert.FromBase64String(data));
+                    Note($"screenshot: {path}");
+                }
+
+                await Load(l.Name, staging, "left1");
+            }
+
+            return step;
+        }
+
+        private async Task<Leaver> LeaveOne(string inst) {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int Left() => (int) Math.Max(0, LeaveSeconds * 1000 - clock.ElapsedMilliseconds);
+            async Task<Side> Now() => await Look(inst);
+            var me = await Now();
+            if (me.Scene != p.Scene) return new Leaver(inst, true, "was taken out by the ending", false, me.X, me.Y, me.Controllable, [], false);
+            while (!me.Controllable && me.Scene == p.Scene && Left() > 30000) {
+                await Sleep(3);
+                me = await Now();
+            }
+
+            await ReadGates(inst, p.Scene);
+            var gates = (_gates.GetValueOrDefault(p.Scene) ?? []).Where(g => !g.Inactive).ToList();
+            var exits = gates.Where(g => g.Side || g.Door || g.Name.StartsWith("bot", StringComparison.Ordinal))
+                .OrderBy(g => g.Side ? 0 : g.Door ? 1 : 2).ThenBy(g => Math.Abs(g.X - me.X)).ToList();
+            var placed = false;
+            var closed = await ClosedAt(inst);
+            foreach (var exit in exits) {
+                if (me.Scene != p.Scene || Left() < 3000) break;
+                me = await Walk(inst, exit, Math.Min(20000, Left()));
+                if (me.Scene != p.Scene) return new Leaver(inst, true, $"walked out through {exit.Name}", placed, me.X, me.Y, me.Controllable, [], false);
+                // the walker is no climber: put the hero next to the exit, unless a closed gate lies between
+                if (!exit.Side || Left() < 5000 || !me.Controllable || closed.Any(g => g.x > Math.Min(me.X, exit.X) && g.x < Math.Max(me.X, exit.X))) continue;
+                var x = exit.X + (exit.Name.StartsWith("left", StringComparison.Ordinal) ? 5 : -5);
+                await Hx.Call(backend, inst, "hero/set", new JsonObject { ["x"] = x, ["y"] = exit.Y, ["snapToFloor"] = true, ["fallbackToY"] = true }, 15000);
+                Note($"{inst}: placed next to {exit.Name} at x {Hx.F(x)}");
+                placed = true;
+                me = await Walk(inst, exit, Math.Min(15000, Left()));
+                if (me.Scene != p.Scene) return new Leaver(inst, true, $"walked out through {exit.Name} (placed next to it first)", true, me.X, me.Y, me.Controllable, [], false);
+            }
+
+            // no exit to walk to: the ending itself has to take the player out
+            while (exits.Count == 0 && me.Scene == p.Scene && Left() > 0) {
+                await Sleep(4);
+                me = await Now();
+            }
+
+            if (me.Scene != p.Scene) return new Leaver(inst, true, "was taken out by the ending", placed, me.X, me.Y, me.Controllable, [], false);
+            closed = await ClosedAt(inst);
+            var onlyUp = exits.Count == 0 && gates.Any(g => g.Vertical);
+            return new Leaver(inst, false, "", placed, me.X, me.Y, me.Controllable, closed.Select(g => g.path).ToList(), onlyUp);
+        }
+
+        private async Task<Side> Walk(string inst, SceneGates.Gate exit, int timeoutMs) {
+            var r = await Hx.Call(backend, inst, "hero/goto", new JsonObject { ["gate"] = exit.Name, ["fallback"] = false }, Math.Max(3000, timeoutMs));
+            Note($"{inst}: walk to {exit.Name}: {(Hx.Ok(r) ? "done" : Hx.Trunc(Hx.Err(r), 120))}");
+            // the next scene may still be loading
+            await Sleep(2);
+            return await Look(inst);
+        }
+
+        private async Task<List<(string path, double x)>> ClosedAt(string inst) {
+            var state = await Ask(inst, "arena/state", new JsonObject { ["name"] = p.BossName });
+            return (state["battleScenes"] as JsonArray ?? []).SelectMany(b => b?["gates"] as JsonArray ?? []).Concat(state["gates"] as JsonArray ?? [])
+                .Where(g => (bool?) g?["closed"] == true).Select(g => ((string?) g!["path"] ?? "?", Hx.Num(g["x"]) ?? 0)).DistinctBy(g => g.Item1).ToList();
         }
 
         private async Task<Step> Kill(string who) {
