@@ -58,6 +58,21 @@ internal static class OriginalsSelfTest {
             g.Pd["profileID"] = 1;
             var ok = Originals.Restore(g, "pc-a", _ => { }).GetAwaiter().GetResult();
             Check((bool?) ok["ok"] == true && (bool) g.Pd["DefeatedSwampShaman"]! && (bool) g.Pd["blackThreadWorld"]! && !File.Exists(Originals.PathFor("pc-a")), "originals: restore puts DefeatedSwampShaman/blackThreadWorld back to true, verified, journal removed");
+            // respawn point: boss-start journals it, so boss-restore puts it back after a run that moved it
+            var respawn = new[] { "respawnScene", "respawnMarkerName", "respawnType", "mapZone" };
+            var g3 = new Game();
+            g3.Pd["respawnScene"] = "Bay_01"; g3.Pd["respawnMarkerName"] = "RestBench"; g3.Pd["respawnType"] = 1; g3.Pd["mapZone"] = "DOCKS";
+            Originals.Record(g3, "pc-c", respawn, [], "boss", _ => { }).GetAwaiter().GetResult();
+            g3.Pd["respawnScene"] = "Bay_Treasure_Island"; g3.Pd["respawnMarkerName"] = "Death Respawn Marker"; g3.Pd["respawnType"] = 0; g3.Pd["mapZone"] = "UNDERSEA";
+            var back = Originals.Restore(g3, "pc-c", _ => { }).GetAwaiter().GetResult();
+            Check((bool?) back["ok"] == true && g3.Pd["respawnScene"]!.ToString() == "Bay_01" && g3.Pd["respawnMarkerName"]!.ToString() == "RestBench" && (int) g3.Pd["respawnType"]! == 1 && g3.Pd["mapZone"]!.ToString() == "DOCKS", "originals: restore puts the respawn point and mapZone back");
+            var bossStart = Path.Combine(AppContext.BaseDirectory, "flows", "boss-start.json");
+            var records = File.ReadAllLines(bossStart).Where(l => l.Contains("\"action\": \"record\"")).ToList();
+            Check(records.Count == 2 && records.All(l => respawn.All(f => l.Contains("\"" + f + "\""))), "originals: boss-start records the respawn point on both instances");
+            Check(SSMPTestHarness.Shared.EnumText.TryParse(typeof(DayOfWeek), "friday", out var day) && (DayOfWeek) day! == DayOfWeek.Friday &&
+                  SSMPTestHarness.Shared.EnumText.TryParse(typeof(DayOfWeek), "1", out var one) && (DayOfWeek) one! == DayOfWeek.Monday, "enum text: a name (any case) or a member's number");
+            Check(!SSMPTestHarness.Shared.EnumText.TryParse(typeof(DayOfWeek), "9", out _) && !SSMPTestHarness.Shared.EnumText.TryParse(typeof(DayOfWeek), "Funday", out _) &&
+                  !SSMPTestHarness.Shared.EnumText.TryParse(typeof(DayOfWeek), "Monday,Friday", out _) && !SSMPTestHarness.Shared.EnumText.TryParse(typeof(DayOfWeek), "", out _), "enum text: anything else refused");
             // slot 0 / unknown slot (s25: pair B journals were written with slot 0 and every restore refused)
             var g2 = new Game();
             g2.Pd["profileID"] = 0;
