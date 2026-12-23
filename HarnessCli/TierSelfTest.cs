@@ -263,10 +263,9 @@ internal static class TierSelfTest {
         foreach (var kind in new[] { "bringup", "entity-matrix", "boss-matrix", "world-matrix" })
         foreach (var topo in new[] { "shared", "per-pair" })
         foreach (var noBring in new[] { false, true })
-        foreach (var pairs in new[] { "pc-a-3:pc-a-4", "pc-a:pc-a-2" }) {
-            var pb = pairs == "pc-a-3:pc-a-4";
+        foreach (var pairs in new[] { "pc-a-3:pc-a-4", "pc-a:pc-a-2", "pc-a-5:pc-a-6", "pc-a-7:pc-a-8" }) {
             if (kind == "bringup" && noBring) continue;
-            var outp = Path.Combine(tmp, $"pb-{kind}-{topo}-{noBring}-{(pb ? "B" : "A")}.json");
+            var outp = Path.Combine(tmp, $"pb-{kind}-{topo}-{noBring}-{pairs.Replace(':', '_')}.json");
             var args = new List<string> { kind, "--pairs", pairs, "--topology", topo, "--out", outp, "--tier", "full", "--ledger", ledger };
             if (noBring) args.Add("--no-bringup");
             if (kind == "entity-matrix") args.AddRange(["--census", cf]);
@@ -276,7 +275,13 @@ internal static class TierSelfTest {
             Console.SetOut(TextWriter.Null);
             try { PlanGen.Command(new Args(args.ToArray())); } finally { Console.SetOut(stdout); }
             var plan = JsonNode.Parse(File.ReadAllText(outp))!;
-            var want = pb ? (slots: new[] { "3", "4" }, port: "26961", foreign: new[] { "pc-a", "pc-a-2" }) : (slots: new[] { "1", "2" }, port: "26960", foreign: new[] { "pc-a-3", "pc-a-4" });
+            var (slotA, port, others) = pairs switch {
+                "pc-a-3:pc-a-4" => (3, "26961", new[] { "pc-a", "pc-a-2" }),
+                "pc-a-5:pc-a-6" => (5, "26962", new[] { "pc-a", "pc-a-2", "pc-a-3", "pc-a-4" }),
+                "pc-a-7:pc-a-8" => (7, "26963", new[] { "pc-a", "pc-a-2", "pc-a-3", "pc-a-4", "pc-a-5", "pc-a-6" }),
+                _ => (1, "26960", new[] { "pc-a-3", "pc-a-4" })
+            };
+            var want = (slots: new[] { slotA.ToString(), (slotA + 1).ToString() }, port, foreign: others);
             var bad = new List<string>();
             var seenSlots = new HashSet<string>();
             var ports = new HashSet<string>();
@@ -300,6 +305,10 @@ internal static class TierSelfTest {
             _ = hasBring;
         }
 
+        foreach (var n in new[] { 5, 6, 7, 8 }) Check(PlanGen.DefaultSlot($"pc-a-{n}", 0) == n.ToString(), $"default slot of pc-a-{n} is {n}");
+        var none = new Args(["bringup"]);
+        Check(PlanGen.PairPort(none, "pc-a-5", 0) == 26962 && PlanGen.PairPort(none, "pc-a-7", 0) == 26963, "pair C uses port 26962, pair D 26963");
+        Check(PlanGen.PairSlot(2, 0) == "5" && PlanGen.PairSlot(2, 1) == "6" && PlanGen.PairSlot(3, 0) == "7" && PlanGen.PairSlot(3, 1) == "8", "pair C slots 5/6, pair D 7/8");
         Check(PlanGen.DefaultSlot("pc-a-3", 0) == "3" && PlanGen.DefaultSlot("pc-a-4", 1) == "4" && PlanGen.DefaultSlot("pc-a", 0) == "1" && PlanGen.DefaultSlot("other", 2) == "3", "default slots follow the instance name (pc-a-3 = 3), else the position");
     }
 

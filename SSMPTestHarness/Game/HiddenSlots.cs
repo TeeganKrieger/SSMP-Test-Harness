@@ -8,8 +8,8 @@ using SSMPTestHarness.Ssmp;
 namespace SSMPTestHarness.Game;
 
 /// <summary>
-/// The hidden multiplayer save slots 5 and 6 (test harness only, no UI). The game's own file names already work for any number (user{N}.dat, Restore_Points{N});
-/// only <c>Platform.IsSaveSlotIndexValid</c> stops at 4. It is patched to accept 5 and 6 while SSMP's multiplayer save folder is stably active, asked again at
+/// The hidden multiplayer save slots 5..8 (test harness only, no UI). The game's own file names already work for any number (user{N}.dat, Restore_Points{N});
+/// only <c>Platform.IsSaveSlotIndexValid</c> stops at 4. It is patched to accept them while SSMP's multiplayer save folder is stably active, asked again at
 /// every call. With the default (single-player) folder the game's answer is unchanged.
 /// </summary>
 internal static class HiddenSlots {
@@ -26,7 +26,7 @@ internal static class HiddenSlots {
             _unavailable = null;
         } catch (Exception e) {
             _unavailable = "patching the game failed: " + e.Message;
-            log.LogError($"Hidden save slots 5/6 unavailable: {e}");
+            log.LogError($"Hidden save slots 5..8 unavailable: {e}");
         }
     }
 
@@ -39,7 +39,7 @@ internal static class HiddenSlots {
         }
     }
 
-    /// <summary>Throws bad_args unless the slot may be loaded / started now: 1..4, or 5/6 with the multiplayer folder active and the game patched.</summary>
+    /// <summary>Throws bad_args unless the slot may be loaded / started now: 1..4, or 5..8 with the multiplayer folder active and the game patched.</summary>
     public static void RequireSlot(SsmpBridge ssmp, int slot) {
         var hidden = SaveSnapshotPolicy.IsHiddenSlot(slot);
         if (SaveSnapshotPolicy.CheckSlot(slot, hidden && Active(ssmp)) is { } bad) throw new HarnessException("bad_args", bad);

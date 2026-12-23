@@ -315,10 +315,10 @@ internal static class ValidationSelfTest {
             Check(areas.Select((x, i) => i > 0 && areas.Take(i).Contains(x) && areas[i - 1] != x).All(b => !b), "boss-matrix: bosses grouped by area (no area revisited)");
             Check((bd["unplanned"] as JsonArray)!.OfType<JsonObject>().All(u => ((string?) u["reason"])?.Length > 0), "boss-matrix: every unplanned boss has a reason");
             var refused = false;
-            try { PlanGen.BossSlots(new Args(["boss-matrix", "--slots", "1,7"]), ["pc-a", "pc-a-2"]); } catch (CliError) { refused = true; }
-            Check(refused, "boss-matrix: slot 7 is refused");
+            try { PlanGen.BossSlots(new Args(["boss-matrix", "--slots", "1,9"]), ["pc-a", "pc-a-2"]); } catch (CliError) { refused = true; }
+            Check(refused, "boss-matrix: slot 9 is refused");
             Check(PlanGen.BossSlots(new Args(["boss-matrix"]), ["pc-a", "pc-a-2", "pc-a-3", "pc-a-4"]).csv == "1,2,3,4", "boss-matrix: default slots 1,2,3,4 for two pairs");
-            Check(PlanGen.BossSlots(new Args(["boss-matrix"]), ["pc-a", "pc-a-2", "pc-a-3", "pc-a-4", "pc-a-5", "pc-a-6"]).csv == "1,2,3,4,5,6", "boss-matrix: pc-a-5/6 default to the hidden slots 5,6");
+            Check(PlanGen.BossSlots(new Args(["boss-matrix"]), ["pc-a", "pc-a-2", "pc-a-3", "pc-a-4", "pc-a-5", "pc-a-6", "pc-a-7", "pc-a-8"]).csv == "1,2,3,4,5,6,7,8", "boss-matrix: pc-a-5..8 default to the hidden slots 5..8");
             PlanGen.Command(new Args(["boss-matrix", "--out", bp, "--bosses", bossesFile, "--pairs", "pc-a:pc-a-2,pc-a-3:pc-a-4", "--no-bringup", "--bosses-only", "mossmother,lastjudge,trobbio", "--killers", "nonhost,scenehost"]));
             var b2 = JsonNode.Parse(File.ReadAllText(bp))!;
             Check((b2["steps"] as JsonArray)!.OfType<JsonObject>().Count(s => s["group"] != null) == 24 && (string?) b2["slots"] == "1,2,3,4" && b2["warnings"] == null

@@ -2,8 +2,8 @@
 //   harness flow third-player-join [--var instance=pc-a-5] [--var slot=5] [--var port=26960] [--var hostInstance=pc-a]
 //   [--var clientInstance=pc-a-2] [--var username=NAME] [--var joinNewGame=true (the slot is EMPTY)]
 // check-pair on the running pair -> join flow on {instance} (only that game goes to the main menu) -> check-pair with three.
-// Also for a 4th..6th game: give the next instance and slot (hostInstance/clientInstance stay any two already in).
-// Pair B's session: --var hostInstance=pc-a-3 --var clientInstance=pc-a-4 --var port=26961.
+// Also for a 4th..8th game: give the next instance and slot (hostInstance/clientInstance stay any two already in).
+// Pair B's session: --var hostInstance=pc-a-3 --var clientInstance=pc-a-4 --var port=26961 (pair C: pc-a-5/6, 26962; pair D: pc-a-7/8, 26963).
 {
   "name": "third-player-join",
   "description": "Join {instance} (save slot {slot}) into the running session of {hostInstance}; the players in it stay connected.",

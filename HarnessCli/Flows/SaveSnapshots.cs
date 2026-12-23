@@ -93,7 +93,7 @@ public static class SaveSnapshots {
     }
 
     /// <summary>
-    /// The hidden slots 5/6 exist only while the multiplayer save folder is active, which at the main menu means SSMP's multiplayer menu is open: open it and
+    /// The hidden slots 5..8 exist only while the multiplayer save folder is active, which at the main menu means SSMP's multiplayer menu is open: open it and
     /// wait for the folder. Null = fine (also when no hidden slot is named). The plugin still decides at every call.
     /// </summary>
     public static async Task<string?> OpenForHiddenSlots(IHarnessBackend backend, string instance, IEnumerable<int>? slots, TextWriter output) {
@@ -104,18 +104,18 @@ public static class SaveSnapshots {
         }
 
         if (await Active()) return null;
-        output.WriteLine($"hidden slot 5/6 named: opening SSMP's multiplayer menu on {instance} (switches to the multiplayer save folder)");
+        output.WriteLine($"hidden slot 5..8 named: opening SSMP's multiplayer menu on {instance} (switches to the multiplayer save folder)");
         var r = await Hx.Call(backend, instance, "ssmp/open-menu", null, 20000);
-        if (!Hx.Ok(r)) return $"ssmp/open-menu on {instance} (needed for slots 5/6): {Hx.Err(r)}";
+        if (!Hx.Ok(r)) return $"ssmp/open-menu on {instance} (needed for slots 5..8): {Hx.Err(r)}";
         for (var i = 0; i < 40; i++) {
             if (await Active()) return null;
             await Task.Delay(500);
         }
 
-        return $"the multiplayer save folder did not become active on {instance} (needed for slots 5/6)";
+        return $"the multiplayer save folder did not become active on {instance} (needed for slots 5..8)";
     }
 
-    /// <summary>save-restore: --var name=NAME --var slots=3,4 [--var fromSlots=3,4 (other source only for targets 5/6)] [--var instance=pc-a] [--var dryRun=true].</summary>
+    /// <summary>save-restore: --var name=NAME --var slots=3,4 [--var fromSlots=3,4 (other source only for targets 5..8)] [--var instance=pc-a] [--var dryRun=true].</summary>
     public static async Task<int> RunRestore(IHarnessBackend backend, IReadOnlyDictionary<string, string> vars, string flowInstance, TextWriter output) {
         var name = Hx.Var(vars, "name");
         if (SaveSnapshotPolicy.CheckName(name) is { } nameErr) return Fail(output, nameErr);

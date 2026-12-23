@@ -51,7 +51,7 @@ internal sealed class SsmpCommands {
             CloseMenu);
         d.Register("ssmp/connect",
             "Connect to an SSMP server. Args: address, port=26960, username, transport=Udp, path=ui|direct, " +
-            "slot? (save slot to pick when SSMP shows its slot selection; 5/6 = hidden test slots, see README), newGame=false (the picked slot is empty: start a new game in it), wait=true, " +
+            "slot? (save slot to pick when SSMP shows its slot selection; 5..8 = hidden test slots, see README), newGame=false (the picked slot is empty: start a new game in it), wait=true, " +
             "skipIfConnected=true. path=ui (default) runs SSMP's Connect-button handler (save folder gating included).",
             Connect);
         d.Register("ssmp/host",
@@ -116,7 +116,7 @@ internal sealed class SsmpCommands {
         return ui != null && ui.menuState == MainMenuState.SAVE_PROFILES;
     }
 
-    /// <summary>Slot 5/6 have no button: LoadedStats when user{N}.dat exists in the multiplayer folder, else Empty. Throws when the folder is unknown.</summary>
+    /// <summary>Hidden slots have no button: LoadedStats when user{N}.dat exists in the multiplayer folder, else Empty. Throws when the folder is unknown.</summary>
     private SaveSlotButton.SaveFileStates HiddenSlotState(int slot) {
         var mp = (string?) Ssmp.SaveInfo()["multiplayerSaveDir"];
         if (string.IsNullOrWhiteSpace(mp)) throw new HarnessException(SaveGuard.Code, $"slot {slot}: SSMP's multiplayer save folder is unknown");

@@ -76,25 +76,25 @@ internal static class PlanGen {
 
     /// <summary>
     /// Server port of a pair's own server (per-pair topology): --port-base (default 26960) + the pair index. The index is --pair-index, else derived from the host's
-    /// default name (pc-a = 0, pc-a-3 = 1, pc-a-5 = 2: a single-pair plan for pair B must not use pair A's port), else the position in the plan's pair list.
+    /// default name (pc-a = 0, pc-a-3 = 1, pc-a-5 = 2, pc-a-7 = 3: a single-pair plan for pair B must not use pair A's port), else the position in the plan's pair list.
     /// </summary>
     internal static int PairPort(Args a, string host, int position) {
         var basePort = int.TryParse(a.Option("port-base"), out var pb) ? pb : 26960;
         return basePort + PairIndex(a, host, position);
     }
 
-    /// <summary>Index of a pair: --pair-index, else derived from the host's default name (pc-a = 0, pc-a-3 = 1, pc-a-5 = 2), else the position in the plan's pair list.</summary>
+    /// <summary>Index of a pair: --pair-index, else derived from the host's default name (pc-a = 0, pc-a-3 = 1, pc-a-5 = 2, pc-a-7 = 3), else the position in the plan's pair list.</summary>
     internal static int PairIndex(Args a, string host, int position) {
         if (int.TryParse(a.Option("pair-index"), out var pi)) return pi;
         var m = System.Text.RegularExpressions.Regex.Match(host, @"^pc-a(?:-(\d+))?$");
         return m.Success ? (m.Groups[1].Success ? (int.Parse(m.Groups[1].Value) - 1) / 2 : 0) : position;
     }
 
-    /// <summary>Default save slot of the k-th (0 = host, 1 = client) instance of a pair: pair A 1/2, pair B 3/4, pair C 5/6 (hidden test slots; multiplayer folder only; each pair its own files).</summary>
+    /// <summary>Default save slot of the k-th (0 = host, 1 = client) instance of a pair: pair A 1/2, pair B 3/4, pair C 5/6, pair D 7/8 (hidden test slots; multiplayer folder only; each pair its own files).</summary>
     internal static string PairSlot(int pairIndex, int k) => ((pairIndex * 2 + k) % SaveSnapshotPolicy.LastHiddenSlot + 1).ToString();
 
     /// <summary>
-    /// Default save slot of an instance by its NAME: pc-a = 1, pc-a-2 = 2, ... pc-a-6 = 6 (pair A 1/2, pair B 3/4, pair C 5/6), whatever else is in the plan: a plan for pair B
+    /// Default save slot of an instance by its NAME: pc-a = 1, pc-a-2 = 2, ... pc-a-8 = 8 (pair A 1/2, pair B 3/4, pair C 5/6, pair D 7/8), whatever else is in the plan: a plan for pair B
     /// alone must never touch slots 1/2 (slot 1 is the personal 100% save copy). Other names: position + 1.
     /// </summary>
     internal static string DefaultSlot(string instance, int position) {
@@ -124,7 +124,7 @@ internal static class PlanGen {
 
     private static JsonObject WithPort(this JsonObject o, string? port) { if (port != null) o["port"] = port; return o; }
 
-    /// <summary>Both pairs by default (slots 1-4; a third pair is opt-in with --pairs; work is taken from one shared queue, so the faster pair does more).</summary>
+    /// <summary>Both pairs by default (slots 1-4; pairs C and D are opt-in with --pairs; work is taken from one shared queue, so the faster pair does more).</summary>
     internal const string DefaultPairs = "pc-a:pc-a-2,pc-a-3:pc-a-4";
 
     private static (List<(string name, string host, string client)> pairs, List<string> all) PairsOf(Args a) {
@@ -472,7 +472,7 @@ internal static class PlanGen {
     }
 
     /// <summary>
-    /// Save slots of the boss matrix: 1-6 (5/6 hidden test slots) of the MULTIPLAYER save folder (slot 1 is a test copy of the owner's 100% save, used for tests
+    /// Save slots of the boss matrix: 1-8 (5..8 hidden test slots) of the MULTIPLAYER save folder (slot 1 is a test copy of the owner's 100% save, used for tests
     /// from the start; flags are restored afterwards from a snapshot), never the default single-player folder (SaveGuard refuses it in the plugin).
     /// Default: 1,2,3,4 (two pairs: host 1 / client 2, host 3 / client 4).
     /// </summary>
@@ -482,21 +482,21 @@ internal static class PlanGen {
         var slots = new List<string>();
         for (var i = 0; i < instances; i++) slots.Add(SlotOf(a, all, i));
         foreach (var s in slots) {
-            if (!int.TryParse(s, out var n) || !SaveSnapshotPolicy.IsSlotNumber(n)) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 1-6 of the multiplayer save folder may be used, never the default single-player saves");
+            if (!int.TryParse(s, out var n) || !SaveSnapshotPolicy.IsSlotNumber(n)) throw new CliError($"boss-matrix: save slot '{s}' refused: only slots 1-8 of the multiplayer save folder may be used, never the default single-player saves");
         }
 
         for (var p = 0; p + 1 < instances; p += 2) {
             if (slots[p] == slots[p + 1]) throw new CliError($"boss-matrix: host and client of a pair must use different slots ({slots[p]})");
         }
 
-        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (the multiplayer folder has 6 slots); the instances that share a slot load the same throw-away copy.");
+        if (slots.Distinct().Count() < slots.Count) warnings.Add($"slots {string.Join(",", slots)}: {slots.Count} instances share only {slots.Distinct().Count()} distinct slot(s) (the multiplayer folder has 8 slots); the instances that share a slot load the same throw-away copy.");
         return (string.Join(",", slots), warnings);
     }
 
     private static bool AreaMatches(string? area, string filter) => area != null && filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(f => area.Contains(f, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-6.
+    /// `gen-plan boss-matrix`: per planned boss (and killer) host start -> hp sync -> shared defeat -> restore, ordered by area, on multiplayer-folder slots 1-8.
     /// Options: --pairs, --slots, --killers nonhost,scenehost, --bosses-only id,id, --area A,B (substring of the area), --dlc-only, --no-dlc, --no-minibosses,
     /// --start-only (boss-start steps only), --no-restore (omit the boss-restore cleanup step), --include-slow, --include-guesses, --reset-encountered, --start-at ID, --order area|file, --bosses FILE.
     /// </summary>
