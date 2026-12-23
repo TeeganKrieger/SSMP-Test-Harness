@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using HarnessCli.Client;
 
 namespace HarnessCli.Flows;
@@ -23,6 +24,8 @@ internal static class LateBatch {
         public double Minutes { get; set; }
         /// <summary>The boss was put back (or nothing was ever changed for it).</summary>
         public bool Restored { get; set; } = true;
+        [JsonPropertyName("restored extra")]
+        public List<string> RestoredExtra { get; set; } = new();
     }
 
     public static async Task<int> Command(Args a) {
@@ -54,12 +57,15 @@ internal static class LateBatch {
 
         Task<RoomDiff.LateOutcome> RunOne(JsonObject boss) => RoomDiff.RunLate(backend, host, client, Vars(boss), Path.Combine(dir, boss["id"]!.ToString()), after, staging);
 
-        // out of the arena first (a scene writes its saved data when it is left), then every changed value back
-        Task<bool> Restore(JsonObject boss) => PutBack(backend, host, client, Vars(boss), staging, Console.Out);
+        var baseline = await BatchBaseline.Open(backend, host, client, extra.GetValueOrDefault("admin", host), staging, dir,
+            bosses.Where(x => x.skip == null).Select(x => Vars(x.boss)).ToList(), Console.Out);
+
+        // out of the arena first (a scene writes its saved data when it is left), then every changed value back, then whatever still differs from the baseline
+        async Task<bool> Restore(JsonObject boss) => await PutBack(backend, host, client, Vars(boss), staging, Console.Out) & await baseline.Restore(Console.Out);
 
         var ledger = BossLedger.From(a);
         var rows = await Run(bosses, dir, a.Flag("retry-failed"), transport.Retrying(RunOne, Restore), boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)),
-            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))));
+            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))), baseline.Drain);
         Console.WriteLine();
         Console.Write(Table(rows));
         Console.WriteLine($"late-batch: {Path.Combine(dir, "summary.md")}");
@@ -118,12 +124,12 @@ internal static class LateBatch {
 
     /// <summary>The table of a late batch: what a finished boss's run was, and the late-entry specific part of <see cref="Batch"/>.</summary>
     internal static Task<List<Row>> Run(List<(JsonObject boss, string? skip)> bosses, string dir, bool retryFailed,
-        Func<JsonObject, Task<RoomDiff.LateOutcome>> run, Func<JsonObject, Task<bool>> restore, Func<Row, Task>? done = null) =>
+        Func<JsonObject, Task<RoomDiff.LateOutcome>> run, Func<JsonObject, Task<bool>> restore, Func<Row, Task>? done = null, Func<List<string>>? extra = null) =>
         Batch<Row>.Run(bosses, dir, "batch.json", retryFailed, async (boss, row) => {
             (row.Settings, row.Late) = (null, null);
             var outcome = await run(boss);
             (row.Result, row.Settings, row.Late) = (outcome.Result, outcome.Settings, outcome.Late);
-        }, restore, rows => "# Late entry, all bosses\n\n" + Table(rows), done);
+        }, restore, rows => "# Late entry, all bosses\n\n" + Table(rows), done, extra);
 
     internal static string Table(List<Row> rows) {
         var s = new StringBuilder("| boss | settings lines | late-only lines | result | minutes |\n|---|---|---|---|---|\n");

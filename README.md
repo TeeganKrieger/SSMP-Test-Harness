@@ -859,6 +859,12 @@ waiting above the ceiling) is refused and the battle gates are used. With `all`,
 Ctrl+C or kill puts the running boss back before quitting (a second Ctrl+C quits at once); after a hard kill the next run with the same `--out` does it first (`open-restore.json`),
 for `late-batch` too. A softlock found by the exit step makes that kill `broken` in the ledger.
 
+**Baseline (both batches).** Before the first boss the state of both games (PlayerData, SceneData items, quests, the named lists: collectables, relics, tools, journal) and the server's
+values of the listed bosses go to `<out>/baseline.json`. After every `boss-restore` it is read again; what differs is put back and listed as `restored extra` (summary json and
+summary.md), and a value that cannot be put back ends the batch. Left out: position, bench, clocks, geo, health and silk in hand, the staging scene's items. Not covered: PlayerData
+lists without names (visited rooms and the like), a new persistent number, the server's values of keys no listed boss declares and that did not change in a game. The named
+lists need a plugin with `playerdata/named`; with an older one they are skipped with a warning.
+
 **Not covered:** what a player sees or hears (attack animations, effects, sounds, music, a death animation), a title drawn by the HUD only, kills by real nail swings (hits are
 `entities/damage`), health scaling being the right number, partners of a two-body boss outside the kill, the mod's Spectate / Respawn outside death modes (death step: normal mode).
 

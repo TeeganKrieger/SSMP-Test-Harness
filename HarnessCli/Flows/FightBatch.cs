@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using HarnessCli.Client;
 using SSMPTestHarness.Shared;
 using static HarnessCli.Flows.FightRules;
@@ -34,6 +35,8 @@ internal static class FightBatch {
         public string Result { get; set; } = "";
         public double Minutes { get; set; }
         public bool Restored { get; set; } = true;
+        [JsonPropertyName("restored extra")]
+        public List<string> RestoredExtra { get; set; } = new();
         public Dictionary<string, Step> Steps { get; set; } = new();
     }
 
@@ -60,7 +63,10 @@ internal static class FightBatch {
         Environment.SetEnvironmentVariable("HARNESS_NO_RECIPES", "1");
         await using var transport = new TransportWatch(await Program.BackendFor(a));
 
-        Task<bool> Restore(JsonObject boss) => LateBatch.PutBack(transport, host, client, new BossPlan(boss, host, client, admin, extra).Start, staging, Console.Out);
+        var baseline = await BatchBaseline.Open(transport, host, client, admin, staging, dir,
+            bosses.Where(x => x.skip == null).Select(x => new BossPlan(x.boss, host, client, admin, extra).Start).ToList(), Console.Out);
+        async Task<bool> Restore(JsonObject boss) =>
+            await LateBatch.PutBack(transport, host, client, new BossPlan(boss, host, client, admin, extra).Start, staging, Console.Out) & await baseline.Restore(Console.Out);
 
         async Task RunOne(JsonObject boss, Row row) {
             var plan = new BossPlan(boss, host, client, admin, extra);
@@ -71,7 +77,7 @@ internal static class FightBatch {
 
         var rows = await Batch<Row>.Run(bosses, dir, "summary.json", a.Flag("retry-failed"), RunOne,
             boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)), r => "# Fights, all bosses\n\n" + Table(r),
-            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))));
+            ledger == null ? null : row => ledger.Write(row.Boss, LedgerEntries(row, Path.Combine(dir, row.Boss))), baseline.Drain);
         Console.WriteLine();
         Console.Write(Table(rows));
         Console.WriteLine($"fight-batch: {Path.Combine(dir, "summary.md")}");

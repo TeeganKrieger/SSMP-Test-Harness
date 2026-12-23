@@ -73,6 +73,11 @@ internal sealed class PersistenceCommands {
             "allowDefaultSaves=false. Refused unless SSMP's multiplayer save folder is active; allowDefaultSaves=true is DANGEROUS " +
             "(the next save writes the change into the normal save slot).",
             PlayerDataSet);
+        d.RegisterSync("playerdata/named",
+            "Every named list of PlayerData (Collectables, Relics, Tools, QuestCompletionData, journal ...): lists {field: {name: entry}}.", NamedGet);
+        d.RegisterSync("playerdata/named-set",
+            "Write one entry of a PlayerData named list in memory. Args: field, name, data (the entry as playerdata/named shows it; null removes it), allowDefaultSaves=false " +
+            "(same safety rule as playerdata/set; not in the undo log).", NamedSet);
         d.RegisterSync("scenedata/get",
             "SceneData persistent bools/ints. Args: scene? (default: current scene; \"*\" = all scenes), match? (regex on the item id), id? (exact id; result.value = its value), " +
             "type? bool|int. Every item reports semiPersistent (IsSemiPersistent: such items are dropped from the save file); id= also result.semiPersistent. " +
@@ -676,6 +681,53 @@ internal sealed class PersistenceCommands {
 
         _plugin.Log.LogInfo($"[playerdata/set] {changed.ToString(Newtonsoft.Json.Formatting.None)}");
         return new JObject { ["changed"] = changed, ["saveFolder"] = info["saveFolder"], ["note"] = "in memory; saved with the game's next save" };
+    }
+
+    // Named lists (SerializableNamedList<TData, TContainer>) ------------------------------------------------------------
+
+    private static (System.Type data, System.Type list)? NamedType(System.Type t) {
+        for (var b = t.BaseType; b != null; b = b.BaseType)
+            if (b.IsGenericType && b.Name.StartsWith("SerializableNamedList", StringComparison.Ordinal)) return (b.GetGenericArguments()[0], b);
+        return null;
+    }
+
+    private JToken NamedGet(CommandRequest req) {
+        var pd = RequirePlayerData();
+        var lists = new JObject();
+        foreach (var f in pd.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance)) {
+            if (NamedType(f.FieldType) is not { } type || f.GetValue(pd) is not { } list) continue;
+            var names = (IEnumerable) type.list.GetMethod("GetValidNames")!.Invoke(list, [null]);
+            var get = type.list.GetMethod("GetData")!;
+            var entries = new JObject();
+            foreach (string name in names) {
+                var value = get.Invoke(list, [name]);
+                entries[name] = value == null ? JValue.CreateNull() : JToken.FromObject(value);
+            }
+
+            lists[f.Name] = entries;
+        }
+
+        return new JObject { ["lists"] = lists };
+    }
+
+    private JToken NamedSet(CommandRequest req) {
+        var field = req.RequireStr("field");
+        var name = req.RequireStr("name");
+        var pd = RequirePlayerData();
+        RequireWritable(req);
+        var f = pd.GetType().GetField(field, BindingFlags.Public | BindingFlags.Instance);
+        if (f == null || NamedType(f.FieldType) is not { } type || f.GetValue(pd) is not { } list)
+            throw new HarnessException("not_found", $"PlayerData has no named list '{field}'");
+        var data = req.Args["data"];
+        if (data == null || data.Type == JTokenType.Null) {
+            var runtime = (IDictionary) type.list.GetField("RuntimeData", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(list);
+            runtime.Remove(name);
+        } else {
+            type.list.GetMethod("SetData")!.Invoke(list, [name, data.ToObject(type.data)]);
+        }
+
+        _plugin.Log.LogInfo($"[playerdata/named-set] {field}/{name} = {data?.ToString(Newtonsoft.Json.Formatting.None) ?? "removed"}");
+        return new JObject { ["field"] = field, ["name"] = name };
     }
 
     // SceneData -------------------------------------------------------------------------------------------------------
