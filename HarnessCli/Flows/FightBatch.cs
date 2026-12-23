@@ -331,8 +331,14 @@ internal static class FightBatch {
 
                 await Sleep(1);
                 var now = await Look(mover);
-                var fits = now.Scene == p.Scene && Math.Abs(now.Y - spot.Y) <= FightRules.HeightFit;
-                Note($"{mover}: set down for {Hx.F(spot.X)},{Hx.F(spot.Y)}, stands at {Hx.F(now.X)},{Hx.F(now.Y)}{(fits ? "" : " (wrong height)")}");
+                if (!now.Controllable) {
+                    await Sleep(2);
+                    now = await Look(mover);
+                }
+
+                // no control where it was set down: water and the like
+                var fits = now.Scene == p.Scene && now.Controllable && Math.Abs(now.Y - spot.Y) <= FightRules.HeightFit;
+                Note($"{mover}: set down for {Hx.F(spot.X)},{Hx.F(spot.Y)}, stands at {Hx.F(now.X)},{Hx.F(now.Y)}{(fits ? "" : now.Controllable ? " (wrong height)" : " (no control there)")}");
                 if (!fits) continue;
                 // the other player's place may be at another height than where this hero stood
                 if (Math.Abs(now.Y - spots[0].Y) > FightRules.HeightFit) _displaced.Add(mover);
@@ -420,6 +426,7 @@ internal static class FightBatch {
 
             _engageForced = log.Contains("ENGAGED via fsm event", StringComparison.Ordinal);
             Note($"boss-start: {result}");
+            _displaced.UnionWith(FightRules.MovedInHeight(log));
             var stuck = new List<string>();
             foreach (var inst in new[] { p.Host, p.Client }) {
                 var st = await Ask(inst, "status");
@@ -726,7 +733,7 @@ internal static class FightBatch {
         private async Task<Step> Leave(string kill) {
             if (_steps[kill].Status == NotTested) return Skip("no kill to leave after");
             var both = await Task.WhenAll(LeaveOne(p.Client), LeaveOne(p.Host));
-            var step = Exit(both[1], both[0]);
+            var step = Exit(both[1], both[0], FightRules.EndsInPrompt.Contains(p.Id));
             foreach (var l in both.Where(l => !l.Out)) {
                 var shot = await Hx.Call(backend, l.Name, "screenshot", new JsonObject { ["maxWidth"] = 960 }, 20000);
                 if (Hx.Ok(shot) && (string?) Hx.R(shot)?["data"] is { Length: > 0 } data) {
@@ -816,6 +823,8 @@ internal static class FightBatch {
             var shut = (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToHashSet();
             var (vars, timeout) = p.Kill(who);
             var (result, log) = await Flow("boss-defeat-shared", vars, timeout);
+            // the flow's own arena step moves heroes too
+            _displaced.UnionWith(FightRules.MovedInHeight(log));
             var failure = log.Split('\n').FirstOrDefault(l => l.Contains("FAIL", StringComparison.Ordinal))?.Trim() ?? "";
             Note($"boss-defeat-shared ({who}): {result} {failure}");
             // death animations and the end of the fight take a while
@@ -829,7 +838,7 @@ internal static class FightBatch {
             var still = await FightRules.StillShut(async () => (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToList(), shut, seconds => Sleep(seconds));
             if (still.Count > 0) Note($"doors still shut: {string.Join(", ", still)}");
             return FightRules.Kill(killer, h, c, still, await ArenaDiffs(true), await FlagOf(p.Host, p.Flag), await FlagOf(p.Client, p.Flag),
-                failure.Length > 0 ? ": " + Hx.Trunc(failure, 80) : "");
+                failure.Length > 0 ? ": " + Hx.Trunc(failure, 80) : "", FightRules.EndsInPrompt.Contains(p.Id));
         }
     }
 

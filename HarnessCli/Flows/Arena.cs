@@ -18,6 +18,8 @@ public static class Arena {
     public const double BossClear = 2.5;       // never closer than this (x) to a boss body that is the reference
     public const double EdgeMargin = 1.5;      // keep this far inside the arena edges
     public const double ViewMargin = 1.0;      // boss must be this far inside the view rectangle
+    public const double FootToCentre = 1.6;    // a standing hero's position is this far above the floor
+    public const double LevelBand = 3.0;       // a spot is "on the same level" within this height of where a hero stands
 
     public sealed record Rect(double MinX, double MaxX, double MinY, double MaxY) {
         public double CenterX => (MinX + MaxX) / 2;
@@ -180,7 +182,13 @@ public static class Arena {
     }
 
     /// <summary>First probed candidate a hero can stand on: floor found, no terrain/hazard problem, floor inside the arena, not inside the boss, clear of the other hero.</summary>
-    public static (Probed? spot, string why) Choose(IReadOnlyList<Probed> probed, ArenaInfo a, IEnumerable<double>? otherHeroX) {
+    public static (Probed? spot, string why) Choose(IReadOnlyList<Probed> probed, ArenaInfo a, IEnumerable<double>? otherHeroX, double? standY = null) {
+        // first a floor at the height a hero stands at now: a pit or a pool below the arena floor is in the box too
+        if (standY is { } y) {
+            var level = probed.Where(p => p.FloorY is { } f && Math.Abs(f + FootToCentre - y) <= LevelBand).ToList();
+            if (level.Count > 0 && Choose(level, a, otherHeroX) is { spot: not null } found) return found;
+        }
+
         var why = new List<string>();
         foreach (var p in probed) {
             if (p.FloorY == null) { why.Add($"x {p.X:0.#}: no floor"); continue; }
@@ -322,20 +330,35 @@ public static class Arena {
                     Say($"{inst}: arena/probe unavailable ({Hx.Err(pr)}): spots are not checked for hazards");
                 }
 
-                var (spot, why) = Choose(probed, arena, chosenX);
-                if (spot == null) warn = $"{inst}: NO floor spot found in the arena {arena.Rect} ({why}); left at ({h.X:0.#},{h.Y:0.#}) ({verdicts[i].Reason})";
-                else {
+                var standY = states.Where(o => o.X != null && o.Y != null && o.Scene == expectedScene && arena.Rect.Contains(o.X.Value, o.Y.Value, 0))
+                    .OrderBy(o => o.Name == h.Name ? 0 : 1).Select(o => o.Y).FirstOrDefault();
+                for (var attempt = 0; attempt < 3; attempt++) {
+                    var (spot, why) = Choose(probed, arena, chosenX, standY);
+                    if (spot == null) { warn = $"{inst}: NO floor spot found in the arena {arena.Rect} ({why}); left at ({h.X:0.#},{h.Y:0.#}) ({verdicts[i].Reason})"; break; }
                     var set = await Call(inst, "hero/set", new JsonObject { ["x"] = spot.X, ["y"] = spot.FloorY!.Value + 0.5, ["snapToFloor"] = true, ["floorWaitMs"] = 3000 }, 15000);
-                    if (!Hx.Ok(set)) warn = $"{inst}: hero/set to ({spot.X:0.#},{spot.FloorY:0.#}) failed: {Hx.Err(set)}";
-                    else {
-                        moved++;
-                        chosenX.Add(spot.X);
-                        entry["moved"] = true;
-                        entry["to"] = new JsonObject { ["x"] = spot.X, ["floorY"] = spot.FloorY };
-                        entry["reason"] = verdicts[i].Reason;
-                        Say($"{inst}: MOVED from ({h.X:0.#},{h.Y:0.#}) [{verdicts[i].Reason}] to x {spot.X:0.#} on floor y {spot.FloorY:0.#}");
+                    if (!Hx.Ok(set)) { warn = $"{inst}: hero/set to ({spot.X:0.#},{spot.FloorY:0.#}) failed: {Hx.Err(set)}"; break; }
+                    // water and the like: the hero floats or falls instead of standing where put
+                    if (settleMs > 0) await Task.Delay(settleMs, ct);
+                    var landed = (await Read(inst, inst)).h.Y;
+                    // an old plugin gives no floor to compare with
+                    if (Hx.Ok(pr) && landed != null && Math.Abs(landed.Value - (spot.FloorY.Value + FootToCentre)) > 1.5) {
+                        Say($"{inst}: does not stay at x {spot.X:0.#} on floor y {spot.FloorY:0.#} (at y {landed:0.#}): another spot");
+                        probed = probed.Where(p => p.X != spot.X).ToList();
+                        warn = $"{inst}: no spot in the arena where the hero stays";
+                        continue;
                     }
+
+                    warn = null;
+                    moved++;
+                    chosenX.Add(spot.X);
+                    entry["moved"] = true;
+                    entry["to"] = new JsonObject { ["x"] = spot.X, ["floorY"] = spot.FloorY };
+                    entry["reason"] = verdicts[i].Reason;
+                    Say($"{inst}: MOVED from ({h.X:0.#},{h.Y:0.#}) [{verdicts[i].Reason}] to x {spot.X:0.#} on floor y {spot.FloorY:0.#}");
+                    break;
                 }
+
+                if (warn != null && (bool?) entry["moved"] != true) entry["unplaced"] = true;
             }
 
             if (warn != null) { warnings.Add(warn); entry["warning"] = warn; Say("WARNING " + warn); }
@@ -363,7 +386,7 @@ public static class Arena {
         for (var i = 0; i < order.Count; i++) {
             var e = (JsonObject) heroesJson[i]!;
             var pos = (e["after"] ?? e["before"]) as JsonObject;
-            var within = arena != null && states[i].Scene == expectedScene && pos != null && arena.Rect.Contains(Hx.Num(pos["x"])!.Value, Hx.Num(pos["y"])!.Value);
+            var within = arena != null && (bool?) e["unplaced"] != true && states[i].Scene == expectedScene && pos != null && arena.Rect.Contains(Hx.Num(pos["x"])!.Value, Hx.Num(pos["y"])!.Value);
             e["inside"] = within;
             inside &= within;
         }

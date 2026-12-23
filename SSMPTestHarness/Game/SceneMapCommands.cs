@@ -384,8 +384,29 @@ internal sealed class SceneMapCommands {
             above = solid;
         }
 
-        // One-way platforms are not found by OverlapPoint: fall back to the ray.
-        return best ?? FloorBelow(x, y + 0.5f, down);
+        // OverlapPoint does not find one-way platforms and edge colliders, also not when some solid floor lies below them: walk down by rays.
+        var from = y + up;
+        for (var i = 0; i < 24 && from > y - down; i++) {
+            if (SurfaceBelow(x, from, from - (y - down), filter) is not { } top) break;
+            if (Physics2D.OverlapBox(new Vector2(x, top + 1.45f), new Vector2(0.2f, 2.5f), 0f, filter, buf) == 0 &&
+                (best == null || Mathf.Abs(top - y) < Mathf.Abs(best.Value - y))) best = top;
+            from = top - 0.3f;
+        }
+
+        return best;
+    }
+
+    /// <summary>As FloorBelow, without the colliders the ray starts inside of.</summary>
+    private static float? SurfaceBelow(float x, float fromY, float maxDrop, ContactFilter2D filter) {
+        var hits = new RaycastHit2D[8];
+        var n = Physics2D.Raycast(new Vector2(x, fromY), Vector2.down, filter, hits, maxDrop);
+        float? best = null;
+        for (var i = 0; i < n; i++) {
+            if (hits[i].collider == null || hits[i].normal.y < 0.5f || hits[i].distance < 0.01f) continue;
+            if (best == null || hits[i].point.y > best) best = hits[i].point.y;
+        }
+
+        return best;
     }
 
     private static bool SolidAt(Vector2 p, ContactFilter2D filter, Collider2D[] buf) => Physics2D.OverlapPoint(p, filter, buf) > 0;

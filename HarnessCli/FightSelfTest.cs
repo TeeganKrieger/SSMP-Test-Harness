@@ -36,6 +36,7 @@ internal static class FightSelfTest {
         Stopping();
         Elsewhere();
         Placement();
+        Floors();
         Asleep();
         return _failures;
     }
@@ -297,6 +298,22 @@ internal static class FightSelfTest {
         ]);
         var box = Arena.ArenaRectOf(new Arena.Data(null, null, null, null), new Arena.BossState(185.1, 22.5, true, false), [hero]);
         Check(box?.Rect.MinY == 20, "arena: a boss just past the edge does not move the arena to the room below: " + box?.Rect);
+    }
+
+    /// <summary>Plasmified Zango, Palestag, Trobbio, Grand Mother Silk: 2026-12-23.</summary>
+    private static void Floors() {
+        var arena = new Arena.ArenaInfo(new Arena.Rect(-11.7, 76.1, -0.8, 23.7), "lock", 20.7, 8, true, "");
+        var spots = new List<Arena.Probed> { new(14.7, 8, 0, null, null, []), new(26.7, 8, 6, null, null, []) };
+        Check(Arena.Choose(spots, arena, null, 8.6).spot?.X == 26.7 && Arena.Choose(spots, arena, null).spot?.X == 14.7 && Arena.Choose(spots, arena, null, 20).spot?.X == 14.7,
+            "floors: the level a hero stands on comes before a lower one; without one the order holds");
+        var moved = MovedInHeight("> arena pc-a-5: MOVED from (48.7,8.6) [boss is not in view] to x 14.7 on floor y 0\n arena pc-a-6: MOVED from (48.9,8.6) [x] to x 26.7 on floor y 6");
+        Check(moved.SequenceEqual(["pc-a-5"]), "floors: a flow's move to another height is noticed");
+        var held = C(Gone) with { Controllable = false };
+        var waiting = Kill("host", H(Gone), held, ["gate"], [], true, true, "", true);
+        var leaver = new Leaver("a", false, "", false, 71, 14, false, ["gate"], false);
+        Check(waiting.Status == NotTested && waiting.Note == "b waits for a prompt (talk or Bind)" && Kill("host", H(Gone), held, [], [], true, true, "").Status == Fail &&
+              Exit(leaver, leaver, true).Status == NotTested && Exit(leaver, leaver).Status == Fail && EndsInPrompt.Contains("grandmothersilk"),
+            "floors: a fight that ends in a prompt is not 'no control'");
     }
 
     private sealed class Rooms(string before, string after, Dictionary<string, JsonNode> values) : HarnessCli.Client.IHarnessBackend {
