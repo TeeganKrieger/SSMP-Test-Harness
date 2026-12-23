@@ -79,6 +79,10 @@ public sealed class VisualEvent {
     public long t0, t1;
     /// <summary>The true start was at most this many ms before t0 (time since the last look). "slow" lines: looks that far apart from t0 to t1.</summary>
     public long late;
+    /// <summary>The object pool's spawn this came with (0 = none): its number, time and place.</summary>
+    public int spawn;
+    public long st;
+    public double ox, oy;
     /// <summary>Place at the start, the last place seen while on, and where this game's own hero was then.</summary>
     public double x, y, z, x1, y1, hx, hy;
 }

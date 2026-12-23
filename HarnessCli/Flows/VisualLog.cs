@@ -58,7 +58,135 @@ internal sealed class VisualLog {
         _samples.Any(s => s.scene == scene && Math.Abs(s.t - t) <= sec * 1000 &&
                           s.items.Any(i => i.a >= 0.05 && VisualTiming.Kind(i.key) == kind && Math.Sqrt(Sq(i.x - x) + Sq(i.y - y)) <= within));
 
-    public static VisualItem Item(VisualEvent e) => new() { key = e.key, kind = e.kind, role = e.role, x = e.x, y = e.y, z = e.z, cx = e.x, cy = e.y };
+    /// <summary>One switching on of one object (a pooled copy, a falling rock with its dust, a bursting pustule): all its parts.</summary>
+    internal sealed class Activation {
+        public required string Scene, Root;
+        public readonly List<VisualEvent> Parts = new();
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex Copy = new(@" \(\d+\)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The path with the copy numbers of the first name gone (those of pooled copies differ between the games). The numbers below stay: scene
+    /// objects (a pod next to a pod) carry the same ones in both games.</summary>
+    private static string Path(string key) {
+        var i = key.IndexOf('/');
+        return i < 0 ? Copy.Replace(key, "") : Copy.Replace(key[..i], "") + key[i..];
+    }
+
+    /// <summary>The path without the copy number of its last name.</summary>
+    private static string Sibling(string path) => System.Text.RegularExpressions.Regex.Replace(path, @" \(\d+\)$", "");
+
+    /// <summary>
+    /// Which parts belong together. New logs say which spawn of the object pool a part came with. Else the owner is the outermost object above the
+    /// part that was switched on itself (a shot, a burst of projectiles): each switching on of it takes the parts that start or end at its place.
+    /// Such siblings that differ only in a copy number ("burst" / "burst (1)") and start together at one place are one: how many of them fire is
+    /// chance. <paramref name="other"/>: the other game's log, so that both name the owners alike.
+    /// Parts with no such owner go together when they have the same parent and start within 1.5 s at about one x.
+    /// </summary>
+    public Dictionary<VisualEvent, Activation> Activations(VisualLog other, VisualConfig cfg) {
+        var res = new Dictionary<VisualEvent, Activation>(ReferenceEqualityComparer.Instance);
+        var drawn = Events.Concat(other.Events).Select(e => Path(e.key)).ToHashSet(StringComparer.Ordinal);
+        var above = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in drawn)
+            for (var i = path.IndexOf('/'); i >= 0; i = path.IndexOf('/', i + 1)) above.Add(path[..i]);
+        string Owner(string key) {
+            var path = Path(key);
+            for (var i = path.IndexOf('/'); i >= 0; i = path.IndexOf('/', i + 1))
+                if (drawn.Contains(path[..i])) return Sibling(path[..i]);
+            // itself the outermost: it has parts of its own
+            if (above.Contains(path)) return Sibling(path);
+            var last = path.LastIndexOf('/');
+            return last < 0 ? path : path[..last];
+        }
+
+        foreach (var g in Events.GroupBy(e => (e.scene, root: Owner(e.key)))) {
+            void Add(Activation act, VisualEvent e) {
+                act.Parts.Add(e);
+                res[e] = act;
+            }
+
+            Activation New() => new() { Scene = g.Key.scene, Root = g.Key.root };
+            foreach (var spawn in g.Where(e => e.spawn != 0).GroupBy(e => e.spawn)) {
+                Activation? act = null;
+                foreach (var e in spawn) {
+                    if (act == null || e.t0 - act.Parts[^1].t0 > cfg.MatchSec * 1000) act = New();
+                    Add(act, e);
+                }
+            }
+
+            var rest = g.Where(e => e.spawn == 0).ToList();
+            var own = new List<Activation>();
+            bool Itself(VisualEvent e) => Sibling(Path(e.key)) == g.Key.root;
+            foreach (var e in rest.Where(Itself)) {
+                var act = own.LastOrDefault(o => e.t0 - o.Parts[0].t0 <= 1500 && Math.Sqrt(Sq(e.x - o.Parts[0].x) + Sq(e.y - o.Parts[0].y)) <= 1 &&
+                                                 o.Parts.All(p => p.key != e.key));
+                if (act == null) own.Add(act = New());
+                Add(act, e);
+            }
+
+            var loose = new List<Activation>();
+            foreach (var e in rest.Where(e => !Itself(e))) {
+                Activation? best = null;
+                var near = 3.0;
+                foreach (var act in own) {
+                    var a = act.Parts[0];
+                    var d = double.MaxValue;
+                    if (Math.Abs(e.t0 - a.t0) <= 1500) d = Math.Sqrt(Sq(e.x - a.x) + Sq(e.y - a.y));
+                    if (a.t1 != 0 && e.t0 >= a.t1 - 300 && e.t0 <= a.t1 + 500) d = Math.Min(d, Math.Sqrt(Sq(e.x - a.x1) + Sq(e.y - a.y1)));
+                    if (d <= near) (best, near) = (act, d);
+                }
+
+                best ??= loose.LastOrDefault(act => e.t0 - act.Parts[0].t0 <= 1500 && Math.Abs(e.x - act.Parts[0].x) <= 1);
+                if (best == null) loose.Add(best = New());
+                Add(best, e);
+            }
+        }
+
+        return res;
+    }
+
+    /// <summary>The place to compare: where the pool put the object, for what started with that; else where it was first seen.</summary>
+    public static (double x, double y) Place(VisualEvent e) => e.spawn != 0 && e.t0 - e.st <= 100 ? (e.ox, e.oy) : (e.x, e.y);
+
+    /// <summary>
+    /// The same activation in the other game, one to one, found by any part both have: at most MatchSec apart, at the same place first.
+    /// Kinds in <paramref name="falls"/> have no place but x (they fall from anywhere).
+    /// </summary>
+    public static Dictionary<Activation, Activation> Mates(IEnumerable<Activation> mine, IEnumerable<Activation> theirs, HashSet<(string, string)> falls, VisualConfig cfg) {
+        var others = theirs.ToLookup(a => (a.Scene, a.Root));
+        var cand = new List<(bool elsewhere, double score, int order, Activation a, Activation b)>();
+        foreach (var a in mine) {
+            foreach (var b in others[(a.Scene, a.Root)]) {
+                (double d, double dt)? best = null;
+                foreach (var p in a.Parts) {
+                    var kind = VisualTiming.Kind(p.key);
+                    foreach (var q in b.Parts) {
+                        var dt = Math.Abs(q.t0 - p.t0) / 1000.0;
+                        if (dt > cfg.MatchSec || VisualTiming.Kind(q.key) != kind) continue;
+                        var ((px, py), (qx, qy)) = (Place(p), Place(q));
+                        var d = falls.Contains((a.Scene, kind)) ? Math.Abs(px - qx) : Math.Sqrt(Sq(px - qx) + Sq(py - qy));
+                        if (best == null || (d > cfg.PlaceTol, dt + 0.3 * d).CompareTo((best.Value.d > cfg.PlaceTol, best.Value.dt + 0.3 * best.Value.d)) < 0) best = (d, dt);
+                    }
+                }
+
+                if (best is var (distance, time)) cand.Add((distance > cfg.PlaceTol, time + 0.3 * distance, cand.Count, a, b));
+            }
+        }
+
+        var res = new Dictionary<Activation, Activation>();
+        var taken = new HashSet<Activation>();
+        foreach (var c in cand.OrderBy(c => c.elsewhere).ThenBy(c => c.score).ThenBy(c => c.order)) {
+            if (res.ContainsKey(c.a) || !taken.Add(c.b)) continue;
+            res[c.a] = c.b;
+        }
+
+        return res;
+    }
+
+    public static VisualItem Item(VisualEvent e) {
+        var (x, y) = Place(e);
+        return new VisualItem { key = e.key, kind = e.kind, role = e.role, x = x, y = y, z = e.z, cx = x, cy = y };
+    }
 
     private static double Sq(double d) => d * d;
 

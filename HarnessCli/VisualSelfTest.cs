@@ -670,6 +670,56 @@ internal static class VisualSelfTest {
         Check(back is { seq: 7, t: 9, scene: "Wisp_02", held: false, imgW: 2 } && back.heroes[0].x == 1.5 && back.items[0] is { key: "Pod", a: 0.5, frame: 3, dt: 33, sprite: null } &&
               back.settings!["fade"] == "0" && back.img == VisualPack.Image([1, 2, 3, 4, 5, 6]), "visual: a packed sample comes back whole");
 
+        // twenty rocks, each with a sprite under either of two sibling names and dust, falling from a height of its own game's choosing
+        static List<VisualEvent> Rocks20(int seed, Func<int, double> aside) {
+            var rnd = new Random(seed);
+            return Enumerable.Range(0, 20).SelectMany(k => {
+                var (sec, x) = (4 + 1.2 * k + rnd.NextDouble() * 0.2, 30 + 9 * (k % 5) + aside(k));
+                var height = 40 + rnd.NextDouble() * 20;
+                return new[] {
+                    On("Rocks/Positioner/particles/falling", sec - 0.3, 1, x, 26),
+                    On(rnd.Next(2) == 0 ? "Rocks/Positioner/Sprites/Sprite" : "Rocks/Positioner/Sprites/Sprite (1)", sec, 3, x, height, endY: -2)
+                };
+            }).ToList();
+        }
+
+        r = Cmp(Rocks20(1, _ => 0), Rocks20(2, _ => 0));
+        Check(r.Findings.Count == 0, "visual log: 20 rocks, random sibling and height per game: nothing: " + Say(r));
+        r = Cmp(Rocks20(1, _ => 0), Rocks20(2, k => k % 4 == 1 ? 4 : 0));
+        Check(r.Findings is [{ Kind: "out-of-step" } some] && some.Detail.Contains("at another place (typically 4.0"), "visual log: the same with 5 of them really elsewhere: " + Say(r));
+        // a part that only some of the objects show, a different choice in each game, is a look; one that one game never shows is not
+        static IEnumerable<VisualEvent> Extra(int seed, Func<int, bool> with) => Rocks20(seed, _ => 0).Concat(Enumerable.Range(0, 20).Where(with)
+            .Select(k => On("Rocks/Positioner/particles/crumbs", 4 + 1.2 * k, 0.5, 30 + 9 * (k % 5), 20)));
+        r = Cmp(Extra(1, k => k % 3 == 0), Extra(2, k => k % 3 == 1));
+        Check(r.Findings.Count == 0, "visual log: a part on some objects, other ones in each game: nothing: " + Say(r));
+        r = Cmp(Extra(1, k => k % 2 == 0), Extra(2, k => k == 0));
+        Check(r.Findings.Any(f => f.Detail.Contains("without a partner")), "visual log: a part the client mostly lacks is reported: " + Say(r));
+
+        // bursts whose number of splashes differs
+        static IEnumerable<VisualEvent> Splashes(Func<int, int> n) => Enumerable.Range(0, 8).SelectMany(k => Enumerable.Range(0, n(k))
+            .Select(i => On($"Vines/Pod {k}/shots/burst ({i})/splash", 6 + 2 * k + 0.05 * i, 0.6, 35 + 4 * k, 12))
+            .Prepend(On($"Vines/Pod {k}/shots", 6 + 2 * k, 1, 35 + 4 * k, 12)));
+        r = Cmp(Splashes(_ => 1), Splashes(k => 1 + k % 3));
+        Check(r.Findings.Count == 0, "visual log: more or fewer copies of a part are no difference: " + Say(r));
+
+        // pods side by side, each firing two or three bursts, a different number in each game; one game logs no splash at all for some
+        static IEnumerable<VisualEvent> Pods(Func<int, int> n) => Enumerable.Range(0, 12).SelectMany(k => Enumerable.Range(0, n(k)).SelectMany(i => {
+            var name = $"Vines/Pod ({k})/shots" + (i == 0 ? "" : $" ({i})");
+            var shot = On(name, 6 + 1.5 * k + 0.1 * i, 0.8, 35 + 2 * k, 12);
+            return (k + i) % 4 == 0 && n(0) == 2 ? new[] { shot } : [shot, On(name + "/burst (1)/splash", 6.4 + 1.5 * k + 0.1 * i, 0.5, 35 + 2 * k, 12)];
+        }));
+        r = Cmp(Pods(k => 2), Pods(k => 3 - k % 2));
+        Check(r.Findings.Count == 0, "visual log: pods firing another number of bursts in each game: nothing: " + Say(r));
+
+        // new logs say where the pool put a shot: first seen late and elsewhere it is still the same place
+        static IEnumerable<VisualEvent> Spawned(double seen) => Enumerable.Range(0, 8).Select(k => {
+            var e = On("Shot", 6 + 2 * k, 1.5, 50 + seen, 14);
+            (e.spawn, e.st, e.ox, e.oy) = (k + 1, e.t0, 50, 14);
+            return e;
+        });
+        r = Cmp(Spawned(0), Spawned(4));
+        Check(r.Findings.Count == 0, "visual log: the pool's spawn place counts, not where it was first seen: " + Say(r));
+
         // homing shots: one start, each game's shot ends at that game's own hero (heroes at x = 30 on the host and 65 on the client)
         static IEnumerable<VisualEvent> Shots(double endX, double heroX) => Enumerable.Range(0, 4).Select(k =>
             On("Whale/Shot", 6 + 4 * k, 1.5, 50, 14, endX: endX, endY: 8, heroX: heroX, heroY: 8));

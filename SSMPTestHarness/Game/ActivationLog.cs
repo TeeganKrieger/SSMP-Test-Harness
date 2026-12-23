@@ -37,6 +37,14 @@ internal sealed class ActivationLog {
         public ParticleSystem? System;
         public VisualEvent? Open;
         public bool On;
+        public Spawn? From;
+    }
+
+    private sealed class Spawn {
+        public GameObject Go = null!;
+        public int Id;
+        public long T;
+        public double X, Y;
     }
 
     /// <summary>A switched off object (itself, not only by a parent) and the entries below it: none of them can show before it is switched on.</summary>
@@ -67,8 +75,11 @@ internal sealed class ActivationLog {
     private readonly Action<Action> _guard;
     private readonly Ring _hot = new(), _cold = new(), _parked = new();
     private readonly Dictionary<int, Gate> _gates = new();
-    private readonly HashSet<int> _known = new(), _roots = new();
-    private readonly Queue<GameObject> _newRoots = new(), _spawned = new();
+    private readonly Dictionary<int, Watched?> _known = new();
+    private readonly HashSet<int> _roots = new();
+    private readonly Queue<GameObject> _newRoots = new();
+    private readonly List<Spawn> _spawned = new();
+    private int _spawns;
     private readonly List<GameObject> _rootList = new();
     private readonly List<VisualEvent> _events = new();
     private Transform? _pool;
@@ -124,8 +135,11 @@ internal sealed class ActivationLog {
         _guard(Detach);
     }
 
+    /// <summary>The pool has placed and switched on an object. It calls itself for a pool it has to make first, hence the check.</summary>
     private static void Spawned(GameObject __result) {
-        if (__result != null && _current is { } log) log._spawned.Enqueue(__result);
+        if (__result == null || _current is not { } log || (log._spawned.Count > 0 && log._spawned[^1].Go == __result)) return;
+        var p = __result.transform.position;
+        log._spawned.Add(new Spawn { Go = __result, Id = ++log._spawns, T = Now, X = R(p.x), Y = R(p.y) });
     }
 
     /// <summary>For the cost line: the log's own time, the list and how old its looks were.</summary>
@@ -216,7 +230,7 @@ internal sealed class ActivationLog {
                 watch.Restart();
             }
 
-            if (r != null) _guard(() => Take(r, false, Now));
+            if (r != null) _guard(() => Take(r, false, Now, null));
         }
 
         _attachMs = Math.Max(_attachMs, watch.Elapsed.TotalMilliseconds);
@@ -233,8 +247,10 @@ internal sealed class ActivationLog {
     /// copy, or to something fought, hit by, stood on or used. Scenery that is just there is left alone. <paramref name="looked"/>: when this one was
     /// last known not to be there.
     /// </summary>
-    private void Take(Renderer r, bool spawned, long looked) {
-        if (!_known.Add(r.GetInstanceID())) return;
+    private void Take(Renderer r, bool spawned, long looked, Spawn? from) {
+        var known = r.GetInstanceID();
+        if (_known.ContainsKey(known)) return;
+        _known[known] = null;
         var go = r.gameObject;
         var t = r.transform;
         if (go.layer == UiLayer || _remote(t)) return;
@@ -242,7 +258,7 @@ internal sealed class ActivationLog {
         if (root == "_GameCameras") return;
         var hero = HeroController.UnsafeInstance;
         if (hero != null && t.IsChildOf(hero.transform)) return;
-        var w = new Watched { R = r, Go = go, T = t, Looked = looked };
+        var w = new Watched { R = r, Go = go, T = t, Looked = looked, From = from };
         if (r is ParticleSystemRenderer) {
             w.System = go.GetComponent<ParticleSystem>();
             if (w.System == null || (w.System.main.loop && w.System.isPlaying)) return;
@@ -251,6 +267,7 @@ internal sealed class ActivationLog {
         var on = On(w);
         if (w.System == null && on && !spawned && !root.EndsWith("(Clone)", StringComparison.Ordinal) && _role(t) == "scenery") return;
         _entries++;
+        _known[known] = w;
         if (w.System != null) _particles++;
         // a copy made just now that is already showing has just appeared; what was there when the room loaded has not
         w.On = on && !spawned;
@@ -318,6 +335,13 @@ internal sealed class ActivationLog {
             x = R(p.x), y = R(p.y), z = R(p.z), x1 = R(p.x), y1 = R(p.y)
         };
         e.role = e.key.StartsWith("entity:", StringComparison.Ordinal) ? "gameplay" : _role(w.T);
+        if (w.From is { } s) {
+            e.spawn = s.Id;
+            e.st = s.T;
+            e.ox = s.X;
+            e.oy = s.Y;
+        }
+
         Hero(e);
     }
 
@@ -359,24 +383,34 @@ internal sealed class ActivationLog {
     private void Frame(Stopwatch watch) {
         var now = Now;
         // what the pool has just handed out: seen in the very frame
-        while (_spawned.Count > 0) {
-            var go = _spawned.Dequeue();
-            if (go == null) continue;
-            if (_gates.TryGetValue(go.GetInstanceID(), out var g)) {
+        foreach (var s in _spawned) {
+            if (s.Go == null) continue;
+            var renderers = s.Go.GetComponentsInChildren<Renderer>(true);
+            // its parts start anew, even if taken back and handed out again within one frame
+            foreach (var r in renderers) {
+                if (!_known.TryGetValue(r.GetInstanceID(), out var w) || w == null) continue;
+                if (w.Open != null) End(w, now);
+                w.On = false;
+                w.From = s;
+            }
+
+            if (_gates.TryGetValue(s.Go.GetInstanceID(), out var g)) {
                 g.Looked = now;
                 Open(g, now);
             }
 
-            // new copies, or children not held by that gate
-            foreach (var r in go.GetComponentsInChildren<Renderer>(true)) Take(r, true, now);
+            // new copies
+            foreach (var r in renderers) Take(r, true, now, s);
         }
+
+        _spawned.Clear();
 
         // other copies arrive as new root objects; the count costs nearly nothing, a full look now and then catches swaps
         if (RootCount() != _rootCount || ++_sinceRoots >= 30) NewRoots(now);
         while (_newRoots.Count > 0 && watch.Elapsed.TotalMilliseconds < HotMs) {
             var root = _newRoots.Dequeue();
             if (root == null) continue;
-            foreach (var r in root.GetComponentsInChildren<Renderer>(true)) Take(r, true, _rootsLooked);
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true)) Take(r, true, _rootsLooked, null);
         }
 
         _rootsLooked = now;

@@ -37,6 +37,8 @@ internal sealed class VisualConfig {
     public double AimDist = 3, AimApart = 3;
     public double TimeTol = 0.6, PlaceTol = 1.5, FallStep = 12, MatchSec = 3, ShortSec = 4, OwnDist = 3, OffShare = 0.34, HeroesFar = 10, RoomSec = 3, MoveMin = 0.5, ChurnSec = 3, SameTol = 0.6;
     public int ChurnTimes = 4, Swarm = 6;
+    /// <summary>OffShare with activation logs: chance differences are rare there.</summary>
+    public double LogOffShare = 0.2;
     /// <summary>Largest difference of the camera zoom for which a hero without input still sees a normal view; below this share of compared pairs the result is incomplete.</summary>
     public double ZoomTol = 0.05, MinCompared = 0.5, InputOffShare = 0.9, NoControlShare = 0.5;
     /// <summary>Below this typical share of the picture the cameras count as apart. A sprite of scenery that has not changed for LeftoverSec is a finished effect.</summary>
