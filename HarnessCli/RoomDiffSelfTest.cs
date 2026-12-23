@@ -90,6 +90,7 @@ internal static class RoomDiffSelfTest {
         Intro();
         Engaging();
         MovedMidWalk();
+        Pooled();
         Batch();
         return _failures;
     }
@@ -187,6 +188,26 @@ internal static class RoomDiffSelfTest {
         Action<RoomSnapshot> Joint(bool under) => s => Add("Joint", 7, true, under ? s.objects.FindIndex(o => o.n == "Gate") : -1, ("renderer.enabled", "true"))(s);
         var hung = With(Joint(true), Joint(false));
         Check(hung.Findings.All(f => !f.Path.Contains("Joint")), "room-diff: the same object hung elsewhere at the same place is one object: " + Show(hung.Findings));
+    }
+
+    /// <summary>Palestag's sickles, 2026-12-23: the host's are pooled objects in DontDestroyOnLoad, the client's copies are in the room.</summary>
+    private static void Pooled() {
+        static Action<RoomSnapshot> Sickle(bool? pooled, int parent = -1, double x = 30) => s => s.objects.Add(new RoomObject {
+            id = -9000 - s.objects.Count, n = "White Sickle(Clone)", x = x, y = 12, lx = x, ly = 12, p = parent, pool = pooled, c = new() { ["renderer.enabled"] = "true" }
+        });
+        static bool Seen(RoomResult r) => r.Findings.Any(f => f.Path.Contains("White Sickle"));
+        var same = Run(new Room { Edit = Sickle(true) }, new Room { Edit = Sickle(null) });
+        Check(!Seen(same), "room-diff pool: host pooled, client in the room, same place: no difference: " + Show(same.Findings));
+        Check(Seen(Run(new Room(), new Room { Edit = Sickle(null) })) && Seen(Run(new Room { Edit = Sickle(true) }, new Room())), "room-diff pool: only one game has it: a difference");
+        var nested = Run(new Room { Edit = Sickle(true) }, new Room {
+            Edit = s => {
+                s.objects.Add(new RoomObject { id = 8000, n = "Holder", x = 0, y = 0 });
+                Sickle(null, s.objects.Count - 1)(s);
+            }
+        });
+        Check(!Seen(nested), "room-diff pool: also when the copy hangs inside something only that game has: " + Show(nested.Findings));
+        var read = RoomCompare.Read(RoomCompare.Write(Snap(true, new Room { Edit = Sickle(true) })));
+        Check(read.objects[^1].pool == true && read.objects[0].pool == null, "room-diff pool: the mark is stored; recordings without it load");
     }
 
     private static void Spawned() {

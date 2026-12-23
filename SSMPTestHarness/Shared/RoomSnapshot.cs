@@ -24,6 +24,8 @@ public sealed class RoomObject {
     /// <summary>SSMP entity id when this object is the root of a synced entity (the original or the copy), else -1.</summary>
     public int e = -1;
     public string? type, role;
+    /// <summary>A pooled object in use in DontDestroyOnLoad (or below one): matched with the other game's by name and place, wherever that one lives.</summary>
+    public bool? pool;
     /// <summary>Component state, key -> value: renderer.*, fade.alpha, collider*, camlock*, fsm:NAME.*, anim.*, particles, audio*.</summary>
     public Dictionary<string, string>? c;
 }

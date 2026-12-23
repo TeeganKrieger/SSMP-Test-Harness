@@ -794,6 +794,9 @@ Recording cost: no sample should take over 8 ms. What costs much only once (text
 
 ## Late-entry room diff (`harness room-diff`, `harness late-entry`)
 
+Pooled objects in use in DontDestroyOnLoad that are drawn or collide are part of the snapshot and are matched with the other game's by name and
+place, so the host's pooled projectile and the client's copy in the room are one object (needs the plugin with `room/state` pool objects).
+
 A one-time event (boss intro, phase change) changes the room only for players who are there at that moment. `room-diff` finds what a player who came LATE is missing, by comparing the
 complete state of the room in two games. Informational only: the exit code does not depend on findings.
 

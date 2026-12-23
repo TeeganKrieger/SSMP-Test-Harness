@@ -43,7 +43,7 @@ internal sealed class RoomCommands {
         }
 
         d.Register("room/state",
-            "Read-only snapshot of every object of the loaded scenes (active or not) and of the room settings, for `harness room-diff`. Args: budgetMs=4 (per frame), " +
+            "Read-only snapshot of every object of the loaded scenes (active or not), of the pooled objects in use in DontDestroyOnLoad (pool=true) and of the room settings, for `harness room-diff`. Args: budgetMs=4 (per frame), " +
             "maxObjects=80000. Returns scene, objects, frames, ms, maxSliceMs, capped, data (base64 of gzip JSON lines: objects, then the header).",
             Read);
     }
@@ -82,7 +82,7 @@ internal sealed class RoomCommands {
         Settings(head);
 
         // depth first, children pushed in reverse so that siblings come out in their order
-        var stack = new Stack<(Transform t, int parent)>();
+        var stack = new Stack<(Transform t, int parent, bool pooled)>();
         var roots = new List<Transform>();
         for (var i = 0; i < SceneManager.sceneCount; i++) {
             var scene = SceneManager.GetSceneAt(i);
@@ -91,14 +91,22 @@ internal sealed class RoomCommands {
             foreach (var go in scene.GetRootGameObjects()) roots.Add(go.transform);
         }
 
-        for (var i = roots.Count - 1; i >= 0; i--) stack.Push((roots[i], -1));
+        var sceneRoots = roots.Count;
+        try {
+            roots.AddRange(PooledObjects.InUse());
+        } catch (Exception e) {
+            head.errors++;
+            _plugin.Log.LogWarning($"room/state: pooled objects not read: {e.Message}");
+        }
+
+        for (var i = roots.Count - 1; i >= 0; i--) stack.Push((roots[i], -1, i >= sceneRoots));
 
         var buffer = new MemoryStream();
         var json = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
         var count = 0;
         using (var writer = new StreamWriter(new GZipStream(buffer, System.IO.Compression.CompressionLevel.Fastest, true), new UTF8Encoding(false))) {
             while (stack.Count > 0 && !req.Cancelled) {
-                var (t, parent) = stack.Pop();
+                var (t, parent, pooled) = stack.Pop();
                 // destroyed since it was listed; SSMP's remote players are not part of the room
                 if (t == null || (parent < 0 && t.name.StartsWith("Player Container", StringComparison.Ordinal))) continue;
                 if (count >= max) {
@@ -107,8 +115,10 @@ internal sealed class RoomCommands {
                 }
 
                 try {
-                    writer.WriteLine(JsonConvert.SerializeObject(Describe(t, parent, entities), json));
-                    for (var i = t.childCount - 1; i >= 0; i--) stack.Push((t.GetChild(i), count));
+                    var described = Describe(t, parent, entities);
+                    if (pooled) described.pool = true;
+                    writer.WriteLine(JsonConvert.SerializeObject(described, json));
+                    for (var i = t.childCount - 1; i >= 0; i--) stack.Push((t.GetChild(i), count, pooled));
                     count++;
                 } catch (Exception e) {
                     if (head.errors++ == 0) _plugin.Log.LogWarning($"room/state: {e}");
