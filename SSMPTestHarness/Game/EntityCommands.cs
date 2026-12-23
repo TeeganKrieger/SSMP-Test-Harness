@@ -42,6 +42,12 @@ internal sealed class EntityCommands {
     internal static bool NameMatches(string name, string filter, bool exact) =>
         exact ? string.Equals(StripClone(name), filter.Trim(), StringComparison.OrdinalIgnoreCase) : name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
 
+    private static bool PartOfEntity(Transform t, System.Collections.Generic.Dictionary<GameObject, (ushort id, string role, string type)> entities, string filter) {
+        for (var p = t; p != null; p = p.parent)
+            if (entities.TryGetValue(p.gameObject, out var e) && SSMPTestHarness.Shared.EntityLive.IsEntityNamed(p.name, e.type, filter)) return true;
+        return false;
+    }
+
     private static IEnumerable<HealthManager> Find(bool includeInactive) {
         return UnityEngine.Object.FindObjectsByType<HealthManager>(
                 includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude,
@@ -263,12 +269,14 @@ internal sealed class EntityCommands {
         // should still show it. Inactive living objects only with includeInactive.
         var candidates = Find(true).ToList();
         var nameMode = NameMatchMode(candidates.Select(h => h.gameObject.name), nameFilter, req.Bool("exact") ?? false);
+        // no health object is called like that: the synced entity it is part of may be (a boss whose health sits on a child, e.g. Wisp Pyre Effigy / FatherOfTheFlame)
+        var byEntity = nameFilter != null && !candidates.Any(h => NameMatches(h.gameObject.name, nameFilter, nameMode));
         foreach (var hm in candidates) {
             present.Add(hm.gameObject.GetInstanceID());
             var active = hm.gameObject.activeInHierarchy;
             if (!includeDead && hm.isDead) continue;
             if (!active && !includeInactive && !(includeDead && hm.isDead)) continue;
-            if (nameFilter != null && !NameMatches(hm.gameObject.name, nameFilter, nameMode)) {
+            if (nameFilter != null && !(byEntity ? PartOfEntity(hm.transform, ssmp, nameFilter) : NameMatches(hm.gameObject.name, nameFilter, nameMode))) {
                 continue;
             }
 

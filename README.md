@@ -791,6 +791,7 @@ complete state of the room in two games. Informational only: the exit code does 
 harness room-diff --host pc-a --client pc-a-2 [--baseline DIR] [--out DIR] [--gap 2]
 harness room-diff --replay DIR [--baseline DIR] [--out DIR]
 harness late-entry --host pc-a --client pc-a-2 --boss lostlace [--scene S] [--gate G] [--after 15] [--admin pc-a] [--var k=v]...
+harness late-batch --host pc-a --client pc-a-2 --bosses all|lostlace,mossmother,... [--out DIR] [--retry-failed] [--after 15] [--admin pc-a] [--var k=v]...
 ```
 
 - **Plugin `room/state`** (read-only): every object of the loaded scenes, active or not (not DontDestroyOnLoad: hero, HUD, cameras; not SSMP's remote players): position, scale,
@@ -806,13 +807,21 @@ harness late-entry --host pc-a --client pc-a-2 --boss lostlace [--scene S] [--ga
   everything else only with the same two values.
 - **Noise**, counted in `summary.md` and listed with the reason in `summary.json`: FSMs of a synced copy (off, the host drives it); place and looks of objects off in both games;
   another frame or instance of the same picture (names equal but for the trailing number); the place of a particle emitter holder; an object only one game has that is switched
-  off or has nothing on it. An object hung under another parent in one game (same name, same place) is compared as one.
+  off or has nothing on it; a spawned effect (a "(Clone)" made at runtime) that only the host still has, older than every copy of it that both games have, with no collider on and
+  no sound (thrown before the client entered). An object hung under another parent in one game (same name, same place) is compared as one.
+- **Intro leftovers** are one line: what lies under an object named like an intro (intro, title, emerge) and cannot be seen, heard or bumped into in either game (trigger
+  colliders and FSM states do not count). Anything visible, audible or solid on one side keeps its own line.
 - **`late-entry`**: run 1 has both players in the room before the fight starts (`boss-start` with `otherInstance`; automatic scene recipes are off, so the host's arrival does not
   start it early; the boss's recipe runs after both are in), run 2 starts the fight with the host alone and lets the client enter `--after` seconds later. Before each snapshot
   the client is moved to the host's spot. Snapshots 8 s and 60 s after entering (baseline: the same times after the fight start), in `<out>/baseline-early|later` and
   `late-early|later` (report in the latter). The host is the scene host and first in both runs: a run with the client first would swap the roles and is not done.
-  Boss data from `data/bosses.json`; a boss without a scene there, or not listed, runs with `--scene` (and `--gate`; `--boss` is then the boss entity's name), e.g.
-  `--boss fatheroftheflame --scene Belltown_08 --gate right1`. `--var` is passed to `boss-start`. It leaves the fight and god mode as they are: run `boss-restore` afterwards.
+  Boss data from `data/bosses.json`; a boss without a scene there, or not listed, runs with `--scene` (and `--gate`; `--boss` is then the boss entity's name).
+  `--var` is passed to `boss-start`. It leaves the fight and god mode as they are: run `boss-restore` afterwards.
+- **`late-batch`**: `late-entry` for each boss of the list (`all`: every entry of `data/bosses.json`; those without a scene, without an arena, with a guessed or slow scene are
+  listed as skipped). After each one both games go to the staging scene and `boss-restore` runs. Table in `<out>/summary.md`: boss, settings lines, late-only lines (both late
+  snapshots together), result (`ok`, `fight not started (run N)`, `error: ...`), minutes. A failed start does not end the batch; a boss that cannot be put back does (the next
+  would start from changed values). The same command with the same `--out` goes on: it first puts back what is left changed, then runs the errors and the bosses not yet run
+  (`--retry-failed`: also those whose fight did not start). About 4 minutes a boss.
 
 **Cannot see:** material properties other than the sprite texture and `_Color` alpha (shader values, property blocks, colour tints), DontDestroyOnLoad objects (HUD, camera
 children, the hero apart from the settings above), static and private C# fields, delegates and subscribed events, coroutines, FSM variables of other types, what a NestedFadeGroup

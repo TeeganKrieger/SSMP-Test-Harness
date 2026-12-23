@@ -21,6 +21,10 @@ public static class EntityLive {
     /// <summary>Same entity name ignoring clone suffixes and case ("Skull King(Clone)" = "Skull King").</summary>
     public static bool SameName(string? a, string? b) => string.Equals(StripClone(a), StripClone(b), StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The filter names this synced entity: by its object name ("(Clone)" ignored) or its registry type, spaces ignored ("Father Of The Flame" = FatherOfTheFlame).</summary>
+    public static bool IsEntityNamed(string? objectName, string? type, string filter) =>
+        SameName(objectName, filter) || string.Equals((type ?? "").Replace(" ", ""), StripClone(filter).Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The role of the copy that is simulated/shown on a player: "host" (the original) on the scene host, "client" (the clone) everywhere else.</summary>
     public static string LiveRole(bool? isSceneHost) => isSceneHost == true ? "host" : "client";
 

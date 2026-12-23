@@ -150,6 +150,22 @@ public static class Engage {
         return false;
     }
 
+    private static readonly Regex Waiting = new("^(|dormant|init|idle|inactive|sleep|asleep|set hp|pause)$", RegexOptions.IgnoreCase);
+
+    /// <summary>"path [fsm] state" of an active "...Control" FSM on the object called like the boss that has left its waiting state; null when there is none.</summary>
+    internal static string? RunningControl(JsonArray? fsms, string bossName) {
+        foreach (var f in (fsms ?? []).OfType<JsonObject>()) {
+            var path = (string?) f["path"] ?? "";
+            var fsm = (string?) f["fsmName"] ?? "";
+            var state = (string?) f["activeState"] ?? "";
+            if (!SSMPTestHarness.Shared.EntityLive.SameName(path[(path.LastIndexOf('/') + 1)..], bossName)) continue;
+            if ((bool?) f["active"] == false || (bool?) f["enabled"] == false || !fsm.EndsWith("Control", StringComparison.OrdinalIgnoreCase) || Waiting.IsMatch(state)) continue;
+            return $"{path} [{fsm}] {state}";
+        }
+
+        return null;
+    }
+
     private sealed class Ctx(IHarnessBackend b, string inst, string bossName, List<string> log) {
         public JsonObject? BaselineEnt;
         public async Task<JsonObject> Call(string cmd, JsonObject? args, int timeoutMs = 20000) => await Hx.Call(b, inst, cmd, args, timeoutMs);
@@ -187,6 +203,19 @@ public static class Engage {
         bool Over() => (DateTime.UtcNow - started).TotalMilliseconds > budgetMs;
         var (wasInv, baseEnt) = await c.Baseline();
         if (baseEnt == null) {
+            // a boss without a health object of its name: judged by its own Control FSMs instead
+            var until = DateTime.UtcNow.AddMilliseconds(graceMs ?? 5000);
+            while (!ct.IsCancellationRequested) {
+                var r = await c.Call("fsm/list", new JsonObject { ["name"] = bossName });
+                if (RunningControl(r["result"]?["fsms"] as JsonArray, bossName) is { } running) {
+                    c.Say($"no boss entity named '{bossName}', but its FSM shows the fight running: {running}");
+                    return Result(true, "fsm", log, null, 0);
+                }
+
+                if (DateTime.UtcNow >= until) break;
+                await Task.Delay(500, ct);
+            }
+
             c.Say($"no boss entity named '{bossName}' (loaded? scene host? check `entities`); nothing to engage");
             return Result(false, "none", log, null, 0);
         }

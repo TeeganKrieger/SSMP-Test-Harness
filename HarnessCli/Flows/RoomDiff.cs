@@ -124,6 +124,13 @@ internal static class RoomDiff {
             if (list.Count == 0) { md.Append("none\n"); return; }
             md.Append("| importance | object | at | what | host | client |\n|---|---|---|---|---|---|\n");
             foreach (var f in list) {
+                if (f.Path == RoomCompare.IntroLeftovers) {
+                    var names = f.Diffs.Select(d => d.Path[(d.Path.LastIndexOf('/') + 1)..]).Distinct().ToList();
+                    md.Append($"| rest | {f.Path} |  | {f.Diffs.Count} value(s) on {f.Diffs.Select(d => d.Path).Distinct().Count()} object(s), nothing to see, hear or bump into: " +
+                              $"{Hx.Md(string.Join(", ", names.Take(8)))}{(names.Count > 8 ? ", ..." : "")} |  |  |\n");
+                    continue;
+                }
+
                 var first = true;
                 foreach (var d in f.Diffs.Take(ShownDiffs)) {
                     var what = d.Path != f.Path && d.Path.StartsWith(f.Path + "/", StringComparison.Ordinal) ? $"{d.Path[(f.Path.Length + 1)..]}: {d.Key}" : d.Key;
@@ -183,13 +190,27 @@ internal static class RoomDiff {
         return vars;
     }
 
-    /// <summary>The bosses.json entry, with scene and gate given by hand put over it; a boss that is not listed needs --scene.</summary>
-    internal static JsonObject Entry(string name, string? scene, string? gate) {
+    /// <summary>Result: "ok" or why not; the line counts are those of both late snapshots together (null: none taken).</summary>
+    internal sealed record LateOutcome(string Result, int? Settings, int? Late);
+
+    internal static List<JsonObject> AllBosses() {
         var file = Overrides.Find("data", "bosses.json", [Path.Combine(AppContext.BaseDirectory, "data"), "data"]) ?? throw new CliError("data/bosses.json not found");
         var doc = JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-        var all = (doc?["bosses"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        return (doc?["bosses"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+    }
+
+    /// <summary>The setting names and object paths named by any of these summary.json files, each once.</summary>
+    internal static (int settings, int late) CountLines(IEnumerable<string> summaries) {
+        var docs = summaries.Select(f => JsonNode.Parse(File.ReadAllText(f))!).ToList();
+        int Count(string list, string key) => docs.SelectMany(d => (d[list] as JsonArray ?? []).Select(x => (string?) x?[key])).Distinct().Count();
+        return (Count("settings", "name"), Count("findings", "object"));
+    }
+
+    /// <summary>The bosses.json entry, with scene and gate given by hand put over it; a boss that is not listed needs --scene.</summary>
+    internal static JsonObject Entry(string name, string? scene, string? gate) {
+        var all = AllBosses();
         var found = all.FirstOrDefault(b => new[] { "id", "name", "bossEntityName" }.Any(k => string.Equals(b[k]?.ToString(), name, StringComparison.OrdinalIgnoreCase)));
-        if (found == null && scene == null) throw new CliError($"late-entry: no boss '{name}' in {file} (give --scene, and --boss as the boss entity's name)");
+        if (found == null && scene == null) throw new CliError($"late-entry: no boss '{name}' in data/bosses.json (give --scene, and --boss as the boss entity's name)");
         var entry = found ?? new JsonObject { ["id"] = new string(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray()), ["bossEntityName"] = name };
         if (scene != null && scene != entry["scene"]?.ToString()) {
             // what bosses.json says about places belongs to its own scene
@@ -222,6 +243,21 @@ internal static class RoomDiff {
         // boss-start still runs the boss's recipe itself, after both are in.
         Environment.SetEnvironmentVariable("HARNESS_NO_RECIPES", "1");
         await using var backend = await Program.BackendFor(a);
+        var outcome = await RunLate(backend, host, client, vars, dir, after, staging);
+        if (outcome.Result.StartsWith("error", StringComparison.Ordinal)) {
+            Console.Error.WriteLine($"late-entry: {outcome.Result}");
+            return 2;
+        }
+
+        Console.WriteLine($"late-entry done ({outcome.Result}): {dir}. The fight and god mode are left as they are (boss-restore when finished).");
+        return 0;
+    }
+
+    /// <summary>Both runs of one boss. Needs HARNESS_NO_RECIPES=1 set before the backend is made.</summary>
+    internal static async Task<LateOutcome> RunLate(IHarnessBackend backend, string host, string client, Dictionary<string, string> vars, string dir, int after, string staging) {
+        Directory.CreateDirectory(dir);
+        static LateOutcome Fail(string why) => new("error: " + why, null, null);
+        var failed = new List<string>();
 
         // the client to the host's spot: darkness regions, light and camera locks depend on where a hero stands
         async Task Join() {
@@ -244,9 +280,13 @@ internal static class RoomDiff {
             return error == null;
         }
 
-        async Task<bool> Start(Dictionary<string, string> v) {
+        async Task<bool> Start(Dictionary<string, string> v, int run) {
             var result = await Program.RunFlowAny(backend, "boss-start", new Dictionary<string, string>(v), new JsonObject { ["game"] = host }, Console.Out, 420000);
-            if (result != "passed") Console.WriteLine($"late-entry: boss-start {result}; comparing anyway");
+            if (result != "passed") {
+                Console.WriteLine($"late-entry: boss-start {result}; {(result == "error" ? "giving up" : "comparing anyway")}");
+                failed.Add($"run {run}");
+            }
+
             return result != "error";
         }
 
@@ -259,25 +299,25 @@ internal static class RoomDiff {
         var stagingGate = "left1";
 
         Console.WriteLine($"late-entry {vars["bossId"]}: run 1, both from the start (baseline) -> {dir}");
-        if (!await Load(client, staging, stagingGate) || !await Load(host, staging, stagingGate)) return 2;
+        if (!await Load(client, staging, stagingGate) || !await Load(host, staging, stagingGate)) return Fail($"{staging} not loaded");
         var withClient = new Dictionary<string, string>(vars) { ["otherInstance"] = client };
-        if (!await Start(withClient)) return 2;
+        if (!await Start(withClient, 1)) return Fail("boss-start (run 1)");
         var fight = Stopwatch.StartNew();
         await At(fight, after + Early - Settle);
         await Join();
         await At(fight, after + Early);
-        if (!await Take(backend, host, client, Path.Combine(dir, "baseline-early"), 2)) return 2;
+        if (!await Take(backend, host, client, Path.Combine(dir, "baseline-early"), 2)) return Fail("snapshot baseline-early");
         await At(fight, after + Later - Settle);
         await Join();
         await At(fight, after + Later);
-        if (!await Take(backend, host, client, Path.Combine(dir, "baseline-later"), 2)) return 2;
+        if (!await Take(backend, host, client, Path.Combine(dir, "baseline-later"), 2)) return Fail("snapshot baseline-later");
 
         Console.WriteLine($"late-entry: run 2, {client} enters {after} s after the fight began");
-        if (!await Load(client, staging, stagingGate) || !await Load(host, staging, stagingGate)) return 2;
-        if (!await Start(vars)) return 2;
+        if (!await Load(client, staging, stagingGate) || !await Load(host, staging, stagingGate)) return Fail($"{staging} not loaded");
+        if (!await Start(vars, 2)) return Fail("boss-start (run 2)");
         fight = Stopwatch.StartNew();
         await At(fight, after);
-        if (!await Load(client, vars["scene"], vars["gate"])) return 2;
+        if (!await Load(client, vars["scene"], vars["gate"])) return Fail($"{client} did not enter {vars["scene"]}");
         var entered = Stopwatch.StartNew();
         var god = await Hx.Call(backend, client, "hero/godmode", new JsonObject { ["on"] = true }, 10000);
         if (!Hx.Ok(god)) Console.WriteLine($"late-entry: god mode on {client}: {Hx.Err(god)}");
@@ -287,12 +327,12 @@ internal static class RoomDiff {
             await Join();
             await At(entered, at);
             var late = Path.Combine(dir, "late-" + label);
-            if (!await Take(backend, host, client, late, 2)) return 2;
+            if (!await Take(backend, host, client, late, 2)) return Fail($"snapshot late-{label}");
             Console.WriteLine($"--- {at} s after entering:");
             Analyse(late, late, Path.Combine(dir, "baseline-" + label));
         }
 
-        Console.WriteLine($"late-entry done: {dir}. The fight and god mode are left as they are (boss-restore when finished).");
-        return 0;
+        var (settings, lines) = CountLines(new[] { "late-early", "late-later" }.Select(l => Path.Combine(dir, l, "summary.json")));
+        return new(failed.Count == 0 ? "ok" : $"fight not started ({string.Join(", ", failed)})", settings, lines);
     }
 }
