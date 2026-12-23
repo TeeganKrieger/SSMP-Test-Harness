@@ -21,8 +21,12 @@ public sealed record RoomFinding(string Path, int Category, List<RoomDiffEntry> 
 }
 
 public sealed class RoomResult {
+    /// <summary>With a baseline: only with late entry. Without one: every difference.</summary>
     public List<RoomFinding> Findings = new();
-    public List<RoomFinding> WithoutLateEntry = new();
+    /// <summary>With a baseline: what differs there too, where the second player was also in the room from the start.</summary>
+    public List<RoomFinding> WheneverSecond = new();
+    /// <summary>Differences that no player can see or that are how the sync works; listed with the reason, not reported.</summary>
+    public List<RoomDiffEntry> Noise = new();
     /// <summary>Every difference before grouping (what a baseline is matched against).</summary>
     public List<RoomDiffEntry> Entries = new();
     public int Objects, Changing, Transient, UnknownSettings;
@@ -264,6 +268,7 @@ public static class RoomCompare {
             if (!Near(x, y, 0.02)) res.Entries.Add(new("settings", key, x, y, Settings));
         }
 
+        var alone = new List<Lone>();
         // names of equal siblings are numbered in the host's order, so that the same object gets the same path in another run
         void Walk(List<Node> xs, List<Node> ys, string prefix, bool copy) {
             var pairs = Pair(xs, ys);
@@ -279,52 +284,99 @@ public static class RoomCompare {
                 var path = prefix + numbers[pair];
                 var one = x ?? y!;
                 res.Positions.TryAdd(path, (one.O.x, one.O.y));
-                if (x == null || y == null) {
-                    var side = x == null ? b : a;
-                    if (side.Transient.Contains(one.O.id)) continue;
-                    var category = ContentCategory([one]);
-                    if (!one.O.hier) category = Rest;
-                    res.Entries.Add(new(path, "exists", x == null ? "no" : "yes", y == null ? "no" : "yes", category) { Objects = Subtree(one).Count() });
-                    continue;
-                }
-
-                if (a.Transient.Contains(x.O.id) || b.Transient.Contains(y.O.id)) continue;
-                var entity = x.Entity || y.Entity;
-                var onCopy = copy || x.Copy || y.Copy;
-                var p = Props(x.O, entity);
-                var q = Props(y.O, entity);
-                var ca = a.Changing.GetValueOrDefault(x.O.id);
-                var cb = b.Changing.GetValueOrDefault(y.O.id);
-                var hidden = !x.O.hier && !y.O.hier;
-                var undrawn = p.GetValueOrDefault("renderer.enabled") == "false" && q.GetValueOrDefault("renderer.enabled") == "false";
-                foreach (var key in p.Keys.Union(q.Keys).OrderBy(k => k, StringComparer.Ordinal)) {
-                    var u = p.GetValueOrDefault(key);
-                    var v = q.GetValueOrDefault(key);
-                    if (Same(key, u, v, entity, false)) continue;
-                    if (ca?.Contains(key) == true || cb?.Contains(key) == true) { res.Changing++; continue; }
-                    var category = CategoryOf(key);
-                    string? note = null;
-                    if (key == "active") category = ContentCategory([x, y]);
-                    else if (hidden) category = Rest;
-                    else if (undrawn && key.StartsWith("renderer.", StringComparison.Ordinal)) category = Rest;
-                    if (onCopy && key.StartsWith("fsm:", StringComparison.Ordinal)) {
-                        category = Rest;
-                        note = "synced copy: its FSMs are driven by the host";
-                    }
-
-                    res.Entries.Add(new(path, key, u, v, category) { Note = note });
-                }
-
-                Walk(x.Children, y.Children, path + "/", onCopy);
+                if (x == null || y == null) alone.Add(new(one, x != null, path, copy));
+                else Compare(x, y, path, copy, false);
             }
         }
 
+        void Compare(Node x, Node y, string path, bool copy, bool elsewhere) {
+            if (a.Transient.Contains(x.O.id) || b.Transient.Contains(y.O.id)) return;
+            var entity = x.Entity || y.Entity;
+            var onCopy = copy || x.Copy || y.Copy;
+            var p = Props(x.O, entity);
+            var q = Props(y.O, entity);
+            var ca = a.Changing.GetValueOrDefault(x.O.id);
+            var cb = b.Changing.GetValueOrDefault(y.O.id);
+            var hidden = !x.O.hier && !y.O.hier;
+            var undrawn = p.GetValueOrDefault("renderer.enabled") == "false" && q.GetValueOrDefault("renderer.enabled") == "false";
+            foreach (var key in p.Keys.Union(q.Keys).OrderBy(k => k, StringComparer.Ordinal)) {
+                var u = p.GetValueOrDefault(key);
+                var v = q.GetValueOrDefault(key);
+                // hung somewhere else: local place and scale say nothing
+                if (elsewhere && key is "position" or "scale") continue;
+                if (Same(key, u, v, entity, false)) continue;
+                if (ca?.Contains(key) == true || cb?.Contains(key) == true) { res.Changing++; continue; }
+                var category = CategoryOf(key);
+                if (hidden) category = Rest;
+                else if (key == "active") category = ContentCategory([x, y]);
+                else if (undrawn && key.StartsWith("renderer.", StringComparison.Ordinal)) category = Rest;
+                var entry = new RoomDiffEntry(path, key, u, v, category);
+                var noise = onCopy && key.StartsWith("fsm:", StringComparison.Ordinal) ? "synced copy: its FSMs are off, the host drives it"
+                    : hidden && Unseen(key) ? "looks of an object that is off in both games"
+                    : key == "renderer.sprite" && OtherFrame(u, v) ? "another frame or instance of the same picture"
+                    : key == "position" && ParticleHolder(x) && ParticleHolder(y) ? "place of a particle emitter holder (follows the view)"
+                    : null;
+                if (noise != null) res.Noise.Add(entry with { Note = noise });
+                else res.Entries.Add(entry);
+            }
+
+            Walk(x.Children, y.Children, path + "/", onCopy);
+        }
+
         Walk(a.Roots, b.Roots, "", false);
+
+        // the same object hung elsewhere in the other game (let go of its parent): same name at the same place
+        for (var again = true; again;) {
+            again = false;
+            var others = alone.Where(l => !l.Host).GroupBy(l => l.Node.Name).ToDictionary(g => g.Key, g => g.ToList());
+            foreach (var h in alone.Where(l => l.Host).ToList()) {
+                if (!others.TryGetValue(h.Node.Name, out var list)) continue;
+                var c = list.FirstOrDefault(l => Math.Abs(l.Node.O.x - h.Node.O.x) <= 0.2 && Math.Abs(l.Node.O.y - h.Node.O.y) <= 0.2);
+                if (c == null) continue;
+                list.Remove(c);
+                alone.Remove(h);
+                alone.Remove(c);
+                Compare(h.Node, c.Node, h.Path, h.Copy || c.Copy, true);
+                again = true;
+            }
+        }
+
+        foreach (var (one, onHost, path, _) in alone) {
+            if ((onHost ? a : b).Transient.Contains(one.O.id)) continue;
+            var category = one.O.hier ? ContentCategory([one]) : Rest;
+            var entry = new RoomDiffEntry(path, "exists", onHost ? "yes" : "no", onHost ? "no" : "yes", category) { Objects = Subtree(one).Count() };
+            var noise = !one.O.hier ? "only one game has it, switched off (a spare)"
+                : Subtree(one).All(Bare) ? "only one game has it, nothing on it to see or hear (a helper)"
+                : null;
+            if (noise != null) res.Noise.Add(entry with { Note = noise });
+            else res.Entries.Add(entry);
+        }
+
         res.Findings = Group(res.Entries, res);
         return res;
     }
 
-    /// <summary>Moves what the baseline (both present from the start) also has into its own list. Variables and animations match by name, the rest only with equal values.</summary>
+    private sealed record Lone(Node Node, bool Host, string Path, bool Copy);
+
+    private static bool Unseen(string key) => key is "position" or "scale" || key.StartsWith("renderer.", StringComparison.Ordinal) || key.StartsWith("anim.", StringComparison.Ordinal);
+
+    /// <summary>"walk0003" / "walk0007", or a generated texture "LightBlurredBackground2059428" / "...1800950".</summary>
+    private static bool OtherFrame(string? u, string? v) {
+        if (string.IsNullOrEmpty(u) || string.IsNullOrEmpty(v)) return false;
+        var x = u.TrimEnd("0123456789".ToCharArray());
+        return x.Length > 0 && x.Length < u.Length && x == v.TrimEnd("0123456789".ToCharArray()) && v.Length > x.Length;
+    }
+
+    private static bool Bare(Node n) => n.O.c == null || n.O.c.All(k => k.Key.StartsWith("audio", StringComparison.Ordinal) && k.Value == "off");
+
+    /// <summary>Nothing drawn but particles, here and below, and at least one emitter.</summary>
+    private static bool ParticleHolder(Node n) {
+        var all = Subtree(n).Where(x => x.O.c != null).ToList();
+        return all.Any(x => x.O.c!.ContainsKey("particles")) &&
+               all.All(x => x.O.c!.Keys.All(k => k is "particles" or "renderer.enabled" || k.StartsWith("audio", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Splits off what differs in the baseline (both in the room from the start) too: the second player's room is wrong either way. Variables and animations match by name, the rest only with equal values.</summary>
     public static void ApplyBaseline(RoomResult res, RoomResult baseline) {
         var known = baseline.Entries.ToLookup(e => (e.Path, e.Key));
         var late = new List<RoomDiffEntry>();
@@ -337,7 +389,7 @@ public static class RoomCompare {
         }
 
         res.Findings = Group(late, res);
-        res.WithoutLateEntry = Group(usual, res);
+        res.WheneverSecond = Group(usual, res);
     }
 
     private static bool Spreads(string key) => key is "active" or "exists" or "scale" or "fade.alpha" or "fade2.alpha";

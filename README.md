@@ -793,22 +793,29 @@ complete state of the room in two games. Informational only: the exit code does 
 ```
 harness room-diff --host pc-a --client pc-a-2 [--baseline DIR] [--out DIR] [--gap 2]
 harness room-diff --replay DIR [--baseline DIR] [--out DIR]
-harness late-entry --host pc-a --client pc-a-2 --boss lostlace [--after 15] [--admin pc-a] [--var k=v]...
+harness late-entry --host pc-a --client pc-a-2 --boss lostlace [--scene S] [--gate G] [--after 15] [--admin pc-a] [--var k=v]...
 ```
 
 - **Plugin `room/state`** (read-only): every object of the loaded scenes, active or not (not DontDestroyOnLoad: hero, HUD, cameras; not SSMP's remote players): position, scale,
   renderer enabled/alpha/sprite, NestedFadeGroup alpha, colliders, PlayMaker FSMs with bool/int/float/string variables, Animator/tk2d animation, playing particles and audio,
-  CameraLockAreas. Plus settings: darkness level, hero vignette and light, ambient light, scene colour and saturation, blur, camera zoom, screen fade, time scale, music cue,
-  audio snapshots. The walk takes about `budgetMs` (4) per frame; the result is gzip + base64.
+  CameraLockAreas. Plus settings: darkness level, hero vignette and light, ambient light, scene colour and saturation, blur, camera zoom, mode and limits, HUD visible, hero control, screen fade,
+  time scale, music cue, audio snapshots. The walk takes about `budgetMs` (4) per frame; the result is gzip + base64.
 - **`room-diff`** takes both games twice, 2 s apart. What changed between the takes in either game is left out. A synced entity is its live copy in both games (the scene host's
   original, the other game's "(Clone)"). Report `summary.md`/`summary.json`, sorted: settings, visible, colliders, FSM states, the rest (FSM variables, animation, audio, and
   everything inside objects that are off in both). Children of an object that differs as a whole (active, missing, scale, fade alpha) are one finding with it.
-- **`--baseline DIR`** (an earlier `room-diff` directory where the client was there from the START): what differs there too moves to "Also without late entry". Variables and
-  animations match by name alone; everything else only with the same two values.
-- **`late-entry`**: run 1 has both players in the arena from the start (`boss-start` with `otherInstance`), run 2 starts the fight with the host alone and lets the client enter
-  `--after` seconds later, then puts it where it stood in the baseline. Snapshots 8 s and 60 s after entering (baseline: the same times after the fight start), in
-  `<out>/baseline-early|later` and `late-early|later` (report in the latter). Boss data from `data/bosses.json`; `--var` is passed to `boss-start`. It leaves the fight and god
-  mode as they are: run `boss-restore` afterwards.
+- **Report order:** room settings that differ (both values) on top, then objects.
+- **`--baseline DIR`** (an earlier `room-diff` directory where the client was in the room from the START): the report splits into "Only with late entry" and "Different whenever a
+  player enters second" (differs in the baseline too: a fault of its own, e.g. a darkness level only the scene host gets). Variables and animations match by name alone;
+  everything else only with the same two values.
+- **Noise**, counted in `summary.md` and listed with the reason in `summary.json`: FSMs of a synced copy (off, the host drives it); place and looks of objects off in both games;
+  another frame or instance of the same picture (names equal but for the trailing number); the place of a particle emitter holder; an object only one game has that is switched
+  off or has nothing on it. An object hung under another parent in one game (same name, same place) is compared as one.
+- **`late-entry`**: run 1 has both players in the room before the fight starts (`boss-start` with `otherInstance`; automatic scene recipes are off, so the host's arrival does not
+  start it early; the boss's recipe runs after both are in), run 2 starts the fight with the host alone and lets the client enter `--after` seconds later. Before each snapshot
+  the client is moved to the host's spot. Snapshots 8 s and 60 s after entering (baseline: the same times after the fight start), in `<out>/baseline-early|later` and
+  `late-early|later` (report in the latter). The host is the scene host and first in both runs: a run with the client first would swap the roles and is not done.
+  Boss data from `data/bosses.json`; a boss without a scene there, or not listed, runs with `--scene` (and `--gate`; `--boss` is then the boss entity's name), e.g.
+  `--boss fatheroftheflame --scene Belltown_08 --gate right1`. `--var` is passed to `boss-start`. It leaves the fight and god mode as they are: run `boss-restore` afterwards.
 
 **Cannot see:** material properties other than the sprite texture and `_Color` alpha (shader values, property blocks, colour tints), DontDestroyOnLoad objects (HUD, camera
 children, the hero apart from the settings above), static and private C# fields, delegates and subscribed events, coroutines, FSM variables of other types, what a NestedFadeGroup

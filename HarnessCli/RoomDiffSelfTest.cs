@@ -84,6 +84,7 @@ internal static class RoomDiffSelfTest {
         Good();
         Faults();
         Baseline();
+        Noise();
         Files();
         return _failures;
     }
@@ -92,8 +93,8 @@ internal static class RoomDiffSelfTest {
         var r = Run(new Room(), new Room());
         // the boss copy's disabled FSM and the timer differ by nature
         Check(r.Findings.All(f => f.Category == RoomCompare.Rest), "room-diff: an equal pair (client copy + switched-off original, equal siblings in another order) has nothing above 'rest': " + Show(r.Findings));
-        Check(r.Findings.Count == 2 && r.Findings.Any(f => f.Path == "entity:LostLace" && f.Diffs.All(d => d.Note != null)) && r.Findings.Any(f => f.Path == "Boss Control"),
-            "room-diff: what is left is the copy's FSM (noted) and the timer: " + Show(r.Findings));
+        Check(r.Findings is [{ Path: "Boss Control" }], "room-diff: what is left is the timer: " + Show(r.Findings));
+        Check(r.Noise.Count == 2 && r.Noise.All(n => n.Note!.StartsWith("synced copy")), "room-diff: the copy's switched-off FSMs are noise, with the reason");
         var swapped = Run(new Room(), new Room(), sceneHost: false);
         Check(swapped.Findings.All(f => f.Category == RoomCompare.Rest), "room-diff: the same when the second game is the scene host: " + Show(swapped.Findings));
     }
@@ -148,12 +149,39 @@ internal static class RoomDiffSelfTest {
         Check(late.Findings.Any(f => f.Path == "settings") && late.Findings.Any(f => f.Path == "Boss Control/intro_darkness") &&
               late.Findings.Any(f => f.Path == "Boss Control" && f.Diffs is [{ Key: "fsm:Control.var:Phase" }]),
             "room-diff: with a baseline the late-entry faults stay: " + Show(late.Findings));
-        Check(late.WithoutLateEntry.Count == 2 && late.WithoutLateEntry.All(f => f.Category == RoomCompare.Rest) && late.Findings.All(f => f.Path != "entity:LostLace"),
-            "room-diff: what differs from the start too is listed apart: " + Show(late.WithoutLateEntry));
+        Check(late.WheneverSecond is [{ Path: "Boss Control", Category: RoomCompare.Rest }],
+            "room-diff: what differs from the start too is listed apart: " + Show(late.WheneverSecond));
         var usual = Run(new Room(), new Room { Darkness = 1 });
         late = Run(new Room(), new Room { Darkness = 2 });
         RoomCompare.ApplyBaseline(late, usual);
         Check(late.Findings.Any(f => f.Path == "settings" && f.Diffs[0].Note != null), "room-diff: a setting that differs from the start with OTHER values stays a finding: " + Show(late.Findings));
+    }
+
+    private static void Noise() {
+        // one object more per case, only in the second game's room unless given to both
+        static Action<RoomSnapshot> Add(string name, double x, bool self, int parent, params (string, string)[] props) => s =>
+            s.objects.Add(new RoomObject { id = 9000 + s.objects.Count, n = name, self = self, hier = self, x = x, y = 2, lx = x, ly = 2, p = parent, c = props.Length > 0 ? props.ToDictionary(p => p.Item1, p => p.Item2) : null });
+        static Action<RoomSnapshot> Both(params Action<RoomSnapshot>[] l) => s => { foreach (var a in l) a(s); };
+        RoomResult With(Action<RoomSnapshot>? host, Action<RoomSnapshot> client) => Run(new Room { Edit = host }, new Room { Edit = client });
+        bool Quiet(RoomResult r, string path) => r.Findings.All(f => !f.Path.StartsWith(path)) && r.Noise.Any(n => n.Path.StartsWith(path));
+        bool Found(RoomResult r, string path) => r.Findings.Any(f => f.Path.StartsWith(path));
+
+        Check(Quiet(With(null, Add("Spare", 1, false, -1, ("renderer.enabled", "true"))), "Spare") && Quiet(With(null, Add("Cursor", 1, true, -1)), "Cursor"),
+            "room-diff noise: a switched-off spare and an empty helper that only one game has");
+        Check(Found(With(null, Add("Tendril", 1, true, -1, ("renderer.enabled", "true"))), "Tendril"), "room-diff: a drawn object that only one game has stays");
+        Check(Quiet(With(Add("Silk", 1, true, -1, ("renderer.sprite", "idle0001")), Add("Silk", 1, true, -1, ("renderer.sprite", "idle0004"))), "Silk") &&
+              Found(With(Add("Silk", 1, true, -1, ("renderer.sprite", "idle0001")), Add("Silk", 1, true, -1, ("renderer.sprite", "torn0001"))), "Silk"),
+            "room-diff noise: another frame of one picture; another picture stays");
+        Check(Quiet(With(Add("Dummy", 1, false, -1, ("renderer.enabled", "true")), Add("Dummy", 3, false, -1, ("renderer.enabled", "true"))), "Dummy"), "room-diff noise: the place of an object off in both");
+        var holder = With(Both(Add("Holder", 1, true, -1), Add("Dust", 1, true, -1, ("particles", "true"))), Both(Add("Holder", 3, true, -1), Add("Dust", 1, true, -1, ("particles", "true"))));
+        Check(Found(holder, "Holder"), "room-diff: a moved empty object with no emitters below stays");
+        Action<RoomSnapshot> Emitter(double x) => s => { Add("Holder", x, true, -1)(s); Add("Dust", x, true, s.objects.Count - 1, ("particles", "true"))(s); };
+        var moved = With(Emitter(1), Emitter(3));
+        Check(moved.Noise.Any(n => n.Path == "Holder" && n.Note!.Contains("emitter")), "room-diff noise: the place of a particle emitter holder");
+        // let go of its parent in one game: under the gate on the host, at the root on the client
+        Action<RoomSnapshot> Joint(bool under) => s => Add("Joint", 7, true, under ? s.objects.FindIndex(o => o.n == "Gate") : -1, ("renderer.enabled", "true"))(s);
+        var hung = With(Joint(true), Joint(false));
+        Check(hung.Findings.All(f => !f.Path.Contains("Joint")), "room-diff: the same object hung elsewhere at the same place is one object: " + Show(hung.Findings));
     }
 
     private static void Files() {
@@ -172,8 +200,16 @@ internal static class RoomDiffSelfTest {
             var rc = RoomDiff.Command(new Args(["--replay", Path.Combine(dir, "late"), "--baseline", Path.Combine(dir, "start"), "--out", Path.Combine(dir, "out")])).GetAwaiter().GetResult();
             var md = File.ReadAllText(Path.Combine(dir, "out", "summary.md"));
             var json = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "out", "summary.json")))!;
-            Check(rc == 0 && md.Contains("Boss Control/intro_darkness") && md.Contains("## Also without late entry") &&
+            Check(rc == 0 && md.Contains("Boss Control/intro_darkness") && md.Contains("## Different whenever a player enters second") &&
                   (string?) json["findings"]![0]!["object"] == "Boss Control/intro_darkness", "room-diff: --replay with --baseline reads the snapshots and writes the summaries");
+
+            // the second player's darkness differs also when he was there from the start: a finding of its own, settings on top
+            Save(Path.Combine(dir, "start2"), new Room { Darkness = 1 });
+            Save(Path.Combine(dir, "late2"), new Room { Darkness = 1 });
+            RoomDiff.Command(new Args(["--replay", Path.Combine(dir, "late2"), "--baseline", Path.Combine(dir, "start2")])).GetAwaiter().GetResult();
+            md = File.ReadAllText(Path.Combine(dir, "late2", "summary.md"));
+            Check(md.Contains("| darkness.level | 0 | 1 | whenever a player enters second |") && md.IndexOf("darkness.level", StringComparison.Ordinal) < md.IndexOf("## Only with late entry", StringComparison.Ordinal),
+                "room-diff: a setting that differs whenever a player enters second is at the top with both values");
             var vars = RoomDiff.BossVars(new JsonObject {
                 ["id"] = "x", ["scene"] = "Tut_03", ["bossEntityName"] = "Mossbone Mother", ["enterX"] = 40, ["battleSceneIds"] = new JsonArray("Battle Scene")
             });
@@ -181,6 +217,10 @@ internal static class RoomDiffSelfTest {
                 "late-entry: boss-start vars from a bosses.json entry");
             var all = new[] { "scene", "gate", "bossName", "bossId", "world", "god", "waitMs", "serverReset", "resetId", "defeatedFlag", "dataScene", "controllableTimeoutMs",
                 "enterX", "enterY", "enterWalk", "arenaX", "arenaY", "arenaMinX", "arenaMaxX", "arenaRef", "quests", "otherInstance", "admin" };
+            var father = RoomDiff.BossVars(RoomDiff.Entry("fatheroftheflame", "Belltown_08", "right1"));
+            var unlisted = RoomDiff.BossVars(RoomDiff.Entry("Some Boss", "Bone_04", null));
+            Check(father["scene"] == "Belltown_08" && father["gate"] == "right1" && father["bossName"] == "Wisp Pyre Effigy" && unlisted["bossName"] == "Some Boss" && unlisted["bossId"] == "someboss" && unlisted["gate"] == "left1",
+                "late-entry: a boss without a scene in bosses.json, or not listed, runs with --scene");
             var unknown = Program.UnusedFlowVars("boss-start", all);
             Check(unknown.Count == 0, "late-entry: boss-start knows every var it is given: " + string.Join(",", unknown));
         } finally {
