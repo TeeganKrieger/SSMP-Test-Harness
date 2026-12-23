@@ -745,6 +745,26 @@ internal static class VisualSelfTest {
         Check(r.Findings is [{ Kind: "aims-own" } own] && own.Detail.Contains("4 of 4") && own.Detail.Contains("own hero"), "visual log: shots ending at each game's own hero: " + Say(r));
         r = Cmp(Shots(30.5, 30), Shots(30.5, 65));
         Check(r.Findings.Count == 0, "visual log: shots that both chase the host's hero are fine: " + Say(r));
+
+        Check(VisualKey.Normalize("GlobalPool/Spinner(Clone)/blade") == "Spinner/blade" && VisualKey.Normalize("_GameManager/GlobalPool/A/b") == "A/b" &&
+              VisualKey.Normalize("GlobalPool") == "GlobalPool" && VisualKey.Normalize("Room/MyGlobalPool/b") == "Room/MyGlobalPool/b",
+            "visual: the object pool and what is above it are no part of a name");
+
+        // a shot with a trail and dust that only the host has: one finding listing the parts
+        var shot = Enumerable.Range(0, 5).SelectMany(k => new[] {
+            On("entity:9:Boss/sphere", 4 + 4 * k, 0.6, 45, 12), On("entity:9:Boss/sphere/back", 4 + 4 * k, 0.6, 45, 12),
+            On("entity:9:Boss/sphere/ground_dust/Puff", 4 + 4 * k, 0.6, 45, 8)
+        }).ToList();
+        r = Cmp(shot, []);
+        Check(r.Findings is [{ Kind: "one-sided", Key: "entity:9:Boss/sphere", Count: 3 }] && r.Findings[0].Detail.Contains("back (5x") && r.Findings[0].Detail.Contains("Puff (5x"),
+            "visual log: what is one-sided below a one-sided object is its part: " + Say(r));
+
+        // two parts close to the grouping distance: one object in one game, two in the other
+        static IEnumerable<VisualEvent> Slams(double off) => Enumerable.Range(0, 8).SelectMany(k => new[] {
+            On("entity:9:Boss/Slam", 4 + 3 * k, 0.3, 40 + 3 * k - (k < 4 ? off : 0), 9), On("entity:9:Boss/Dust", 4.57 + 3 * k, 1.5, 40.9 + 3 * k, 8)
+        });
+        r = Cmp(Slams(0), Slams(0.8));
+        Check(r.Findings.Count == 0, "visual log: parts cut into objects differently still find their partners: " + Say(r));
     }
 
     // a row of the same thing at x = 30, 40 ... 90; each game records only what its camera (centre camX, about 29 wide) has in view

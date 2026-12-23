@@ -249,6 +249,18 @@ internal static class VisualTiming {
                 partnerOf[i] = j;
             }
 
+            // two games can cut the parts into objects differently (a part at the edge of the grouping distance): what has no partner through
+            // its object takes one of its own kind at the same place and time
+            if (logged)
+                for (var i = 0; i < hosts.Count; i++) {
+                    if (partnerOf.ContainsKey(i)) continue;
+                    var h = hosts[i];
+                    var j = Enumerable.Range(0, clients.Count)
+                        .Where(n => !used.Contains(n) && Math.Abs(clients[n].Start - h.Start) <= cfg.TimeTol * 1000 && Apart(h, clients[n], falls) <= PlaceTol(h, clients[n]))
+                        .DefaultIfEmpty(-1).MinBy(n => n < 0 ? 0 : Math.Abs(clients[n].Start - h.Start));
+                    if (j >= 0 && used.Add(j)) partnerOf[i] = j;
+                }
+
             var off = new List<(Appearance?, Appearance?, double, double, bool, int)>();
             var churnA = hosts.Where(p => Churns(p, hosts, cfg)).ToHashSet();
             var churnB = clients.Where(p => Churns(p, clients, cfg)).ToHashSet();

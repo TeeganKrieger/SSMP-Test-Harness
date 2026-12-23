@@ -741,6 +741,25 @@ internal static class VisualCompare {
         ReportOneSided(res, found, cfg);
     }
 
+    /// <summary>One thing, one finding: what is one-sided below an object that is one-sided itself (a shot's trail and dust) is listed as its part.</summary>
+    private static void FoldParts(List<VisualFinding> findings, VisualConfig cfg) {
+        var list = findings.Where(f => f.Kind == "one-sided").OrderBy(f => f.Key.Length).ToList();
+        foreach (var root in list) {
+            // not a synced entity itself: all its attacks are below it
+            if (!findings.Contains(root) || root.Key.StartsWith("entity:", StringComparison.Ordinal) && !root.Key.Contains('/')) continue;
+            var side = root.Detail.Contains("times on the host,");
+            foreach (var part in list.Where(f => findings.Contains(f) && f.Scene == root.Scene && f.Key.StartsWith(root.Key + "/", StringComparison.Ordinal))) {
+                if (part.Detail.Contains("times on the host,") != side || part.FirstMs > root.LastMs + cfg.EpisodeGap * 1000 || root.FirstMs > part.LastMs + cfg.EpisodeGap * 1000) continue;
+                if (root.Members.Count == 0) root.Members.Add((root.Key, root.X, root.Y));
+                root.Members.AddRange(part.Members.Count > 0 ? part.Members : [(part.Key, part.X, part.Y)]);
+                root.Count = root.Members.Count;
+                root.Detail += ", " + part.Detail[(part.Detail.IndexOf(": ", StringComparison.Ordinal) + 2)..];
+                root.Scenery &= part.Scenery;
+                findings.Remove(part);
+            }
+        }
+    }
+
     /// <summary>The same rule from the activation logs: every switching on is there, however short and on or off camera.</summary>
     private static void OneSided(VisualResult res, VisualLog a, VisualLog b, IReadOnlyList<VisualSample> samplesA, IReadOnlyList<VisualSample> samplesB, VisualConfig cfg) {
         var found = new List<(string scene, bool host, bool scenery, string id, List<(Episode e, int partner)> episodes)>();
@@ -808,6 +827,8 @@ internal static class VisualCompare {
                 PairA = g.Key.host ? first.Sample : partner, PairB = g.Key.host ? partner : first.Sample
             });
         }
+
+        FoldParts(res.Findings, cfg);
     }
 
     /// <summary>Per sample and item: how fast it moves and when its picture last changed, followed by key and nearest position.</summary>
