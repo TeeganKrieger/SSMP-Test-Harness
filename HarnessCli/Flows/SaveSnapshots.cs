@@ -43,9 +43,32 @@ public static class SaveSnapshots {
     }
 
     /// <summary>State of every connected instance as the restore / empty-slot pre-flight sees it.</summary>
+    /// <remarks>With <paramref name="slots"/> a game that is busy (between two rooms) is looked at again for up to 40 s: seen once playing in another slot, it stays accepted.
+    /// Those at the main menu are all looked at again at the end.</remarks>
     public static async Task<List<string>> IdleBlockers(IHarnessBackend backend, IReadOnlyCollection<int>? slots = null) {
+        if (slots == null) return await BlockersOf(backend, await Hx.Connected(backend), null);
+        var elsewhere = new HashSet<string>();
+        var blockers = new List<string>();
+        for (var i = 0; i < 40; i++) {
+            blockers.Clear();
+            foreach (var one in await Hx.Connected(backend)) {
+                if (elsewhere.Contains(one)) continue;
+                var why = await BlockersOf(backend, new[] { one }, slots);
+                if (why.Count > 0) { blockers.AddRange(why); continue; }
+                // clear with the slots, but not without them: it plays, in another slot
+                if ((await BlockersOf(backend, new[] { one }, null)).Count > 0) elsewhere.Add(one);
+            }
+
+            if (blockers.Count == 0) break;
+            await Task.Delay(1000);
+        }
+
+        return blockers;
+    }
+
+    private static async Task<List<string>> BlockersOf(IHarnessBackend backend, IEnumerable<string> instances, IReadOnlyCollection<int>? slots) {
         var states = new List<InstanceState>();
-        foreach (var other in await Hx.Connected(backend)) {
+        foreach (var other in instances) {
             var st = await Hx.Call(backend, other, "status", null, 15000);
             if (!Hx.Ok(st)) { states.Add(new InstanceState(other, null, null, null, null)); continue; }
             var g = Hx.R(st)?["game"];
