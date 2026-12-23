@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using HarnessCli.Flows;
 using SSMPTestHarness.Shared;
 
@@ -35,6 +37,7 @@ internal static class VisualSelfTest {
         ShortThings();
         Activations();
         Files();
+        Three();
         return _failures;
     }
 
@@ -814,6 +817,111 @@ internal static class VisualSelfTest {
         Check(w is [var cam] && cam.Contains("cameras are not at the same place"), "visual: cameras apart are the reason: " + string.Join(" | ", w));
         w = Flows.VisualCheck.Warnings(With(0), cfg);
         Check(w.Count == 0, "visual: a complete comparison has no warning: " + string.Join(" | ", w));
+    }
+
+    // three recordings in a folder, compared as `--replay` does it
+    private static (List<JsonNode> found, List<JsonNode> every, string incomplete, string dir) Replay3(List<VisualSample> host, List<VisualSample> one, List<VisualSample>? two,
+        List<VisualEvent>[]? logs = null) {
+        var dir = Path.Combine(Path.GetTempPath(), "harness-visual3-" + Guid.NewGuid().ToString("N")[..8]);
+        VisualCheck.WriteSamples(Path.Combine(dir, "host.jsonl"), host);
+        VisualCheck.WriteSamples(Path.Combine(dir, "client.jsonl"), one);
+        if (two != null) VisualCheck.WriteSamples(Path.Combine(dir, "client2.jsonl"), two);
+        File.WriteAllText(Path.Combine(dir, "meta.json"), "{\"client2\":\"c\"}");
+        for (var i = 0; logs != null && i < 3; i++)
+            File.WriteAllLines(Path.Combine(dir, VisualThree.Files[i] + ".events.jsonl"),
+                logs[i].Select(e => JsonSerializer.Serialize(e, new JsonSerializerOptions { IncludeFields = true })));
+        var console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try {
+            VisualCheck.Command(new Args(["--replay", dir])).GetAwaiter().GetResult();
+        } finally {
+            Console.SetOut(console);
+        }
+
+        var j = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "summary.json")))!;
+        return (j["findings"]!.AsArray().Select(x => x!).ToList(), j["everyGame"]?.AsArray().Select(x => x!).ToList() ?? [], (string?) j["incomplete"] ?? "", dir);
+    }
+
+    private static void Three() {
+        static List<VisualSample> Game(int n, Action<List<VisualItem>>? edit = null, double secs = 8, Action<VisualSample>? all = null) =>
+            Side(n == 0, edit, n * 0.05, secs, all);
+        static string Say(IEnumerable<JsonNode> f) => string.Join("; ", f.Select(x => $"[{x["verdict"]}] {x["kind"]} {x["object"]}"));
+        static void NoFlame(List<VisualItem> l) => l.RemoveAll(i => i.key == "Lantern/flame");
+        static void Lever(List<VisualItem> l) => l.Add(new VisualItem { key = "Lever", x = 50, y = 9, cx = 50, cy = 9 });
+        var dirs = new List<string>();
+        (List<JsonNode> found, List<JsonNode> every, string incomplete, string dir) Run(List<VisualSample> h, List<VisualSample> a, List<VisualSample>? b, List<VisualEvent>[]? logs = null) {
+            var r = Replay3(h, a, b, logs);
+            dirs.Add(r.dir);
+            return r;
+        }
+
+        bool One((List<JsonNode> found, List<JsonNode> every, string incomplete, string dir) r, string verdict, string obj, string priority = "high") =>
+            r.found.Count == 1 && ((string) r.found[0]["verdict"]!).StartsWith(verdict, StringComparison.Ordinal) && (string) r.found[0]["object"]! == obj &&
+            (string) r.found[0]["priority"]! == priority && r.every.Count == 0;
+
+        try {
+            var r = Run(Game(0), Game(1), Game(2));
+            Check(r.found.Count == 0 && r.every.Count == 0, "visual three: three good games give nothing: " + Say(r.found));
+            r = Run(Game(0), Game(1, NoFlame), Game(2));
+            Check(One(r, "client 1 is off", "Lantern/flame"), "visual three: the first client lacks something: " + Say(r.found));
+            r = Run(Game(0), Game(1), Game(2, Lever));
+            Check(One(r, "client 2 is off", "Lever"), "visual three: the second client has something extra: " + Say(r.found));
+            r = Run(Game(0, Lever), Game(1), Game(2));
+            Check(One(r, "only the host has it", "Lever"), "visual three: only the host has it: " + Say(r.found));
+            r = Run(Game(0, NoFlame), Game(1), Game(2));
+            Check(One(r, "only the host lacks it", "Lantern/flame"), "visual three: only the host lacks it: " + Say(r.found));
+
+            // a decoration each game places for itself
+            static Action<List<VisualItem>> Skull(double x) => l => l.Add(new VisualItem { key = "Deco/skull", sprite = "skull", x = x, y = 9, cx = x, cy = 9 });
+            r = Run(Game(0, Skull(44)), Game(1, Skull(50)), Game(2, Skull(56)));
+            var md = File.ReadAllText(Path.Combine(r.dir, "summary.md"));
+            Check(r.found.Count == 0 && r.every.Count == 1 && md.Contains("## Differences (0)") && md.Contains("## Different in every game: chance, not counted (1)"),
+                $"visual three: placed at random in every game: its own section, not counted ({r.every.Count}): " + Say(r.found));
+            // and rocks at random moments and places, from the logs
+            static List<VisualEvent> Rocks(int seed) {
+                var rnd = new Random(seed);
+                return Log(30, Enumerable.Range(0, 14).Select(k => On("Rocks/rock", 5 + 1.6 * k + rnd.NextDouble(), 0.5, 35 + rnd.Next(10) * 3, 12)));
+            }
+
+            r = Run(Game(0, secs: 30), Game(1, secs: 30), Game(2, secs: 30), [Rocks(1), Rocks(2), Rocks(3)]);
+            Check(r.found.Count == 0 && r.every.Count == 1, $"visual three: random rocks in every game are chance ({r.every.Count}): " + Say(r.found));
+            static List<VisualEvent> Flashes(int n) => Log(30, Enumerable.Range(0, n).Select(k => On("Pods/flash", 6 + 4 * k, 0.1, 47, 9)));
+            r = Run(Game(0, secs: 30), Game(1, secs: 30), Game(2, secs: 30), [Flashes(3), Flashes(0), Flashes(3)]);
+            Check(One(r, "client 1 is off", "Pods/flash"), "visual three: a flash one client never shows, from the logs: " + Say(r.found));
+
+            // the second client is elsewhere for the first 10 s of 30
+            static void Late(VisualSample s) {
+                if (s.t < 1_010_000) s.scene = "Other_Room";
+            }
+
+            r = Run(Game(0, secs: 30), Game(1, NoFlame, 30), Game(2, secs: 30, all: Late));
+            Check(One(r, "client 1 is off", "Lantern/flame"), "visual three: a game that joins later still judges what lasts: " + Say(r.found));
+            r = Run(Game(0, secs: 30), Game(1, secs: 30, all: s => { if (s.t < 1_006_000) NoFlame(s.items); }), Game(2, secs: 30, all: Late));
+            Check(One(r, "only two could judge", "Lantern/flame", "normal"), "visual three: what was over before it joined is left to the two: " + Say(r.found));
+
+            // one clock measured 0.9 s off this machine's for two games, the third not measured: no shift
+            var dir = Replay3(Game(0), Game(1), Game(2)).dir;
+            dirs.Add(dir);
+            File.WriteAllText(Path.Combine(dir, "meta.json"), "{\"client2\":\"c\",\"clocks\":{\"host\":{\"offsetMs\":-900},\"client\":{\"offsetMs\":-900}}}");
+            var console = Console.Out;
+            Console.SetOut(TextWriter.Null);
+            VisualCheck.Command(new Args(["--replay", dir])).GetAwaiter().GetResult();
+            Console.SetOut(console);
+            var again = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "summary.json")))!;
+            Check(again["findings"]!.AsArray().Count == 0 && !((string?) again["incomplete"])!.Contains("INCOMPLETE"), "visual three: a game whose clock was not measured is not shifted: " + (string?) again["incomplete"]);
+
+            r = Run(Game(0), Game(1, NoFlame), null);
+            Check(r.incomplete.Contains("TWO GAMES ONLY: no recording of client 2") && r.found.Count == 1 && (string) r.found[0]["object"]! == "Lantern/flame" && r.found[0]["verdict"] == null,
+                "visual three: a missing third recording leaves the pair, with a note: " + r.incomplete);
+
+            var plain = Image((x, _) => (byte) (x / 2));
+            r = Run(Game(0, all: plain), Game(1, NoFlame, all: plain), Game(2, all: plain));
+            var png = Directory.Exists(Path.Combine(r.dir, "pairs")) ? Directory.GetFiles(Path.Combine(r.dir, "pairs"), "*.png") : [];
+            var head = png.Length > 0 ? File.ReadAllBytes(png[0]) : new byte[24];
+            Check(png.Length == 1 && head[18] * 256 + head[19] == 968 && head[22] * 256 + head[23] == 192, "visual three: one picture of three, labelled above");
+        } finally {
+            foreach (var d in dirs.Where(Directory.Exists)) Directory.Delete(d, true);
+        }
     }
 
     private static void Files() {

@@ -14,7 +14,7 @@ namespace HarnessCli.Flows;
 /// Informational only: the exit code does not depend on findings.
 /// </summary>
 internal static class VisualCheck {
-    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]\n" +
+    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log] [--client2 INSTANCE]\n" +
                                  "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]";
 
     private static readonly JsonSerializerOptions Options = new() { IncludeFields = true };
@@ -28,6 +28,8 @@ internal static class VisualCheck {
         var host = a.Option("host") ?? throw new UsageException(Usage);
         var client = a.Option("client") ?? throw new UsageException(Usage);
         if (host == client) throw new UsageException("--host and --client must be two different instances");
+        var client2 = a.Option("client2");
+        if (client2 != null && (client2 == host || client2 == client)) throw new UsageException("--client2 must be a third instance");
         var forSec = WatchSync.ParseDuration(a.Option("for") ?? "60s");
         if (!double.TryParse(a.Option("hz"), NumberStyles.Float, CultureInfo.InvariantCulture, out var hz) || hz <= 0) hz = 2;
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"visual-{DateTime.Now:yyyyMMdd-HHmmss}");
@@ -35,8 +37,19 @@ internal static class VisualCheck {
         await using var backend = await Program.BackendFor(a);
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-        if (await Record(backend, [(host, "host"), (client, "client")], dir, forSec, hz, !a.Flag("no-image"), cfg.Log, cts.Token) is not { } clocks) return 2;
-        File.WriteAllText(Path.Combine(dir, "meta.json"), new JsonObject { ["host"] = host, ["client"] = client, ["hz"] = hz, ["clocks"] = clocks }.ToJsonString());
+        var sides = new List<(string inst, string file)> { (host, "host"), (client, "client") };
+        // a third game that cannot record leaves a pair; files of an earlier recording into the same folder must not pass for it
+        foreach (var f in new[] { "client2.jsonl", "client2.events.jsonl" }) File.Delete(Path.Combine(dir, f));
+        if (client2 != null) {
+            var r = await Hx.Call(backend, client2, "visual/record", new JsonObject { ["action"] = "status" }, 10000);
+            if (Hx.Ok(r)) sides.Add((client2, "client2"));
+            else Console.Error.WriteLine($"visual-check: {client2}: {Hx.Err(r)}; recording the pair only");
+        }
+
+        if (await Record(backend, sides.ToArray(), dir, forSec, hz, !a.Flag("no-image"), cfg.Log, cts.Token) is not { } clocks) return 2;
+        var meta = new JsonObject { ["host"] = host, ["client"] = client, ["hz"] = hz, ["clocks"] = clocks };
+        if (client2 != null) meta["client2"] = client2;
+        File.WriteAllText(Path.Combine(dir, "meta.json"), meta.ToJsonString());
         Console.WriteLine($"recorded into {dir}");
         return a.Flag("record-only") ? 0 : Analyse(dir, dir, a.Option("baseline"), a.Option("accepted"), cfg);
     }
@@ -183,30 +196,55 @@ internal static class VisualCheck {
         return res.OrderBy(e => e.t0).ToList();
     }
 
-    /// <summary>ms to take off the client's times: its clock against the host's, when they really differ (see <see cref="Clocks"/>).</summary>
-    private static long ClientAhead(string dir) {
+    /// <summary>ms to take off a client's times: its clock against the host's, when they really differ (see <see cref="Clocks"/>).</summary>
+    private static long Ahead(string dir, string file) {
         try {
             var clocks = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "meta.json")))?["clocks"];
-            var d = (long) Math.Round(((double?) clocks?["client"]?["offsetMs"] ?? 0) - ((double?) clocks?["host"]?["offsetMs"] ?? 0));
+            // not measured: taken to share the host's clock
+            if ((double?) clocks?[file]?["offsetMs"] is not { } own || (double?) clocks["host"]?["offsetMs"] is not { } hosts) return 0;
+            var d = (long) Math.Round(own - hosts);
             return Math.Abs(d) > 100 ? d : 0;
         } catch (Exception e) when (e is IOException or JsonException) {
             return 0;
         }
     }
 
-    private static VisualResult Compare(string dir, VisualConfig cfg, out List<VisualSample> a, out List<VisualSample> b) {
-        a = ReadSamples(Path.Combine(dir, "host.jsonl"));
-        b = ReadSamples(Path.Combine(dir, "client.jsonl"));
-        var logA = cfg.Log ? ReadEvents(Path.Combine(dir, "host.events.jsonl")) : null;
-        var logB = cfg.Log ? ReadEvents(Path.Combine(dir, "client.events.jsonl")) : null;
-        var ahead = ClientAhead(dir);
-        foreach (var s in b) s.t -= ahead;
-        foreach (var e in logB ?? []) {
+    /// <summary>A side's log on the host's clock.</summary>
+    internal static List<VisualEvent>? ReadShiftedEvents(string dir, string file) {
+        var log = ReadEvents(Path.Combine(dir, file + ".events.jsonl"));
+        var ahead = file == "host" ? 0 : Ahead(dir, file);
+        foreach (var e in log ?? []) {
             e.t0 -= ahead;
             if (e.t1 != 0) e.t1 -= ahead;
         }
 
-        return VisualCompare.Run(a, b, cfg, logA, logB);
+        return log;
+    }
+
+    private static List<VisualSample> ReadShifted(string dir, string file) {
+        var res = ReadSamples(Path.Combine(dir, file + ".jsonl"));
+        var ahead = file == "host" ? 0 : Ahead(dir, file);
+        foreach (var s in res) s.t -= ahead;
+        return res;
+    }
+
+    private static VisualResult Compare(string dir, string first, string second, VisualConfig cfg, out List<VisualSample> a, out List<VisualSample> b) {
+        a = ReadShifted(dir, first);
+        b = ReadShifted(dir, second);
+        return VisualCompare.Run(a, b, cfg, cfg.Log ? ReadShiftedEvents(dir, first) : null, cfg.Log ? ReadShiftedEvents(dir, second) : null);
+    }
+
+    /// <summary>The whole pair comparison of two recordings in one folder, up to the report.</summary>
+    internal static (VisualResult res, List<VisualSample> a, List<VisualSample> b) Pipeline(string dir, string first, string second, string? baseline,
+        List<VisualAccepted> accepted, VisualConfig cfg) {
+        var res = Compare(dir, first, second, cfg, out var a, out var b);
+        if (baseline != null) VisualCompare.ApplyBaseline(res, Compare(baseline, first, second, cfg, out _, out _), baseline, cfg);
+        VisualCompare.ApplyAccepted(res, accepted);
+        VisualCompare.Group(res.Findings, cfg);
+        VisualCompare.Group(res.Ignored, cfg);
+        VisualCompare.Explain(res, a, b, cfg);
+        VisualCompare.Join(res, cfg);
+        return (res, a, b);
     }
 
     internal static List<VisualAccepted> ReadAccepted(string? file) {
@@ -222,15 +260,29 @@ internal static class VisualCheck {
         }
     }
 
+    private static JsonNode? Meta(string dir) {
+        try {
+            return JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "meta.json")));
+        } catch (Exception e) when (e is IOException or JsonException) {
+            return null;
+        }
+    }
+
     private static int Analyse(string dir, string outDir, string? baseline, string? acceptedFile, VisualConfig cfg) {
         var accepted = ReadAccepted(acceptedFile);
-        var res = Compare(dir, cfg, out var a, out var b);
-        if (baseline != null) VisualCompare.ApplyBaseline(res, Compare(baseline, cfg, out _, out _), baseline, cfg);
-        VisualCompare.ApplyAccepted(res, accepted);
-        VisualCompare.Group(res.Findings, cfg);
-        VisualCompare.Group(res.Ignored, cfg);
-        VisualCompare.Explain(res, a, b, cfg);
-        VisualCompare.Join(res, cfg);
+        var notes = new List<string>();
+        var second = "client";
+        bool Recorded(string file) => File.Exists(Path.Combine(dir, file + ".jsonl")) && new FileInfo(Path.Combine(dir, file + ".jsonl")).Length > 0;
+        var three = File.Exists(Path.Combine(dir, "client2.jsonl")) || Meta(dir)?["client2"] != null;
+        if (three) {
+            var missing = VisualThree.Files.Where(f => !Recorded(f)).ToList();
+            if (missing.Count == 0) return VisualThree.Analyse(dir, outDir, baseline, accepted, cfg, notes);
+            if (missing is ["client"]) second = "client2";
+            notes.Add($"TWO GAMES ONLY: no recording of {string.Join(" and ", missing.Select(m => m == "client" ? "client 1" : m == "client2" ? "client 2" : m))}; judged by the pair rules"
+                      + (second == "client2" ? " on host and client 2 (shown as client)." : "."));
+        }
+
+        var (res, a, b) = Pipeline(dir, "host", second, baseline, accepted, cfg);
         Directory.CreateDirectory(outDir);
         res.Findings = Ordered(res.Findings);
         res.Ignored = Ordered(res.Ignored);
@@ -243,7 +295,7 @@ internal static class VisualCheck {
             if (x == null || y == null) continue;
             Directory.CreateDirectory(pictures);
             f.Picture = $"pairs/{i + 1:000}-{f.Kind}.png";
-            WritePair(Path.Combine(outDir, f.Picture), x, y);
+            WritePng(Path.Combine(outDir, f.Picture), [x, y], null);
         }
 
         var t0 = a.Count > 0 ? a[0].t : 0;
@@ -264,7 +316,7 @@ internal static class VisualCheck {
             ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["times"] = f.Times, ["box"] = Boxes(f), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored, ["explainedBy"] = f.Explainer is { } e ? $"{e.Kind} {e.Key}" : null
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
-        var warnings = Warnings(res, cfg);
+        var warnings = notes.Concat(Warnings(res, cfg)).ToList();
         var doc = new JsonObject {
             ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["comparedWithoutInput"] = res.Unsure, ["activationLog"] = res.Logged, ["couldNotJudge"] = res.Unjudged,
             ["findings"] = new JsonArray(res.Findings.Select(f => (JsonNode) Json1(f)).ToArray()),
@@ -338,15 +390,19 @@ internal static class VisualCheck {
 
     private static string Time(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime.ToString("HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 
-    /// <summary>Host left, client right, as PNG; the rows of the samples are bottom-up.</summary>
-    private static void WritePair(string file, byte[] left, byte[] right) {
-        const int w = VisualCompare.ImgW, h = VisualCompare.ImgH, gap = 4, total = w * 2 + gap;
-        var raw = new byte[h * (1 + total * 3)];
-        for (var y = 0; y < h; y++) {
-            var line = y * (1 + total * 3) + 1;
-            var src = (h - 1 - y) * w * 3;
-            Array.Copy(left, src, raw, line, w * 3);
-            Array.Copy(right, src, raw, line + (w + gap) * 3, w * 3);
+    /// <summary>
+    /// Pictures side by side as PNG; the rows of the samples are bottom-up, a missing one stays black. With names each gets its own above it (the
+    /// picture then starts <see cref="LabelHeight"/> rows down).
+    /// </summary>
+    internal static void WritePng(string file, byte[]?[] images, string[]? names) {
+        const int w = VisualCompare.ImgW, h = VisualCompare.ImgH, gap = 4;
+        var top = names == null ? 0 : LabelHeight;
+        int total = w * images.Length + gap * (images.Length - 1), height = h + top;
+        var raw = new byte[height * (1 + total * 3)];
+        for (var i = 0; i < images.Length; i++) {
+            var left = i * (w + gap);
+            for (var y = 0; y < h && images[i] != null; y++) Array.Copy(images[i]!, (h - 1 - y) * w * 3, raw, (y + top) * (1 + total * 3) + 1 + left * 3, w * 3);
+            if (names != null) Text(names[i], (x, y) => raw.AsSpan((y + 2) * (1 + total * 3) + 1 + (left + 3 + x) * 3, 3).Fill(255));
         }
 
         using var data = new MemoryStream();
@@ -355,12 +411,29 @@ internal static class VisualCheck {
         f.Write([137, 80, 78, 71, 13, 10, 26, 10]);
         var head = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(head, total);
-        BinaryPrimitives.WriteInt32BigEndian(head.AsSpan(4), h);
+        BinaryPrimitives.WriteInt32BigEndian(head.AsSpan(4), height);
         head[8] = 8;
         head[9] = 2;
         Chunk(f, "IHDR", head);
         Chunk(f, "IDAT", data.ToArray());
         Chunk(f, "IEND", []);
+    }
+
+    private const int LabelHeight = 12;
+
+    /// <summary>The few letters of the labels, 5x7, one number per row.</summary>
+    private static readonly Dictionary<char, int[]> Letters = new() {
+        ['h'] = [17, 17, 17, 31, 17, 17, 17], ['o'] = [14, 17, 17, 17, 17, 17, 14], ['s'] = [15, 16, 16, 14, 1, 1, 30], ['t'] = [31, 4, 4, 4, 4, 4, 4],
+        ['c'] = [14, 17, 16, 16, 16, 17, 14], ['l'] = [16, 16, 16, 16, 16, 16, 31], ['i'] = [14, 4, 4, 4, 4, 4, 14], ['e'] = [31, 16, 16, 30, 16, 16, 31],
+        ['n'] = [17, 25, 21, 19, 17, 17, 17], ['1'] = [4, 12, 4, 4, 4, 4, 14], ['2'] = [14, 17, 1, 2, 4, 8, 31]
+    };
+
+    private static void Text(string text, Action<int, int> dot) {
+        for (var k = 0; k < text.Length; k++)
+            if (Letters.TryGetValue(text[k], out var rows))
+                for (var y = 0; y < 7; y++)
+                    for (var x = 0; x < 5; x++)
+                        if ((rows[y] & (16 >> x)) != 0) dot(k * 6 + x, y);
     }
 
     private static void Chunk(Stream s, string type, byte[] body) {
