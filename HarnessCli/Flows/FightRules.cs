@@ -35,6 +35,10 @@ internal static class FightRules {
             Math.Abs(double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) + Arena.FootToCentre - double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)) > HeightFit)
             .Select(m => m.Groups[1].Value);
 
+    /// <summary>Says of body findings that the kill happened where a player's camera did not look.</summary>
+    public static IReadOnlyList<string> MarkOffScreen(IReadOnlyList<string> lines, IReadOnlyList<string> unseen) =>
+        unseen.Count == 0 ? lines : lines.Select(l => l.StartsWith("corpse/body", StringComparison.Ordinal) ? $"{l} (kill off screen on {string.Join(" and ", unseen)})" : l).ToList();
+
     /// <summary>A placement that leaves a hero more than this off in height is not where they stood.</summary>
     public const double HeightFit = 1.5;
 

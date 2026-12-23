@@ -22,7 +22,8 @@ internal static class ArenaState {
         d.RegisterSync("arena/state",
             "Read-only arena state: battleScenes[] (path, active, started, completed, currentWave, currentEnemies, enemiesToNext, waves = childCount per wave, " +
             "trigger {enabled, bounds}, camLocks {active, bounds[]}, gates[]), gates[] = gate FSMs without a BattleScene, gate = {path, x, y, fsm, state, closed " +
-            "(null = unknown), active}; corpses[] (path, x, y, clip, playing, state): objects named Corpse*, and with name=BOSS also objects whose name starts with it; hero {x, y}.",
+            "(null = unknown), active}; corpses[] (path, name, x, y, drawn, clip, playing, state): only what is drawn of objects named Corpse* (with name=BOSS also those starting with it) " +
+            "and of their copies; hero {x, y}.",
             Read);
     }
 
@@ -102,11 +103,45 @@ internal static class ArenaState {
         return o;
     }
 
-    private static JObject? Remains(Transform t) {
-        var tk = t.GetComponentsInChildren<tk2dSpriteAnimator>(false).FirstOrDefault();
+    /// <summary>A sprite a player can see: active, its renderer on, alpha above 0. Particles, lines and bare meshes do not count.</summary>
+    private static bool Drawn(Renderer r) {
+        if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) return false;
+        if (r is SpriteRenderer s) return s.sprite != null && s.color.a > 0f;
+        return r.TryGetComponent<tk2dBaseSprite>(out var tk) && tk.color.a > 0f;
+    }
+
+    private static Transform? DrawnPart(Transform t) => t.GetComponentsInChildren<Renderer>(false).FirstOrDefault(Drawn)?.transform;
+
+    private static string Original(string name) => name.Replace("(Clone)", "").Trim();
+
+    /// <summary>
+    /// What is seen of the dead: the objects named Corpse* or like the boss, those in a holder ("Corpses", "Corpse Projectiles") one by one, and the copies
+    /// ("name(Clone)", outside the holder) that stand for any of them on the other player's game.
+    /// </summary>
+    private static IEnumerable<JObject> Seen(string? boss) {
+        var all = UnityEngine.Object.FindObjectsByType<Transform>(FindObjectsSortMode.None).Where(t => t != null).ToList();
+        var roots = all.Where(t => t.name.StartsWith("Corpse", StringComparison.Ordinal) ||
+                                   (!string.IsNullOrEmpty(boss) && t.name.StartsWith(boss, StringComparison.OrdinalIgnoreCase))).ToList();
+        var inside = new HashSet<string>(roots.SelectMany(t => t.GetComponentsInChildren<Transform>(true))
+            .Where(c => c.TryGetComponent<Renderer>(out _)).Select(c => Original(c.name)), StringComparer.Ordinal);
+        var copies = all.Where(t => t.name.EndsWith("(Clone)", StringComparison.Ordinal) && inside.Contains(Original(t.name)));
+        var listed = new HashSet<Transform>();
+        foreach (var t in roots.Concat(copies)) {
+            var holder = !t.TryGetComponent<Renderer>(out _) && Original(t.name).EndsWith("s", StringComparison.Ordinal);
+            foreach (var o in holder ? t.Cast<Transform>() : new[] { t }) {
+                if (!o.gameObject.activeInHierarchy || DrawnPart(o) is not { } part || !listed.Add(part)) continue;
+                yield return Remains(o, part);
+            }
+        }
+    }
+
+    private static JObject Remains(Transform t, Transform part) {
+        var tk = part.GetComponent<tk2dSpriteAnimator>() ?? t.GetComponentsInChildren<tk2dSpriteAnimator>(false).FirstOrDefault();
         var fsm = t.GetComponent<PlayMakerFSM>();
+        // a holder without a sprite of its own says nothing about where it is seen
+        var at = t.TryGetComponent<Renderer>(out _) ? t : part;
         return new JObject {
-            ["path"] = EntityCommands.PathOf(t), ["name"] = t.name, ["x"] = Geometry.R(t.position.x), ["y"] = Geometry.R(t.position.y),
+            ["path"] = EntityCommands.PathOf(t), ["name"] = t.name, ["x"] = Geometry.R(at.position.x), ["y"] = Geometry.R(at.position.y), ["drawn"] = true,
             ["clip"] = tk != null ? tk.CurrentClip?.name : null, ["playing"] = tk != null && tk.Playing,
             ["state"] = fsm != null && fsm.enabled ? fsm.ActiveStateName : null
         };
@@ -119,10 +154,7 @@ internal static class ArenaState {
         var gates = new JArray(UnityEngine.Object.FindObjectsByType<PlayMakerFSM>(FindObjectsInactive.Include, FindObjectsSortMode.None)
             .Where(f => f != null && f.gameObject.scene.IsValid() && !used.Contains(f) && IsGate(f)).Take(MaxGates).Select(Gate));
         var boss = req.Str("name");
-        var corpses = new JArray(UnityEngine.Object.FindObjectsByType<Transform>(FindObjectsSortMode.None)
-            .Where(t => t != null && (t.name.StartsWith("Corpse", StringComparison.Ordinal) ||
-                                      (!string.IsNullOrEmpty(boss) && t.name.StartsWith(boss, StringComparison.OrdinalIgnoreCase))))
-            .Take(MaxCorpses).Select(Remains));
+        var corpses = new JArray(Seen(boss).Take(MaxCorpses));
         var result = new JObject { ["scene"] = GameCommands.CurrentScene(), ["battleScenes"] = battles, ["gates"] = gates, ["corpses"] = corpses };
         var hc = HeroController.UnsafeInstance;
         if (hc != null) result["hero"] = new JObject { ["x"] = Geometry.R(hc.transform.position.x), ["y"] = Geometry.R(hc.transform.position.y) };
