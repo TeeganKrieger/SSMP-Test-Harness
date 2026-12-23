@@ -4,7 +4,8 @@ namespace SSMPTestHarness.Shared;
 
 /// <summary>
 /// One line of a sound recording (plugin sound/record, `harness sound-check`). Kinds: "shot" (PlayOneShot), "play" (a source playing a clip once),
-/// "loop", "at" (where this game's ears and hero are, a few times a second), "cue" (music or atmos cue now set), "snap" (audio mixer snapshot).
+/// "loop", "at" (where this game's ears and hero are, a few times a second),
+/// "hit" (entities/damage hits something here), "cue" (music or atmos cue now set), "snap" (audio mixer snapshot).
 /// </summary>
 public sealed class SoundEvent {
     public string kind = "";

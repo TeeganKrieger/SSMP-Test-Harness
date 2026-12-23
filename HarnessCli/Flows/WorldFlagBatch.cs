@@ -98,6 +98,17 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 throw new CliError($"{host}'s server has {seen} other players, the batch names {clients.Count}: its server-wide sets would reach games outside this pair (one server per pair)");
         }
 
+        // The late joiner saves into rejoinSlot: that must be the slot it plays now, else the batch writes into another game's save. Before anything is written.
+        if (rejoin) {
+            var want = int.TryParse(V("rejoinSlot", "2"), out var w) ? w : 0;
+            var has = await SlotLocks.LoadedSlot(backend, clients[0]);
+            if (has != want)
+                throw new CliError($"rejoinSlot={V("rejoinSlot", "2")}, but {clients[0]} has {(has == null ? "no slot" : $"slot {has}")} loaded: the batch would load and save another save. " +
+                                   "Give the slot the probe plays in (nothing was written)");
+            if (await new SlotLocks().HostPort(backend, host) is { } hosted && V("port", "26960") != hosted.ToString(CultureInfo.InvariantCulture))
+                throw new CliError($"port={V("port", "26960")}, but {host} hosts on {hosted}: the late joiner would join another pair's server (nothing was written)");
+        }
+
         var failures = new List<string>();
         void Fail(string s) { failures.Add(s); }
         var gate = V("itemSceneGate", "left1");

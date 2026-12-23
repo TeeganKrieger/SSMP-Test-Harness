@@ -84,6 +84,29 @@ internal static class SoundSelfTest {
         Check(r.ExitCode == 0, "sound: what was played while the other was elsewhere is not judged: " + r.Verdict);
         Check(Run([], []).ExitCode == 2, "sound: silence on both is not ok, it says nothing");
 
+        // random voice lines: each game picks its own, from the same object at the same instant
+        static SoundEvent From(string path, SoundEvent e) {
+            e.path = path;
+            return e;
+        }
+        static SoundEvent Voice(string clip, double sec) => From("Boss Scene/Boss", Shot(clip, sec));
+        var lines = new[] { Voice("Lace_giggle_02", 3), Voice("Lace_short_laugh_03", 6), Voice("Lace_attack_word_long_01", 9) };
+        r = Run(lines, [Voice("Lace_talk_haughty_03", 3.1), From("Boss", Shot("Lace_wail", 6)), Voice("Lace_attack_word_long_02b", 9)]);
+        Check(r.ExitCode == 0 && r.Notes.Count == 2, "sound: other lines of one source at the same instant are one sound: " + r.Verdict);
+        r = Run(lines, [Voice("Lace_talk_haughty_03", 20), Voice("Lace_short_laugh_04", 6), Voice("Lace_attack_word_long_02b", 9)]);
+        Check(r.Differs.Count == 2, "sound: another time is another sound: " + r.Verdict);
+        r = Run([From("Audio Player Actor", Shot("Lace_wound_03", 3)), Shot("x", 8)], [From("Audio Player Actor", Shot("Lace_defeat_02", 3)), Shot("x", 8)]);
+        Check(r.Differs.Count == 2, "sound: a pooled player is no source: " + r.Verdict);
+
+        // harness hits are made on one game only, and so are their sounds
+        static SoundEvent[] Hit(params double[] at) => at.SelectMany(s => new[] {
+            new SoundEvent { kind = "hit", t = At(s) }, From("Audio Player Actor(Clone)", Shot("enemy_damage_old", s + 0.02))
+        }).ToArray();
+        r = Run(Fight(), Fight().Concat(Hit(4, 7, 10)));
+        Check(r.ExitCode == 0 && r.Notes.Any(n => n.Contains("enemy_damage_old: 3 on the client only") && n.Contains("harness hit")), "sound: a harness hit's own sound is no difference: " + r.Verdict);
+        r = Run(Fight(), Fight().Concat(Hit(4)).Append(From("Audio Player Actor", Shot("gate_slam", 13))));
+        Check(r.Differs is [var gate] && gate.Contains("gate_slam"), "sound: a sound long after the hit is still judged: " + r.Verdict);
+
         Recorded();
         return _failures;
     }

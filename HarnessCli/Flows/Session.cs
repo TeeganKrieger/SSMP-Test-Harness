@@ -62,7 +62,7 @@ internal sealed class Session {
 
     private static async Task<IHarnessBackend> ProgramBackend(Args a) {
         var url = a.Option("daemon") ?? Environment.GetEnvironmentVariable("HARNESS_DAEMON") ?? $"http://{Program.DefaultListen}";
-        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new SaveAlertBackend(RecipeBackend.Wrap(new HttpBackend(url)));
+        if (!a.Flag("no-daemon") && await HttpBackend.IsAlive(url)) return new SaveAlertBackend(RecipeBackend.Wrap(new SlotLockBackend(new HttpBackend(url))));
         if (a.Flag("dry-run")) return new HttpBackend(url);
         throw new HubException(0, "no_daemon", $"No daemon reachable at {url} (start one with 'harness serve')");
     }
