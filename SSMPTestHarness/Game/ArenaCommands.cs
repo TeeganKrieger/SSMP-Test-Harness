@@ -110,6 +110,8 @@ internal sealed class ArenaCommands {
         result["points"] = points;
         var cands = new JArray();
         Physics2D.SyncTransforms();
+        var water = UnityEngine.Object.FindObjectsByType<SurfaceWaterRegion>(FindObjectsSortMode.None)
+            .Select(w => w.GetComponent<Collider2D>()).Where(w => w != null && w.enabled).Select(w => new { w.bounds }).ToList();
         foreach (var c in req.Args["candidates"] as JArray ?? []) {
             var x = (float?) c["x"] ?? 0f;
             var y = (float?) c["y"] ?? 0f;
@@ -123,7 +125,10 @@ internal sealed class ArenaCommands {
                 if (hc != null) {
                     var col = hc.GetComponent<Collider2D>();
                     var feet = col != null ? hc.transform.position.y - col.bounds.min.y : 1.3f;
-                    o["problem"] = GameCommands.HeroSpotProblem(hc, x, floor.Value + feet + 0.05f);
+                    var centre = floor.Value + feet + 0.05f;
+                    // the game takes control from a hero in water
+                    o["problem"] = water.Any(w => w.bounds.min.x <= x && x <= w.bounds.max.x && w.bounds.min.y <= centre && floor.Value <= w.bounds.max.y)
+                        ? "in water" : GameCommands.HeroSpotProblem(hc, x, centre);
                 }
 
                 var hz = SceneMapCommands.Hazards(new Bounds(new Vector3(x, floor.Value + 1.2f, 0f), new Vector3(2.5f, 3.5f, 100f)));

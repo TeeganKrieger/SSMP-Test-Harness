@@ -863,7 +863,8 @@ missing one, and a load that failed is not repeated with the same gate (`/unstic
 (PLAYING) in another room for 5 s stops at once with "arrived in X instead of Y" (no `/unstick`), and the look at the gates before a fight
 is made with the boss not beaten (flags and saved arena state reset, then put back). `--stop --host X` (fight-batch or late-batch) ends that host's running batch after its current boss is put back; do not pkill. A SceneData room mark
 that will not go back, also after a second try from Bone_04, is a warning under "Restored extra" and is no longer compared in that folder; anything
-else still stops the batch. Doors shut after a kill are looked at again after 15 s and named. A returning hero is put where they (else the other player) stood, same x and height; if neither works, or a hero set down beside a
+else still stops the batch. Doors shut after a kill are looked at again after 15 s and named. A placed hero goes to a floor at the level a hero stands on before a lower one, not into water, and another spot is tried when it does not
+stay put. A fight that ends with a talk or Bind prompt (Tormented Trobbio, Grand Mother Silk) is NOT TESTED "waits for a prompt". A returning hero is put where they (else the other player) stood, same x and height; if neither works, or a hero set down beside a
 gate is not there a moment later, the check is NOT TESTED, as is a camera off a hero the tool itself moved to another height. A step counts only when both players stand inside the arena; an impossible box (the boss
 waiting above the ceiling) is refused and the battle gates are used. With `all`, bosses with an open softlock (crustking, nyleth, karmelita-memory, widow) are skipped; named, they run.
 Ctrl+C or kill puts the running boss back before quitting (a second Ctrl+C quits at once); after a hard kill the next run with the same `--out` does it first (`open-restore.json`),

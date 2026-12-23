@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 namespace HarnessCli.Flows;
 
 /// <summary>
@@ -21,6 +23,17 @@ internal static class FightRules {
 
     internal sealed record Side(string Name, string Scene, bool Playing, bool Controllable, bool Dead, double X, double Y, bool SceneHost, bool HudVisible, bool? InView, Boss Boss,
         bool Displaced = false);
+
+    /// <summary>Fights that end with a talk or a Bind prompt: the game holds the players until somebody answers it, which the batch does not.</summary>
+    public static readonly HashSet<string> EndsInPrompt = new(StringComparer.Ordinal) { "tormentedtrobbio", "grandmothersilk" };
+
+    public const string WaitsForPrompt = "waits for a prompt (talk or Bind)";
+
+    /// <summary>The players a flow's arena step set down at another height than they stood at, from its log.</summary>
+    public static IEnumerable<string> MovedInHeight(string log) =>
+        Regex.Matches(log, @"arena (\S+): MOVED from \([-\d.]+,(-?[\d.]+)\).*? on floor y (-?[\d.]+)").Where(m =>
+            Math.Abs(double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) + Arena.FootToCentre - double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)) > HeightFit)
+            .Select(m => m.Groups[1].Value);
 
     /// <summary>A placement that leaves a hero more than this off in height is not where they stood.</summary>
     public const double HeightFit = 1.5;
@@ -148,11 +161,13 @@ internal static class FightRules {
     }
 
     /// <summary>After the harness's kill. Judged by what both games show, not by the kill flow's verdict.</summary>
-    public static Step Kill(string killer, Side host, Side client, IReadOnlyList<string> stillClosed, IReadOnlyList<string> arenaDiffs, bool? flagHost, bool? flagClient, string flowNote) {
+    public static Step Kill(string killer, Side host, Side client, IReadOnlyList<string> stillClosed, IReadOnlyList<string> arenaDiffs, bool? flagHost, bool? flagClient, string flowNote,
+        bool endsInPrompt = false) {
         var real = host.SceneHost ? host : client;
         var other = host.SceneHost ? client : host;
         if (real.Boss.Alive) return Skip($"could not finish the kill by {killer} (health left {real.Boss.Hp}){flowNote}");
         if (other.Boss.Alive) return Bad($"killed by {killer}: boss still alive on {other.Name}");
+        if (endsInPrompt && new[] { host, client }.FirstOrDefault(s => !s.Controllable) is { } held) return Skip($"{held.Name} {WaitsForPrompt}");
         foreach (var s in new[] { host, client })
             if (Unwell(s) is { } w) return Bad("after the kill " + w);
         if (stillClosed.Count > 0) return Bad($"doors stay shut after the kill ({stillClosed.Count}): {string.Join(", ", stillClosed.Select(DoorName))}");
@@ -190,10 +205,11 @@ internal static class FightRules {
     /// <summary>A hero set down beside a gate stands there: near in x, and near the gate's height (a gate's point is its middle, the floor a bit lower).</summary>
     public static bool NextTo(double x, double y, double wantedX, double gateY) => Math.Abs(x - wantedX) <= 4 && Math.Abs(y - gateY) <= 4;
 
-    public static Step Exit(Leaver host, Leaver client) {
+    public static Step Exit(Leaver host, Leaver client, bool endsInPrompt = false) {
         Step One(Leaver l) {
             if (l.Out) return Ok($"{l.Name} {l.How}", l.Placed);
             var where = $"{l.Name} at ({Hx.F(l.X)},{Hx.F(l.Y)}), {(l.Controllable ? "in control" : "no control")}, closed gates: {(l.ClosedGates.Count == 0 ? "none" : string.Join(", ", l.ClosedGates))}";
+            if (endsInPrompt && !l.Controllable) return Skip($"{l.Name} {WaitsForPrompt}: {where}");
             if (l.Misplaced is { } gate && l.ClosedGates.Count == 0) return Skip($"{l.Name} could not be set down next to {gate}: {where}");
             if (l.OnlyUp && l.Controllable && l.ClosedGates.Count == 0) return Skip($"the only way out is up, which the walker cannot do: {where}");
             return Bad($"stuck: {l.Name} could not leave within {LeaveSeconds} s; {where}");
