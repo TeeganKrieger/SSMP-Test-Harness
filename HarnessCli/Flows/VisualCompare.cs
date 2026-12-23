@@ -14,6 +14,8 @@ internal sealed class VisualConfig {
     public double PairSec = 0.3;
     /// <summary>How late a game may show what another does: a difference that a sample this much earlier (or later on the other side) removes is latency.</summary>
     public double LagSec = 0.4;
+    /// <summary>A name under a parent in one game only is the parentless name of the other when this share of the sightings meet (this near, this close in time).</summary>
+    public double SameThingDist = 5, SameThingSec = 1.2, SameThingShare = 0.8;
     /// <summary>A difference not seen for longer than this starts again.</summary>
     public double GapSec = 1.2;
     public double SettleSec = 2;
@@ -203,6 +205,7 @@ internal static class VisualCompare {
 
     public static VisualResult Run(IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg,
         IReadOnlyList<VisualEvent>? eventsA = null, IReadOnlyList<VisualEvent>? eventsB = null) {
+        VisualNames.Unify(a, b, eventsA, eventsB, cfg);
         VisualLog? logA = null, logB = null;
         if (cfg.Log && eventsA != null && eventsB != null && a.Count > 0 && b.Count > 0) (logA, logB) = (new VisualLog(eventsA, a), new VisualLog(eventsB, b));
         var res = new VisualResult { SamplesA = a.Count, SamplesB = b.Count };

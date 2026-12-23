@@ -228,6 +228,17 @@ internal static class VisualSelfTest {
         Check(!r.Findings.Any(f => f.Key.StartsWith("entity:", StringComparison.Ordinal)), "visual: a thing where the host's was a moment before is latency: " + Show(r));
         Check(Behind(0, Hops).Findings.Any(f => f.Kind == "elsewhere" && f.Key.StartsWith("entity:", StringComparison.Ordinal)), "visual: without the latency window the hopping thing is elsewhere");
 
+        // blades under the host's hands, on their own on the client
+        static Action<VisualSample> Blades(string left, string right, double aside = 0) => s => {
+            var sec = (s.t - 1_000_000) / 1000.0;
+            foreach (var (key, x) in new[] { (left, 44.0), (right, 56.0 + aside) })
+                s.items.Add(new VisualItem { key = key, sprite = "blade", x = x + Math.Sin(sec), y = 9, cx = x + Math.Sin(sec), cy = 9 });
+        };
+        r = Cmp(Blades("Hand L/Blade", "Hand R/Blade"), Blades("Blade", "Blade"));
+        Check(r.Findings.Count == 0, "visual: the same things under a parent in one game are the same things: " + Show(r));
+        r = Cmp(Blades("Hand L/Blade", "Hand R/Blade"), Blades("Blade", "Blade", aside: -25));
+        Check(r.Findings.Count > 0, "visual: a name alone does not pair what is at other places");
+
         // client camera 2 units to the right
         static Action<VisualSample> Follow(double dx, double extra = 0, string key = "Ocean/layer") => s => {
             s.camX += dx;
@@ -968,6 +979,15 @@ internal static class VisualSelfTest {
             static void Statue(List<VisualItem> l) => l.Add(new VisualItem { key = "Deco/statue", role = "scenery", x = 50, y = 9, cx = 50, cy = 9 });
             r = Run(Game(0), Game(1, Statue), Game(2));
             Check(One(r, "client 1 is off", "Deco/statue") && Look(r) == 1, "visual three: scenery that stays is not ambient: " + Say(r.found));
+
+            static void Snare(List<VisualItem> l) {
+                foreach (var (name, x) in new[] { ("Snare/rope", 40.0), ("Snare/rune", 50.0), ("Trap/loom", 60.0) })
+                    l.Add(new VisualItem { key = name, role = "scenery", sprite = "s", x = x, y = 14, cx = x, cy = 14 });
+            }
+            r = Run(Game(0, Snare, 40), Game(1, secs: 40), Game(2, secs: 40));
+            md = File.ReadAllText(Path.Combine(r.dir, "summary.md"));
+            Check(r.found.Count == 1 && (string) r.found[0]["section"]! == "from the start" && Look(r) == 0 && md.Contains("quest or save") && md.Contains("Trap/loom"),
+                "visual three: scenery one game has from the start is one line: " + Say(r.found));
 
             r = Run(Game(0), Game(1, NoFlame), null);
             Check(r.incomplete.Contains("TWO GAMES ONLY: no recording of client 2") && r.found.Count == 1 && (string) r.found[0]["object"]! == "Lantern/flame" && r.found[0]["verdict"] == null,
