@@ -79,6 +79,12 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         foreach (var i in all) if (!connected.Contains(i)) throw new CliError($"instance {i} not connected");
         var names = new Dictionary<string, string>();
         foreach (var i in all) names[i] = (string?) Hx.R(await Hx.Call(backend, i, "ssmp/status", null, 10000))?["username"] ?? i;
+        if (Hx.BoolVar(vars, "ownServer", false)) {
+            var seen = (int?) Hx.R(await Hx.Call(backend, host, "ssmp/status", null, 10000))?["playerCount"];
+            if (seen > clients.Count)
+                throw new CliError($"{host}'s server has {seen} other players, the batch names {clients.Count}: its server-wide sets would reach games outside this pair (one server per pair)");
+        }
+
         var failures = new List<string>();
         void Fail(string s) { failures.Add(s); }
         var gate = V("itemSceneGate", "left1");
@@ -102,13 +108,14 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         var baseline = new Dictionary<string, Dictionary<string, object?>>();
         foreach (var i in all) baseline[i] = await Read(i, mode, keys);
         var notInScene = new List<string>();
+        var prime = new WorldPrime.Outcome(new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal));
         if (IsItems(mode)) {
-            // The host's baseline is the before-value that must be restored: load the scene (once) where the host has no entry yet.
-            foreach (var g in keys.Where(k => baseline[host][k] == null).GroupBy(k => ItemParts(k).scene).ToList()) {
-                if (!await LoadScene(host, g.Key, gate, loaded)) continue;
-                var again = await Read(host, mode, g.ToList());
-                foreach (var (k, v) in again) if (v != null) baseline[host][k] = v;
-            }
+            // The host's baseline is the before-value that must be restored: where it has no entry, the room is visited and left, which is what writes it.
+            var missing = keys.Where(k => baseline[host][k] == null).ToList();
+            var values = new Dictionary<string, object?>();
+            prime = await WorldPrime.Visit(backend, host, missing, k => keyTypes.GetValueOrDefault(k, "bool"), ks => Read(host, mode, ks), values,
+                PlanGen.UnloadableScenes(), Hx.IntVar(vars, "settleMs", 2000));
+            foreach (var (k, v) in values) baseline[host][k] = v;
         }
 
         // broad before-snapshot on every instance: all PlayerData + all SceneData; diffed after the restore (unplanned side effects)
@@ -334,13 +341,21 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             var rv = restoreVerdict.GetValueOrDefault(k);
             var haveSv = saveVerdict.ContainsKey(k);
             var haveRv = restoreVerdict.ContainsKey(k);
+            var absent = prime.NotInRoom.TryGetValue(k, out var roomItems);
+            var through = prime.ThroughSaveData.Contains(k) ? " (through the save data: the room's object wrote no entry)" : "";
+            var noEntry = absent ? "does not exist in the game any more / runtime only: no persistent object of this name in the room, inactive ones included, and no entry after leaving it" +
+                                   " (seen in this save state only)"
+                : prime.RoomNotLoaded.Contains(k) ? "the room could not be loaded or left (nothing is said about the item)"
+                : "no SceneData entry and none from visiting the room";
             var pass = hadNoEntry || (target.ContainsKey(k) && mine.Count == 0 && (!rejoin || lateDone) && restored);
             var u = new UnitOutcome {
                 Id = $"world:{mode}:{k}", Name = k, Pass = pass, DurationMs = perKeyMs,
-                Evidence = hadNoEntry ? $"{mode}: skipped, no SceneData entry on {host} even after loading the scene (item not in the scene/save)" :
-                    pass ? $"{mode}: live ok{(rejoin ? ", late-join ok" : "")}, restored" : !target.ContainsKey(k) ? $"{mode}: unreadable/not set on {host}" : mine.Count > 0 ? mine[0] : !restored ? "restore mismatch" : "late join did not run",
+                Verdict = hadNoEntry && absent ? "not-testable" : null,
+                Details = hadNoEntry && absent ? new JsonObject { ["reason"] = "not-in-room", ["roomItems"] = new JsonArray(roomItems!.Select(x => (JsonNode) JsonValue.Create(x)!).ToArray()) } : null,
+                Evidence = hadNoEntry ? $"{mode}: skipped, {noEntry}" :
+                    pass ? $"{mode}: live ok{(rejoin ? ", late-join ok" : "")}, restored{through}" : !target.ContainsKey(k) ? $"{mode}: unreadable/not set on {host}" : mine.Count > 0 ? mine[0] : !restored ? "restore mismatch" : "late join did not run",
                 Checks = new JsonArray(
-                    new JsonObject { ["name"] = "live", ["pass"] = readable && !liveBad.Contains(k), ["skipped"] = hadNoEntry, ["detail"] = hadNoEntry ? "no entry in the save" : liveBad.Contains(k) ? "not as expected" : IsLocal(mode) ? "other player unaffected" : "as expected on every client" },
+                    new JsonObject { ["name"] = "live", ["pass"] = readable && !liveBad.Contains(k), ["skipped"] = hadNoEntry, ["detail"] = hadNoEntry ? noEntry : liveBad.Contains(k) ? "not as expected" : IsLocal(mode) ? "other player unaffected" : "as expected on every client" },
                     new JsonObject { ["name"] = "late-join", ["pass"] = !rejoin || hadNoEntry || (lateDone && !lateBad.Contains(k)), ["skipped"] = !rejoin || hadNoEntry, ["detail"] = !rejoin ? "no rejoin in this batch" : lateDone ? (lateBad.Contains(k) ? "late joiner differs" : "late joiner ok") : "rejoin failed or did not run" },
                     new JsonObject { ["name"] = "save-merge", ["pass"] = !haveSv || sv.pass, ["skipped"] = !haveSv || sv.skipped, ["detail"] = haveSv ? sv.detail : saveMerge ? "not run (late join did not complete)" : "saveMerge off or no rejoin" },
                     new JsonObject { ["name"] = "save-restore", ["pass"] = !haveRv || rv.pass, ["skipped"] = !haveRv || rv.skipped, ["detail"] = haveRv ? rv.detail : "not run" },
@@ -415,7 +430,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
     /// <summary>Loads the scene of an item on an instance (once per batch) so its SceneData entry exists / is readable.</summary>
     private async Task<bool> LoadScene(string instance, string scene, string gate, HashSet<string> loaded) {
         if (!loaded.Add(instance + "|" + scene)) return true;
-        var ld = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate }, 60000);
+        var ld = await Hx.Call(backend, instance, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 60000);
         if (!Hx.Ok(ld) || await Hx.WaitInScene(backend, instance, scene, 30000) != null) return false;
         await Task.Delay(1500, FlowContext.Ct);
         return true;

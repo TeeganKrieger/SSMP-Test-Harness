@@ -466,6 +466,18 @@ rows under each batch step, and at the end `units: N run, P passed, F failed; ti
    exactly (verified by re-reading); a journal left by a crash is restored at the start of the next batch.** Server-wide sets reach every pair: batches are
    never pooled (strictly sequential); parallelism = `--shard` over separate sessions. `harness coverage` shows keys per class (synced / planned / pass /
    fail / skip / never-run), the exclusions and the full-run estimate.
+
+   **Flag sweep** (what the ledger still owes: failed, skipped, never run, or run under another save-data.json entry), unattended on two pairs with their own servers
+   (hidden slots 5/6 and 7/8 only); make both plans, then run each:
+   ```
+   harness gen-plan world-matrix --scope gaps --tier full --part 1/2 --pairs pc-a-5:pc-a-6 --topology per-pair --item-batch 60 --out sweep1.json
+   harness gen-plan world-matrix --scope gaps --tier full --part 2/2 --pairs pc-a-7:pc-a-8 --topology per-pair --item-batch 60 --out sweep2.json
+   harness session sweep1.json        # after a stop: --resume
+   ```
+   Parts are split by room. An item without a SceneData entry gets it the game's way: its room is loaded and left (leaving is what writes it). One that is in the
+   room but writes none is tested through the save data; one with no object in the room is skipped with verdict `not-testable` and the room's items as proof.
+   Memory rooms and `scenes/unloadable-scenes.txt` are not loaded. Afterwards, to repeat everything else on the new code: the same two `gen-plan` lines with
+   `--resume` instead of `--scope gaps` (and without `--item-batch`).
 6. **Close.** The session ends with a save-integrity verify automatically; read `<plan>.report.md`.
 
 Resuming after a crash/restart of the PC or the daemon: bring the instances back (`harness session bringup.json --resume`, or plain

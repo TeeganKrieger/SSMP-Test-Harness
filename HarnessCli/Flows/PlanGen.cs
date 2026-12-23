@@ -122,6 +122,8 @@ internal static class PlanGen {
         return PairPort(a, Topology(a) == "per-pair" ? host : all[0], 0);
     }
 
+    private static JsonObject With(this JsonObject o, string key, string? value) { if (value != null) o[key] = value; return o; }
+
     private static JsonObject WithPort(this JsonObject o, string? port) { if (port != null) o["port"] = port; return o; }
 
     /// <summary>Both pairs by default (slots 1-4; pairs C and D are opt-in with --pairs; work is taken from one shared queue, so the faster pair does more).</summary>
@@ -457,7 +459,7 @@ internal static class PlanGen {
         return null;
     }
 
-    private static HashSet<string> UnloadableScenes() {
+    internal static HashSet<string> UnloadableScenes() {
         var set = new HashSet<string>(StringComparer.Ordinal);
         try {
             foreach (var raw in File.ReadAllLines(CoverageSweep.ResolveSceneFile("unloadable-scenes.txt"))) {
@@ -817,14 +819,31 @@ internal static class PlanGen {
         var serverPort = ServerPort(a, all, host).ToString();
         // Late-join check (to-main-menu + join) per batch is the slow part: every batch in full, every 3rd in normal, none in quick unless --rejoin-every says otherwise.
         var rejoinEvery = int.Parse(a.Option("rejoin-every") ?? tier.Cfg.RejoinEvery(tier.Tier).ToString());
-        var (shardI, shardN) = ParseShard(a.Option("shard"));
+        var (shardI, shardN) = ParseShard(a.Option("part") ?? a.Option("shard"));
         var unplanned = new JsonArray();
+
+        // --scope gaps: only what the ledger has no result for (see WorldGaps), split over pairs by room so that both plans agree whenever they are made
+        var scope = a.Option("scope");
+        if (scope != null) {
+            if (scope != "gaps") throw new UsageException("--scope takes 'gaps' (all keys: leave it out, with --tier full --resume)");
+            var slots = new[] { SlotOf(a, all, 0), rejoinSlot };
+            if (slots.Any(s => int.Parse(s) < 5)) throw new CliError($"--scope gaps runs on hidden slots only (5/6 or 7/8), not {string.Join("/", slots)}: --pairs pc-a-5:pc-a-6 or pc-a-7:pc-a-8 --topology per-pair");
+            var why = WorldGaps.Select(model.Keys, tier.Ledger, tier.Src, o.SaveData);
+            unplanned.Add(new JsonObject { ["info"] = "--scope gaps: " + string.Join(", ", why.Values.GroupBy(x => x).Select(g => $"{g.Count()} {g.Key}")) });
+            Console.WriteLine($"world-matrix: gaps: {string.Join(", ", why.Values.GroupBy(x => x).Select(g => $"{g.Count()} {g.Key}"))}");
+            model.Keys.RemoveAll(k => !why.ContainsKey(k.Unit) || WorldGaps.Part(k, shardN) != shardI);
+        }
 
         var chunks = model.Chunks(o.Modes, o.WorldBatch, o.PersonalBatch, o.ItemBatch);
         var allUnits = chunks.SelectMany(c => c.Keys.Select(k => k.Unit)).ToList();
         HashSet<string>? smoke = null;
         if (tier.Tier == Tier.Quick) smoke = chunks.Where(c => c.Mode == "world").SelectMany(c => c.Keys.Select(k => k.Unit)).Take((int?) tier.Cfg.Quick["worldFlags"] ?? 5).ToHashSet(StringComparer.Ordinal);
         var run = tier.Choose(allUnits, smoke);
+        if (scope == "gaps") {
+            run = allUnits.ToHashSet(StringComparer.Ordinal);
+            tier.Choices.Clear();
+            tier.Choices.AddRange(allUnits.Select(u => new Choice(u, true, "gap")));
+        }
         // --resume: keys that already passed on the CURRENT SSMP commit are not repeated (any tier; with full this is what makes a full run restartable).
         if (a.Flag("resume") && tier.Src?.Head is { } head) {
             var done = 0;
@@ -845,7 +864,7 @@ internal static class PlanGen {
         double batchSeconds = 0;
         var planned = new List<WorldChunk>();
         foreach (var c in chunks) {
-            if (c.Index % shardN != shardI - 1) continue;
+            if (scope == null && c.Index % shardN != shardI - 1) continue;
             var ks = c.Keys.Where(k => run.Contains(k.Unit)).ToList();
             if (ks.Count == 0) continue;
             planned.Add(new WorldChunk(c.Mode, c.Label, c.Index, ks));
@@ -860,10 +879,12 @@ internal static class PlanGen {
 
         foreach (var c in planned) {
             var rejoin = rejoinEvery > 0 && (c.Index % rejoinEvery == 0) ? "true" : "false";
+            // every room of an item batch may have to be visited: load, leave
+            var rooms = c.Keys.Select(k => k.Scene).Where(s => s != null).Distinct().Count();
             steps.Add(FlowStep($"wf-{c.Label}-{c.Index + 1:000}", $"{c.Label} {c.Index + 1} ({c.Keys.Count})", "world-flag-batch", new JsonObject {
                 ["mode"] = c.Mode, ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["keys"] = string.Join(",", c.Keys.Select(k => k.Key)),
                 ["types"] = string.Join(",", c.Keys.Select(k => k.VType)), ["rejoin"] = rejoin, ["rejoinSlot"] = rejoinSlot
-            }.WithPort(serverPort), null, c.Mode is "items" or "pitems" ? 1800000 : 900000));
+            }.WithPort(serverPort).With("ownServer", perPair ? "true" : null), null, c.Mode is "items" or "pitems" ? 1800000 + 60000 * rooms : 900000));
         }
 
         if (planned.Count > 0 && !a.Flag("no-shard-check"))
@@ -871,6 +892,8 @@ internal static class PlanGen {
                 ["action"] = "verify", ["hostInstance"] = host, ["clients"] = string.Join(",", clients), ["name"] = $"world-shard-{shardI}of{shardN}-{host}" }, null, 600000));
 
         batchSeconds = WorldModel.EstimateSeconds(planned, tier.Ledger, tier.Cfg, rejoinEvery, clients.Count);
+        // a gap may have no entry yet: the host visits and leaves each of its rooms (two loads and a settle)
+        if (scope == "gaps") batchSeconds += planned.SelectMany(c => c.Keys).Select(k => k.Scene).Where(s => s != null).Distinct().Count() * (Hx.Num(tier.Cfg.Doc["worldRoomVisitSeconds"]) ?? 15);
         var bring = a.Flag("no-bringup") ? 0 : tier.Cfg.BringupSecondsPerInstance * all.Count;
         var estMin = (bring + batchSeconds) / 60.0; // server-wide sets: batches are strictly sequential
         var fullMin = (bring + WorldModel.EstimateSeconds(chunks, tier.Ledger, tier.Cfg, tier.Cfg.RejoinEvery(Tier.Full), clients.Count)) / 60.0;
