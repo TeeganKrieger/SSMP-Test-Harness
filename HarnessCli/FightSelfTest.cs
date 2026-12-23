@@ -35,6 +35,7 @@ internal static class FightSelfTest {
         Leaving();
         Stopping();
         Elsewhere();
+        Placement();
         Asleep();
         return _failures;
     }
@@ -273,6 +274,29 @@ internal static class FightSelfTest {
             FlowContext.Ct = outer;
             Directory.Delete(dir, true);
         }
+    }
+
+    /// <summary>Fourth Chorus and Gargant Gloom, 2026-12-23: faults of the tool's own placing.</summary>
+    private static void Placement() {
+        var unframed = C() with { InView = false };
+        var moved = unframed with { Displaced = true };
+        Check(Death("b", 500, true, true, unframed, H(), None).Status == Fail && Death("b", 500, true, true, moved, H(), None).Status == NotTested &&
+              Kill("host", H() with { InView = false, Displaced = true }, C(), [], [], true, true, "") is { Status: not Fail } &&
+              Death("b", 500, true, true, moved, H(), ["door"]).Status == Fail, "placement: camera off after the tool's own move to another height is not tested");
+        var away = Death("b", 500, true, true, C(), H(), None, null, "Idle", false);
+        Check(away is { Status: NotTested } && away.Note == "b could not be put back into the arena" && Death("b", 500, true, true, C(B(1000)), H(B(1000)), None, placed: false).Status == Fail,
+            "placement: a hero not back in the arena is not tested; a reset boss still fails");
+
+        var lost = new Leaver("a", false, "", false, 35.3, 44.6, true, [], false, "left1");
+        var fine = new Leaver("b", true, "walked out", false, 0, 0, true, [], false);
+        Check(Exit(lost, fine) is { Status: Pass, Partial: true } && Exit(lost, lost).Status == NotTested && Exit(lost with { ClosedGates = ["gate"] }, fine).Status == Fail &&
+              NextTo(4.5, 4, 5, 6) && !NextTo(35.3, 44.6, 4.5, 4), "placement: a hero not beside the gate is not 'stuck'");
+
+        var hero = new Arena.HeroState("a", "Abyss_02b", 180.4, 20.6, true, new Arena.Rect(160, 200, 10, 30), [], [], true, [
+            new Arena.LockArea("arena", new Arena.Rect(144, 184.4, 20, 35.4), 0), new Arena.LockArea("below", new Arena.Rect(184.5, 222.2, 3.6, 16.9), 0)
+        ]);
+        var box = Arena.ArenaRectOf(new Arena.Data(null, null, null, null), new Arena.BossState(185.1, 22.5, true, false), [hero]);
+        Check(box?.Rect.MinY == 20, "arena: a boss just past the edge does not move the arena to the room below: " + box?.Rect);
     }
 
     private sealed class Rooms(string before, string after, Dictionary<string, JsonNode> values) : HarnessCli.Client.IHarnessBackend {

@@ -85,6 +85,13 @@ public static class Arena {
             }
         }
 
+        // A boss just past the edge of the area a hero stands in still fights there; the room spanning its x may be a floor lower.
+        if (rect == null && boss.X != null && boss.Y != null) {
+            var here = areas.Where(a => DistX(a.Bounds!, boss.X.Value) <= 3 && DistY(a.Bounds!, boss.Y.Value) <= 3 &&
+                                        heroes.Any(h => h.X != null && h.Y != null && a.Bounds!.Contains(h.X.Value, h.Y.Value))).OrderByDescending(a => a.Priority).ThenBy(a => a.Bounds!.Area).FirstOrDefault();
+            if (here != null) { rect = here.Bounds; source = $"camera lock area '{here.Name}' of the heroes (boss just outside it)"; }
+        }
+
         // Boss outside every lock area (flying high above / hidden): the lock area right below/above it, if one spans the boss's x. Not chased: the arena is the reference.
         if (rect == null && boss.X != null && boss.Y != null) {
             var near = areas.Where(a => a.Bounds!.ContainsX(boss.X.Value) && DistY(a.Bounds!, boss.Y.Value) <= 40).OrderBy(a => DistY(a.Bounds!, boss.Y.Value)).ThenBy(a => a.Bounds!.Area).FirstOrDefault();
@@ -134,6 +141,8 @@ public static class Arena {
         (state?["battleScenes"] as JsonArray ?? []).SelectMany(b => b?["gates"] as JsonArray ?? [])
             .Concat((state?["gates"] as JsonArray ?? []).Where(g => ((string?) g?["path"] ?? "").Contains("Battle Gate", StringComparison.OrdinalIgnoreCase)))
             .Where(g => Hx.Num(g?["x"]) != null && Hx.Num(g?["y"]) != null).Select(g => new Spot(Hx.Num(g!["x"])!.Value, Hx.Num(g["y"])!.Value)).ToList();
+
+    private static double DistX(Rect r, double x) => x < r.MinX ? r.MinX - x : x > r.MaxX ? x - r.MaxX : 0;
 
     private static double DistY(Rect r, double y) => y < r.MinY ? r.MinY - y : y > r.MaxY ? y - r.MaxY : 0;
 

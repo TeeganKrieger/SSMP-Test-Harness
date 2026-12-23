@@ -861,7 +861,8 @@ while a player is dead or after the return = that death FAIL; one that already s
 **Gates, arena, stopping.** A scene is entered by a gate it has: `bosses.json` names one, the real list is read from the loaded scene (`scene/map`), a side gate wins over a top or
 missing one, and a load that failed is not repeated with the same gate (`/unstick` first). A load that ends settled
 (PLAYING) in another room for 5 s stops at once with "arrived in X instead of Y" (no `/unstick`), and the look at the gates before a fight
-is made with the boss not beaten (flags and saved arena state reset, then put back). A step counts only when both players stand inside the arena; an impossible box (the boss
+is made with the boss not beaten (flags and saved arena state reset, then put back). A returning hero is put where they (else the other player) stood, same x and height; if neither works, or a hero set down beside a
+gate is not there a moment later, the check is NOT TESTED, as is a camera off a hero the tool itself moved to another height. A step counts only when both players stand inside the arena; an impossible box (the boss
 waiting above the ceiling) is refused and the battle gates are used. With `all`, bosses with an open softlock (crustking, nyleth, karmelita-memory, widow) are skipped; named, they run.
 Ctrl+C or kill puts the running boss back before quitting (a second Ctrl+C quits at once); after a hard kill the next run with the same `--out` does it first (`open-restore.json`),
 for `late-batch` too. A softlock found by the exit step makes that kill `broken` in the ledger.

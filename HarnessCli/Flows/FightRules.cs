@@ -19,7 +19,16 @@ internal static class FightRules {
         public static readonly Boss None = new(false, false, 0, 0, 0, 0, "", null, 0);
     }
 
-    internal sealed record Side(string Name, string Scene, bool Playing, bool Controllable, bool Dead, double X, double Y, bool SceneHost, bool HudVisible, bool? InView, Boss Boss);
+    internal sealed record Side(string Name, string Scene, bool Playing, bool Controllable, bool Dead, double X, double Y, bool SceneHost, bool HudVisible, bool? InView, Boss Boss,
+        bool Displaced = false);
+
+    /// <summary>A placement that leaves a hero more than this off in height is not where they stood.</summary>
+    public const double HeightFit = 1.5;
+
+    public const string NotPutBack = "could not be put back into the arena";
+
+    /// <summary>The camera can trail a hero the tool itself has just set down at another height: that says nothing about the mod.</summary>
+    private static string Unframed(Side s) => $"{s.Name}: camera not on the player after the tool set them down at another height";
 
     public static Step Ok(string note, bool partial = false) => new() { Status = Pass, Note = note, Partial = partial };
     public static Step Bad(string note) => new() { Status = Fail, Note = note };
@@ -94,13 +103,14 @@ internal static class FightRules {
     }
 
     private static string? Unwell(Side s) =>
-        !s.Playing || !s.Controllable ? $"{s.Name} has no control" : !s.HudVisible ? $"{s.Name} has no health display" : s.InView == false ? $"{s.Name}: camera not on the player" : null;
+        !s.Playing || !s.Controllable ? $"{s.Name} has no control" : !s.HudVisible ? $"{s.Name} has no health display" : s.InView == false && !s.Displaced ? $"{s.Name}: camera not on the player" : null;
 
     private static bool WasReset(int before, Boss now) => now.InitHp > 0 && before < now.InitHp * 0.9 && now.Hp >= now.InitHp;
 
     /// <param name="stillAway">State the boss stood in for the whole time the victim was away, else null.</param>
     /// <param name="stillAfter">State the boss stands still in since the victim is back, else null. It was moving before the death.</param>
-    public static Step Death(string victim, int hpBefore, bool died, bool respawned, Side after, Side other, IReadOnlyList<string> doors, string? stillAway = null, string? stillAfter = null) {
+    public static Step Death(string victim, int hpBefore, bool died, bool respawned, Side after, Side other, IReadOnlyList<string> doors, string? stillAway = null, string? stillAfter = null,
+        bool placed = true) {
         if (!died) return Skip($"could not get {victim} killed");
         // the other death modes of the mod keep the player in the room, hidden
         if (!respawned && !after.Dead && after.Scene == other.Scene) return Skip($"{victim} stayed in the room after dying (spectating? this check expects normal mode)");
@@ -109,14 +119,18 @@ internal static class FightRules {
         if (!after.Boss.Alive || !other.Boss.Alive) return Bad($"after {victim} died and returned, the boss is gone on {(after.Boss.Alive ? other : after).Name}");
         if (after.Boss.Hp != other.Boss.Hp) return Bad($"after {victim}'s death boss health differs: {after.Boss.Hp} and {other.Boss.Hp}");
         if (WasReset(hpBefore, other.Boss)) return Bad($"boss health reset after {victim} died ({hpBefore} to {other.Boss.Hp})");
-        if (stillAfter != null) return Bad(StoodStill($"after {victim} died and returned", stillAfter));
         if (stillAway != null) return Bad(StoodStill($"while {victim} was dead", stillAway));
+        // what follows is about a hero who stands in the arena again
+        if (!placed) return Skip($"{victim} {NotPutBack}");
+        if (stillAfter != null) return Bad(StoodStill($"after {victim} died and returned", stillAfter));
         if (Unwell(after) is { } w) return Bad("after returning " + w);
         if (doors.Count > 0) return Bad($"doors differ after {victim} returned");
+        if (after is { InView: false, Displaced: true }) return Skip(Unframed(after));
         return Ok($"{victim} dies and returns, boss health {hpBefore} to {after.Boss.Hp} on both");
     }
 
-    public static Step Takeover(int hpBefore, bool becameHost, IReadOnlyList<Side> alone, Side back, Side stayed, double? trafficBefore, double? trafficAfter) {
+    public static Step Takeover(int hpBefore, bool becameHost, IReadOnlyList<Side> alone, Side back, Side stayed, double? trafficBefore, double? trafficAfter,
+        bool placed = true) {
         if (!becameHost) return Bad("nobody takes the boss over when the host leaves");
         if (alone.Count < 5) return Skip("too few looks at the player who stayed");
         if (alone.Any(s => !s.Boss.Alive)) return Bad("the boss is gone for the player who stayed");
@@ -124,6 +138,7 @@ internal static class FightRules {
         if (StillState(alone.Select(s => s.Boss).ToList()) is { } state) return Bad($"the boss stands still after the host left (state '{state}')");
         if (trafficBefore is { } b && trafficAfter is { } a && a > 100 && a > 3 * Math.Max(b, 1)) return Bad($"network traffic jumps after the host change ({Hx.F(b)} to {Hx.F(a)})");
         if (back.Scene != stayed.Scene) return Skip("the host could not be brought back");
+        if (!placed) return Skip($"the host {NotPutBack}");
         if (!back.Boss.Alive || !stayed.Boss.Alive) return Bad("after the host came back the boss is not on both");
         if (back.Boss.Copies > 1 || stayed.Boss.Copies > 1) return Bad("two bosses after the host came back");
         if (back.Boss.SsmpId != stayed.Boss.SsmpId) return Bad("the two players see different bosses after the host came back");
@@ -143,6 +158,8 @@ internal static class FightRules {
         if (stillClosed.Count > 0) return Bad($"doors stay shut after the kill ({stillClosed.Count})");
         if (arenaDiffs.Count > 0) return Bad("after the kill: " + arenaDiffs[0]);
         if (flagHost != flagClient) return Bad($"defeat saved for {(flagHost == true ? host : client).Name} only");
+        foreach (var s in new[] { host, client })
+            if (s is { InView: false, Displaced: true }) return Skip("after the kill " + Unframed(s));
         return Ok($"killed by {killer}: dead on both, doors open, control back" + (flagHost == false ? "; defeat not yet saved" : ""));
     }
 
@@ -151,14 +168,19 @@ internal static class FightRules {
     /// <param name="How">For a player who got out: how.</param>
     /// <param name="Placed">The walker could not walk there; put next to the exit first (never past a closed gate).</param>
     /// <param name="OnlyUp">The room's only exits are above: the walker cannot be expected to use them.</param>
-    internal sealed record Leaver(string Name, bool Out, string How, bool Placed, double X, double Y, bool Controllable, IReadOnlyList<string> ClosedGates, bool OnlyUp);
+    internal sealed record Leaver(string Name, bool Out, string How, bool Placed, double X, double Y, bool Controllable, IReadOnlyList<string> ClosedGates, bool OnlyUp,
+        string? Misplaced = null);
 
     public const int LeaveSeconds = 60;
+
+    /// <summary>A hero set down beside a gate stands there: near in x, and near the gate's height (a gate's point is its middle, the floor a bit lower).</summary>
+    public static bool NextTo(double x, double y, double wantedX, double gateY) => Math.Abs(x - wantedX) <= 4 && Math.Abs(y - gateY) <= 4;
 
     public static Step Exit(Leaver host, Leaver client) {
         Step One(Leaver l) {
             if (l.Out) return Ok($"{l.Name} {l.How}", l.Placed);
             var where = $"{l.Name} at ({Hx.F(l.X)},{Hx.F(l.Y)}), {(l.Controllable ? "in control" : "no control")}, closed gates: {(l.ClosedGates.Count == 0 ? "none" : string.Join(", ", l.ClosedGates))}";
+            if (l.Misplaced is { } gate && l.ClosedGates.Count == 0) return Skip($"{l.Name} could not be set down next to {gate}: {where}");
             if (l.OnlyUp && l.Controllable && l.ClosedGates.Count == 0) return Skip($"the only way out is up, which the walker cannot do: {where}");
             return Bad($"stuck: {l.Name} could not leave within {LeaveSeconds} s; {where}");
         }
