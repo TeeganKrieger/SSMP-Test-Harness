@@ -236,6 +236,11 @@ internal static class VisualCheck {
         if (res.ImageCompared == 0)
             res2.Add($"PICTURES NOT COMPARED: {(res.NoImage.Count > 0 ? Main(res.NoImage) : "no pair was compared")}"
                      + (res.CameraGaps.Count > 0 ? $" (client camera minus host camera, typically x {Median(res.CameraGaps.Select(g => g.x))}, y {Median(res.CameraGaps.Select(g => g.y))})" : "") + ".");
+        var shared = res.Shared.Count > 0 ? res.Shared.OrderBy(v => v).ElementAt(res.Shared.Count / 2) : 1;
+        if (shared < cfg.MinShared)
+            res2.Add($"CAMERAS APART: typically {(int) (100 * shared)}% of the picture was on both screens; only what both cameras had in view is judged.");
+        if (res.OutOfView > res.Judged)
+            res2.Add($"TOO LITTLE OVERLAP for short effects: {res.OutOfView} of {res.OutOfView + res.Judged} appearances could not be judged (not in both views).");
         return res2;
     }
 

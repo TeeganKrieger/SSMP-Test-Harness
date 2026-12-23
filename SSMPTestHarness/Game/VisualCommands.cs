@@ -290,7 +290,7 @@ internal sealed class VisualCommands {
             seq = _seq + 1, t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), scene = GameCommands.CurrentScene(),
             gameState = gm != null ? gm.GameState.ToString() : "", transition = gm != null && gm.IsInSceneTransition,
             heroControl = hero != null && hero.acceptingInput && !hero.controlReqlinquished,
-            held = hero != null ? hero.controlReqlinquished || hero.cState.dead || hero.cState.hazardRespawning : null,
+            held = hero != null ? Held(hero) : null,
             fade = gm != null ? Math.Round(ScreenFaderUtils.GetColour().a, 3) : 0
         };
         if (cam != null) {
@@ -320,6 +320,16 @@ internal sealed class VisualCommands {
 
         _ring.Enqueue(entry);
         while (_ring.Count > _capacity) Recycle(_ring.Dequeue());
+    }
+
+    /// <summary>
+    /// A cutscene, dialogue or death. Not merely "control relinquished": swimming does that too, and a bench; both are ordinary play with the usual view.
+    /// Talking while swimming or a sequence that starts there shows as something to interact with being busy.
+    /// </summary>
+    private static bool Held(HeroController hero) {
+        if (hero.cState.dead || hero.cState.hazardRespawning) return true;
+        if (!hero.controlReqlinquished || PlayerData.instance.atBench) return false;
+        return !hero.cState.swimming || InteractManager.BlockingInteractable != null;
     }
 
     private static double R(float v) => Math.Round(v, 3);
