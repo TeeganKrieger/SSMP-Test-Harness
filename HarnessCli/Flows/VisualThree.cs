@@ -33,7 +33,7 @@ internal static class VisualThree {
         _ => kind
     };
 
-    private static bool Whole(VisualFinding f) => f.Kind is "one-sided" or "out-of-step" or "aims-own";
+    private static bool Whole(VisualFinding f) => f.Kind is "one-sided" or "out-of-step" or "aims-own" or "lasts";
 
     private static IEnumerable<(string key, double x, double y)> Objects(VisualFinding f) => f.Members.Count > 0 ? f.Members : [(f.Key, f.X, f.Y)];
 
@@ -83,6 +83,12 @@ internal static class VisualThree {
         if (v.In.Count == 2) {
             var other = Enumerable.Range(0, 3).Single(p => !v.In.ContainsKey(p));
             var (a, b) = Pairs[other];
+            // the odd game must be longer than both others, or shorter than both
+            if (first.Value.Kind == "lasts" && Longer(first.Key, first.Value, 3 - a - b) != Longer(v.In.Last().Key, v.In.Last().Value, 3 - a - b)) {
+                v.Verdict = "not confirmed: longer than one game and shorter than the other";
+                return;
+            }
+
             if (Sees(a) && Sees(b)) {
                 // the game in both pairs that differ
                 var off = 3 - a - b;
@@ -103,6 +109,8 @@ internal static class VisualThree {
 
         v.Verdict = "only two could judge: " + string.Join(", ", v.In.Keys.Select(p => $"{Names[Pairs[p].a]} / {Names[Pairs[p].b]}"));
     }
+
+    private static bool Longer(int pair, VisualFinding f, int game) => (f.SecondLonger ? Pairs[pair].b : Pairs[pair].a) == game;
 
     private static long Together(VisualFinding f, VisualFinding g) =>
         When(f).Sum(s => When(g).Sum(t => Math.Max(0, Math.Min(s.to, t.to) - Math.Max(s.from, t.from))));

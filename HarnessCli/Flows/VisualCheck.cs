@@ -316,7 +316,7 @@ internal static class VisualCheck {
         }
 
         JsonObject Json1(VisualFinding f) => new() {
-            ["kind"] = f.Kind, ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
+            ["kind"] = f.Kind, ["hint"] = Hint(f) ? true : null, ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1), ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1),
             ["from"] = Time(f.FirstMs), ["to"] = Time(f.LastMs), ["times"] = f.Times, ["box"] = Boxes(f), ["samples"] = f.Samples, ["wholeRecording"] = f.Whole, ["count"] = Math.Max(1, f.Count), ["weight"] = Math.Round(f.Weight, 2), ["detail"] = f.Detail, ["picture"] = f.Picture, ["ignored"] = f.Ignored, ["explainedBy"] = f.Explainer is { } e ? $"{e.Kind} {e.Key}" : null
         };
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
@@ -351,16 +351,21 @@ internal static class VisualCheck {
                 md.Append($"| {(f.Explainer != null ? "- tiles, explained by the line above" : f.Kind)} | {f.Scene} | {Hx.Md(f.Key)}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} | {Hx.F(f.Weight)} | {f.Times} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s ({Time(f.FirstMs)}) | +{Hx.F((f.LastMs - t0) / 1000.0)} s | {(f.Whole ? "yes" : "")} | {Hx.Md(f.Detail)} | {Hx.Md(f.Ignored ?? f.Picture)} |\n");
         }
 
-        Table("Gameplay differences", res.Findings.Where(f => !(f.Explainer ?? f).Scenery).ToList());
-        Table("Scenery differences", res.Findings.Where(f => (f.Explainer ?? f).Scenery).ToList());
+        Table("Gameplay differences", res.Findings.Where(f => !Hint(f) && !(f.Explainer ?? f).Scenery).ToList());
+        Table("Scenery differences", res.Findings.Where(f => !Hint(f) && (f.Explainer ?? f).Scenery).ToList());
+        var hints = res.Findings.Where(Hint).ToList();
+        if (hints.Count > 0) Table("Hints: lasts longer in one game (with a third game this would be judged)", hints);
         Table("Ignored", res.Ignored);
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
-        var counts = $"{res.Findings.Count(f => f.Explainer == null)} difference(s), {res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} of {res.SamplesA} pair(s) compared";
+        var counts = $"{res.Findings.Count(f => f.Explainer == null && !Hint(f))} difference(s), {(hints.Count > 0 ? $"{hints.Count} hint(s), " : "")}{res.Ignored.Count(f => f.Explainer == null)} ignored, {res.Compared} of {res.SamplesA} pair(s) compared";
         Console.WriteLine($"visual-check: {(warnings.Count > 0 ? "NOT A FULL CHECK (see the last line): " : "")}{counts}. Report: {Path.Combine(outDir, "summary.md")}");
         foreach (var f in res.Findings.Take(30)) Console.WriteLine($"  {(f.Explainer != null ? "  explains: " : "")}{f.Kind} {f.Scene} {f.Key}{(f.Count > 1 ? $" ({f.Count} objects)" : "")} ({Hx.F(f.Seconds)} s{(f.Times > 1 ? $" in {f.Times} times" : "")}{(f.Whole ? ", whole recording" : "")}): {f.Detail}");
         if (warnings.Count > 0) Console.WriteLine($"visual-check: {string.Join(" ", warnings)} [{counts}]");
         return 0;
     }
+
+    /// <summary>What two games alone cannot settle.</summary>
+    private static bool Hint(VisualFinding f) => (f.Explainer ?? f).Kind == "lasts";
 
     /// <summary>What keeps a result from meaning "no differences": too few pairs compared, or the pictures never.</summary>
     internal static List<string> Warnings(VisualResult res, VisualConfig cfg) {

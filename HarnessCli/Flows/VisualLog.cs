@@ -21,6 +21,10 @@ internal sealed class VisualLog {
     /// <summary>Was the log looking at this room from <paramref name="from"/> to <paramref name="to"/> without a break?</summary>
     public bool Watching(string scene, long from, long to) => _watching.Any(w => w.scene == scene && w.t0 <= from && (w.t1 == 0 || w.t1 >= to));
 
+    /// <summary>When the watching that was on at <paramref name="from"/> ended; <paramref name="otherwise"/> when it has no end.</summary>
+    public long WatchedTo(string scene, long from, long otherwise) =>
+        _watching.Where(w => w.scene == scene && w.t0 <= from && (w.t1 == 0 || w.t1 >= from)).Select(w => w.t1 == 0 ? otherwise : w.t1).DefaultIfEmpty(0).Max();
+
     /// <summary>The longest time between two looks around this moment: something shorter may have come and gone unseen.</summary>
     public long Gap(long t) => _slow.Where(w => w.t0 - w.late <= t && t <= w.t1).Select(w => w.late).DefaultIfEmpty(0).Max();
 
