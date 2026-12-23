@@ -171,7 +171,9 @@ internal static class VisualCheck {
         foreach (var line in File.ReadLines(file)) {
             if (line.Length == 0) continue;
             try {
-                if (JsonSerializer.Deserialize<VisualSample>(line, Options) is { } s) res.Add(s);
+                if (JsonSerializer.Deserialize<VisualSample>(line, Options) is not { } s) continue;
+                foreach (var i in s.items) i.key = VisualKey.WithoutContainers(i.key);
+                res.Add(s);
             } catch (JsonException) {
                 // a cut off last line of an interrupted recording
             }
@@ -187,7 +189,9 @@ internal static class VisualCheck {
         foreach (var line in File.ReadLines(file)) {
             if (line.Length == 0) continue;
             try {
-                if (JsonSerializer.Deserialize<VisualEvent>(line, Options) is { } e) res.Add(e);
+                if (JsonSerializer.Deserialize<VisualEvent>(line, Options) is not { } e) continue;
+                e.key = VisualKey.WithoutContainers(e.key);
+                res.Add(e);
             } catch (JsonException) {
                 // a cut off last line of an interrupted recording
             }

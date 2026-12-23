@@ -228,6 +228,17 @@ internal static class VisualSelfTest {
         Check(!r.Findings.Any(f => f.Key.StartsWith("entity:", StringComparison.Ordinal)), "visual: a thing where the host's was a moment before is latency: " + Show(r));
         Check(Behind(0, Hops).Findings.Any(f => f.Kind == "elsewhere" && f.Key.StartsWith("entity:", StringComparison.Ordinal)), "visual: without the latency window the hopping thing is elsewhere");
 
+        // blades under the host's hands, on their own on the client
+        static Action<VisualSample> Blades(string left, string right, double aside = 0) => s => {
+            var sec = (s.t - 1_000_000) / 1000.0;
+            foreach (var (key, x) in new[] { (left, 44.0), (right, 56.0 + aside) })
+                s.items.Add(new VisualItem { key = key, sprite = "blade", x = x + Math.Sin(sec), y = 9, cx = x + Math.Sin(sec), cy = 9 });
+        };
+        r = Cmp(Blades("Hand L/Blade", "Hand R/Blade"), Blades("Blade", "Blade"));
+        Check(r.Findings.Count == 0, "visual: the same things under a parent in one game are the same things: " + Show(r));
+        r = Cmp(Blades("Hand L/Blade", "Hand R/Blade"), Blades("Blade", "Blade", aside: -25));
+        Check(r.Findings.Count > 0, "visual: a name alone does not pair what is at other places");
+
         // client camera 2 units to the right
         static Action<VisualSample> Follow(double dx, double extra = 0, string key = "Ocean/layer") => s => {
             s.camX += dx;
@@ -745,6 +756,26 @@ internal static class VisualSelfTest {
         Check(r.Findings is [{ Kind: "aims-own" } own] && own.Detail.Contains("4 of 4") && own.Detail.Contains("own hero"), "visual log: shots ending at each game's own hero: " + Say(r));
         r = Cmp(Shots(30.5, 30), Shots(30.5, 65));
         Check(r.Findings.Count == 0, "visual log: shots that both chase the host's hero are fine: " + Say(r));
+
+        Check(VisualKey.Normalize("GlobalPool/Spinner(Clone)/blade") == "Spinner/blade" && VisualKey.Normalize("_GameManager/GlobalPool/A/b") == "A/b" &&
+              VisualKey.Normalize("GlobalPool") == "GlobalPool" && VisualKey.Normalize("Room/MyGlobalPool/b") == "Room/MyGlobalPool/b",
+            "visual: the object pool and what is above it are no part of a name");
+
+        // a shot with a trail and dust that only the host has: one finding listing the parts
+        var shot = Enumerable.Range(0, 5).SelectMany(k => new[] {
+            On("entity:9:Boss/sphere", 4 + 4 * k, 0.6, 45, 12), On("entity:9:Boss/sphere/back", 4 + 4 * k, 0.6, 45, 12),
+            On("entity:9:Boss/sphere/ground_dust/Puff", 4 + 4 * k, 0.6, 45, 8)
+        }).ToList();
+        r = Cmp(shot, []);
+        Check(r.Findings is [{ Kind: "one-sided", Key: "entity:9:Boss/sphere", Count: 3 }] && r.Findings[0].Detail.Contains("back (5x") && r.Findings[0].Detail.Contains("Puff (5x"),
+            "visual log: what is one-sided below a one-sided object is its part: " + Say(r));
+
+        // two parts close to the grouping distance: one object in one game, two in the other
+        static IEnumerable<VisualEvent> Slams(double off) => Enumerable.Range(0, 8).SelectMany(k => new[] {
+            On("entity:9:Boss/Slam", 4 + 3 * k, 0.3, 40 + 3 * k - (k < 4 ? off : 0), 9), On("entity:9:Boss/Dust", 4.57 + 3 * k, 1.5, 40.9 + 3 * k, 8)
+        });
+        r = Cmp(Slams(0), Slams(0.8));
+        Check(r.Findings.Count == 0, "visual log: parts cut into objects differently still find their partners: " + Say(r));
     }
 
     // a row of the same thing at x = 30, 40 ... 90; each game records only what its camera (centre camX, about 29 wide) has in view
@@ -948,6 +979,15 @@ internal static class VisualSelfTest {
             static void Statue(List<VisualItem> l) => l.Add(new VisualItem { key = "Deco/statue", role = "scenery", x = 50, y = 9, cx = 50, cy = 9 });
             r = Run(Game(0), Game(1, Statue), Game(2));
             Check(One(r, "client 1 is off", "Deco/statue") && Look(r) == 1, "visual three: scenery that stays is not ambient: " + Say(r.found));
+
+            static void Snare(List<VisualItem> l) {
+                foreach (var (name, x) in new[] { ("Snare/rope", 40.0), ("Snare/rune", 50.0), ("Trap/loom", 60.0) })
+                    l.Add(new VisualItem { key = name, role = "scenery", sprite = "s", x = x, y = 14, cx = x, cy = 14 });
+            }
+            r = Run(Game(0, Snare, 40), Game(1, secs: 40), Game(2, secs: 40));
+            md = File.ReadAllText(Path.Combine(r.dir, "summary.md"));
+            Check(r.found.Count == 1 && (string) r.found[0]["section"]! == "from the start" && Look(r) == 0 && md.Contains("quest or save") && md.Contains("Trap/loom"),
+                "visual three: scenery one game has from the start is one line: " + Say(r.found));
 
             r = Run(Game(0), Game(1, NoFlame), null);
             Check(r.incomplete.Contains("TWO GAMES ONLY: no recording of client 2") && r.found.Count == 1 && (string) r.found[0]["object"]! == "Lantern/flame" && r.found[0]["verdict"] == null,

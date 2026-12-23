@@ -14,6 +14,8 @@ internal sealed class VisualConfig {
     public double PairSec = 0.3;
     /// <summary>How late a game may show what another does: a difference that a sample this much earlier (or later on the other side) removes is latency.</summary>
     public double LagSec = 0.4;
+    /// <summary>A name under a parent in one game only is the parentless name of the other when this share of the sightings meet (this near, this close in time).</summary>
+    public double SameThingDist = 5, SameThingSec = 1.2, SameThingShare = 0.8;
     /// <summary>A difference not seen for longer than this starts again.</summary>
     public double GapSec = 1.2;
     public double SettleSec = 2;
@@ -203,6 +205,7 @@ internal static class VisualCompare {
 
     public static VisualResult Run(IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg,
         IReadOnlyList<VisualEvent>? eventsA = null, IReadOnlyList<VisualEvent>? eventsB = null) {
+        VisualNames.Unify(a, b, eventsA, eventsB, cfg);
         VisualLog? logA = null, logB = null;
         if (cfg.Log && eventsA != null && eventsB != null && a.Count > 0 && b.Count > 0) (logA, logB) = (new VisualLog(eventsA, a), new VisualLog(eventsB, b));
         var res = new VisualResult { SamplesA = a.Count, SamplesB = b.Count };
@@ -741,6 +744,25 @@ internal static class VisualCompare {
         ReportOneSided(res, found, cfg);
     }
 
+    /// <summary>One thing, one finding: what is one-sided below an object that is one-sided itself (a shot's trail and dust) is listed as its part.</summary>
+    private static void FoldParts(List<VisualFinding> findings, VisualConfig cfg) {
+        var list = findings.Where(f => f.Kind == "one-sided").OrderBy(f => f.Key.Length).ToList();
+        foreach (var root in list) {
+            // not a synced entity itself: all its attacks are below it
+            if (!findings.Contains(root) || root.Key.StartsWith("entity:", StringComparison.Ordinal) && !root.Key.Contains('/')) continue;
+            var side = root.Detail.Contains("times on the host,");
+            foreach (var part in list.Where(f => findings.Contains(f) && f.Scene == root.Scene && f.Key.StartsWith(root.Key + "/", StringComparison.Ordinal))) {
+                if (part.Detail.Contains("times on the host,") != side || part.FirstMs > root.LastMs + cfg.EpisodeGap * 1000 || root.FirstMs > part.LastMs + cfg.EpisodeGap * 1000) continue;
+                if (root.Members.Count == 0) root.Members.Add((root.Key, root.X, root.Y));
+                root.Members.AddRange(part.Members.Count > 0 ? part.Members : [(part.Key, part.X, part.Y)]);
+                root.Count = root.Members.Count;
+                root.Detail += ", " + part.Detail[(part.Detail.IndexOf(": ", StringComparison.Ordinal) + 2)..];
+                root.Scenery &= part.Scenery;
+                findings.Remove(part);
+            }
+        }
+    }
+
     /// <summary>The same rule from the activation logs: every switching on is there, however short and on or off camera.</summary>
     private static void OneSided(VisualResult res, VisualLog a, VisualLog b, IReadOnlyList<VisualSample> samplesA, IReadOnlyList<VisualSample> samplesB, VisualConfig cfg) {
         var found = new List<(string scene, bool host, bool scenery, string id, List<(Episode e, int partner)> episodes)>();
@@ -808,6 +830,8 @@ internal static class VisualCompare {
                 PairA = g.Key.host ? first.Sample : partner, PairB = g.Key.host ? partner : first.Sample
             });
         }
+
+        FoldParts(res.Findings, cfg);
     }
 
     /// <summary>Per sample and item: how fast it moves and when its picture last changed, followed by key and nearest position.</summary>

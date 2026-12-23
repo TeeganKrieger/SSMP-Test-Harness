@@ -92,7 +92,21 @@ public static class VisualKey {
     public static string Normalize(string path) {
         var parts = EntityLive.RemoveCloneMarkers(path).Split('/');
         for (var i = 0; i < parts.Length; i++) parts[i] = parts[i].Trim();
-        return string.Join("/", parts);
+        return WithoutContainers(string.Join("/", parts));
+    }
+
+    /// <summary>
+    /// Drops the object pool and everything above it: a pooled object is logged with or without it, depending on whether it was moved out yet.
+    /// Also applied to recordings as they are read, for those made before.
+    /// </summary>
+    public static string WithoutContainers(string key) {
+        if (key.StartsWith("entity:", StringComparison.Ordinal)) return key;
+        foreach (var container in new[] { "GlobalPool", "DontDestroyOnLoad" }) {
+            var at = ("/" + key).LastIndexOf("/" + container + "/", StringComparison.Ordinal);
+            if (at >= 0) key = key.Substring(at + container.Length + 1);
+        }
+
+        return key;
     }
 
     /// <summary>An object under a synced entity: the entity id replaces everything above the entity root, so scene path and copy name do not matter.</summary>

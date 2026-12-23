@@ -22,7 +22,9 @@ internal static class VisualThree {
         public bool High;
         /// <summary>Scenery that comes and goes by itself (smoke, sparks): listed low.</summary>
         public bool Ambient;
-        public string Section => Verdict.StartsWith("not confirmed", StringComparison.Ordinal) ? "not confirmed" : Ambient ? "low" : High ? "look" : "other";
+        /// <summary>The one line for what differs from the start: a quest or another save, as likely as a fault.</summary>
+        public bool Room;
+        public string Section => Verdict.StartsWith("not confirmed", StringComparison.Ordinal) ? "not confirmed" : Room ? "from the start" : Ambient ? "low" : High ? "look" : "other";
     }
 
     private static string Class(string kind) => kind switch {
@@ -134,6 +136,32 @@ internal static class VisualThree {
         return flickering >= 2 && f.Seconds < 0.8 * inView * 0.5;
     }
 
+    /// <summary>
+    /// Scenery (no entity) that one and the same game has, or lacks, from the first 15 s for half a minute or more: what a personal quest or a
+    /// different save shows. Three or more such lines become one; a single one stays by itself.
+    /// </summary>
+    private static void FromTheStart(List<Vote> votes, long start) {
+        static long Last(VisualFinding f) => f.Spans.Count > 0 ? f.Spans.Max(s => s.to) : f.LastMs;
+        var groups = votes.Where(v => v.Section == "look" && v.Finding.Scenery && !v.Finding.Key.StartsWith("entity:", StringComparison.Ordinal) &&
+                                      v.Finding.Kind is not ("unexplained" or "tiles") && v.Finding.FirstMs - start <= 15_000 && Last(v.Finding) - v.Finding.FirstMs >= 30_000)
+            .GroupBy(v => (v.Finding.Scene, v.Game)).Where(g => g.Count() >= 3).ToList();
+        foreach (var g in groups) {
+            var members = g.OrderBy(v => v.Finding.FirstMs).ToList();
+            var first = members[0];
+            var f = first.Finding;
+            var one = new VisualFinding {
+                Kind = "from-start", Scene = f.Scene, Scenery = true, X = f.X, Y = f.Y, Key = $"{members.Count} scenery things ({g.Key.Game})",
+                FirstMs = f.FirstMs, LastMs = members.Max(v => Last(v.Finding)), PairA = f.PairA, PairB = f.PairB, Count = members.Count,
+                Members = members.SelectMany(v => Objects(v.Finding)).ToList(),
+                Detail = "there in one game only from the start: " + string.Join(", ", members.Select(v => $"{v.Finding.Key} ({v.Finding.Kind})"))
+            };
+            var vote = new Vote { Finding = one, Room = true, High = first.High, Game = first.Game, Verdict = first.Verdict };
+            vote.In[first.In.First(x => ReferenceEquals(x.Value, f)).Key] = one;
+            votes.RemoveAll(members.Contains);
+            votes.Add(vote);
+        }
+    }
+
     private static string HostOnly(VisualFinding f) =>
         f.Kind is "missing" or "particles-missing" || (f.Kind == "one-sided" && f.Detail.Contains("on the host, never")) ? "only the host has it"
         : f.Kind is "extra" or "particles-extra" || f.Kind == "one-sided" ? "only the host lacks it"
@@ -187,8 +215,9 @@ internal static class VisualThree {
             Judge(v, games, samples, cfg);
             v.Ambient = Ambient(v, games);
         }
+        FromTheStart(votes, games[0].Samples.Count > 0 ? games[0].Samples[0].t : 0);
         var chance = votes.Where(v => v.Verdict == "different in every game").ToList();
-        string[] sections = ["look", "other", "low", "not confirmed"];
+        string[] sections = ["look", "from the start", "other", "low", "not confirmed"];
         var listed = votes.Except(chance).OrderBy(v => Array.IndexOf(sections, v.Section)).ThenBy(v => v.Finding.Scenery).ThenByDescending(v => v.Finding.Weight).ThenBy(v => v.Finding.FirstMs).ToList();
 
         Directory.CreateDirectory(outDir);
@@ -231,7 +260,7 @@ internal static class VisualThree {
             }
 
             json.Add(new JsonObject {
-                ["verdict"] = v.Verdict, ["off"] = v.Game.Length > 0 ? v.Game : null, ["priority"] = v.Section == "look" ? "high" : v.Section == "other" ? "normal" : "low",
+                ["verdict"] = v.Verdict, ["off"] = v.Game.Length > 0 ? v.Game : null, ["priority"] = v.Section is "look" or "from the start" ? "high" : v.Section == "other" ? "normal" : "low",
                 ["section"] = v.Section, ["kind"] = f.Kind,
                 ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1),
                 ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1), ["times"] = f.Times, ["box"] = boxes, ["detail"] = f.Detail, ["picture"] = f.Picture
@@ -256,7 +285,9 @@ internal static class VisualThree {
         File.WriteAllText(Path.Combine(outDir, "summary.json"), doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         var look = listed.Count(v => v.Section == "look");
-        var md = new StringBuilder($"# Visual sync check, three games\n\n**Findings that need a look: {look}**\n\n");
+        var groups = listed.Count(v => v.Section == "from the start");
+        var fromStart = groups > 0 ? $" (and {groups} group of things that differ from the start: quest or save)" : "";
+        var md = new StringBuilder($"# Visual sync check, three games\n\n**Findings that need a look: {look}**{fromStart}\n\n");
         foreach (var w in warnings) md.Append($"**{w}**\n\n");
         md.Append($"Recording: {dir}\n\nSamples: {string.Join(", ", games.Select((g, i) => $"{Names[i]} {g.Samples.Count}"))}; pairs compared: {string.Join(", ", results.Select((r, p) => $"{Names[Pairs[p].a]} / {Names[Pairs[p].b]} {r.Compared}"))}.\n");
         md.Append("Pictures: host, client 1, client 2.\n");
@@ -276,6 +307,8 @@ internal static class VisualThree {
 
         var shown = listed.Where(v => v.Section is "look" or "other").ToList();
         Table("Differences", shown);
+        var room = listed.Where(v => v.Section == "from the start").ToList();
+        if (room.Count > 0) Table("There from the start in one game only: a personal quest or another save? Check once", room);
         var low = listed.Where(v => v.Section == "low").ToList();
         if (low.Count > 0) Table("Low: ambient scenery particles", low);
         md.Append($"\n## Different in every game: chance, not counted ({every.Count})\n\n");
@@ -287,9 +320,9 @@ internal static class VisualThree {
         md.Append($"\nNot confirmed (the third game matches both, or the pairs differ at different times), not findings: {listed.Count(v => v.Section == "not confirmed")}. Listed in summary.json.\n");
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
 
-        var counts = $"{look} to look at; {shown.Count - look} other, {low.Count} low, {listed.Count(v => v.Section == "not confirmed")} not confirmed, {every.Count} chance (different in every game, not counted)";
+        var counts = $"{look} to look at{fromStart}; {shown.Count - look} other, {low.Count} low, {listed.Count(v => v.Section == "not confirmed")} not confirmed, {every.Count} chance (different in every game, not counted)";
         Console.WriteLine($"visual-check: {(warnings.Count > 0 ? "NOT A FULL CHECK (see the last line): " : "")}{counts}. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var v in shown.Take(30)) Console.WriteLine($"  [{v.Verdict}] {v.Finding.Kind} {v.Finding.Scene} {v.Finding.Key}: {v.Finding.Detail}");
+        foreach (var v in room.Concat(shown).Take(30)) Console.WriteLine($"  [{v.Verdict}] {v.Finding.Kind} {v.Finding.Scene} {v.Finding.Key}: {v.Finding.Detail}");
         if (warnings.Count > 0) Console.WriteLine($"visual-check: {string.Join(" ", warnings)} [{counts}]");
         return 0;
     }
