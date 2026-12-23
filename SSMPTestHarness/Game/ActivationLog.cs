@@ -243,7 +243,7 @@ internal sealed class ActivationLog {
     }
 
     /// <summary>
-    /// Watched: particle systems (but not those running in a loop, which are ambience), and renderers that are switched off now, belong to a spawned
+    /// Watched: particle systems (but not scenery running in a loop, which is ambience), and renderers that are switched off now, belong to a spawned
     /// copy, or to something fought, hit by, stood on or used. Scenery that is just there is left alone. <paramref name="looked"/>: when this one was
     /// last known not to be there.
     /// </summary>
@@ -261,7 +261,10 @@ internal sealed class ActivationLog {
         var w = new Watched { R = r, Go = go, T = t, Looked = looked, From = from };
         if (r is ParticleSystemRenderer) {
             w.System = go.GetComponent<ParticleSystem>();
-            if (w.System == null || (w.System.main.loop && w.System.isPlaying)) return;
+            // Loops of the scenery are ambience. One of an enemy that happens to run at the first look is not: a dash
+            // trail caught mid-dash would be missing from this game's log for the whole recording
+            if (w.System == null || (w.System.main.loop && w.System.isPlaying
+                && !_key(t).StartsWith("entity:", StringComparison.Ordinal) && _role(t) == "scenery")) return;
         }
 
         var on = On(w);
