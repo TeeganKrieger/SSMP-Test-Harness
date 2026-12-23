@@ -11,6 +11,9 @@ namespace HarnessCli.Flows;
 public static class ArenaSync {
     /// <summary>Bodies further apart than this are listed, for information.</summary>
     public const double CorpseApart = 3;
+
+    /// <summary>This far apart it is a fault: one player finds the body, the other does not.</summary>
+    public const double CorpseFarApart = 8;
     private const double GateSpanY = 15;
 
     public sealed record Diff(string Key, string Text);
@@ -166,7 +169,9 @@ public static class ArenaSync {
                 if ((bool?) a[i]["playing"] != (bool?) b[i]["playing"] || (string?) a[i]["clip"] != (string?) b[i]["clip"])
                     diffs.Add(new Diff($"corpse-anim|{name}|{i}", $"corpse/body '{name}' at {At(a[i])}: {hostName} {Anim(a[i])}, {clientName} {Anim(b[i])}"));
                 var d = Apart(a[i], b[i]);
-                if (d > CorpseApart)
+                if (d > CorpseFarApart)
+                    diffs.Add(new Diff($"corpse-pos|{name}|{i}", FormattableString.Invariant($"corpse/body '{name}': {d:0.0} units apart, {At(a[i])} on {hostName}, {At(b[i])} on {clientName}")));
+                else if (d > CorpseApart)
                     info.Add(FormattableString.Invariant($"corpse/body '{name}': {d:0.0} units apart, {At(a[i])} on {hostName}, {At(b[i])} on {clientName}"));
             }
         }

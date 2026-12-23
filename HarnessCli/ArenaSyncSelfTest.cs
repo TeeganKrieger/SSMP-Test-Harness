@@ -55,6 +55,9 @@ internal static class ArenaSyncSelfTest {
               ArenaSync.Compare(a, State(false, 20, true, true, Corpse("Corpse Boss", false, 17.5)), "h", "c", true, true).Info.Count == 0,
             "arena sync: a body more than 3 units apart is information: " + string.Join("", apart.Info));
 
+        Check(ArenaSync.Compare(a, State(false, 20, true, true, Corpse("Corpse Boss", false, 25)), "h", "c", true, true).Diffs.Single().Key.StartsWith("corpse-pos|"),
+            "arena sync: a body 10 units apart is a fault");
+
         string Body(string name, string extra) => $$$"""[{"name":"{{{name}}}","x":15,"y":1,"clip":"Fly","playing":false{{{extra}}}}]""";
         ArenaSync.Result Against(string bodies) => ArenaSync.Compare(State(false, 20, true, true, bodies), State(false, 20, true, true), "h", "c", true, true);
         Check(Against(Body("Corpse Shot", ",\"drawn\":false")).Diffs.Count == 0 && Against(Body("Corpses", "")).Diffs.Count == 0 && Against(Body("Corpse Projectiles", "")).Diffs.Count == 0 &&
