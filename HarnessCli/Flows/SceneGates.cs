@@ -23,6 +23,8 @@ internal static class SceneGates {
     /// </summary>
     public static string? Choose(IReadOnlyList<Gate> gates, string wanted, IReadOnlySet<string> failed, IReadOnlySet<string>? noFloor = null) {
         if (gates.Count == 0) return failed.Contains(wanted) ? null : wanted;
+        // A memory switches its wake door off once it was used (the list then says inactive) and often has no other way in: a load by it still works
+        if (wanted.StartsWith("door_wake", StringComparison.Ordinal) && !failed.Contains(wanted) && gates.Any(g => g.Name == wanted)) return wanted;
         return gates.Where(g => !g.Inactive && !failed.Contains(g.Name))
             .OrderBy(g => g.Side ? (noFloor?.Contains(g.Name) == true ? 1 : 0) : g.Name == wanted ? 2 : g.Door ? 3 : g.Name.StartsWith("bot", StringComparison.Ordinal) ? 4 : 5)
             .ThenBy(g => g.Name == wanted ? 0 : 1).ThenBy(g => g.Name, StringComparer.Ordinal)

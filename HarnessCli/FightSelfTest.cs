@@ -196,6 +196,10 @@ internal static class FightSelfTest {
               SceneGates.Choose(tut, "right1", new HashSet<string> { "right1", "door1", "top1" }) == null && SceneGates.Choose([], "left1", new HashSet<string> { "left1" }) == null,
             "gates: a failed load is never repeated with the same gate");
         Check(SceneGates.Choose(tut, "top1", none, new HashSet<string> { "right1" }) == "right1", "gates: a side gate without floor is still before a top gate");
+        // Memory_Ant_Queen (kit 37): the wake door reads inactive after the first load and is the only way in
+        var memory = new List<SceneGates.Gate> { new("door_wakeInMemory", 50, 10, true, true) };
+        Check(SceneGates.Choose(memory, "door_wakeInMemory", none) == "door_wakeInMemory" && SceneGates.Choose(memory, "door_wakeInMemory", new HashSet<string> { "door_wakeInMemory" }) == null,
+            "gates: a memory's wake door is used although it reads inactive");
 
         var overrides = Environment.GetEnvironmentVariable("HARNESS_OVERRIDE_DIR");
         Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", Path.Combine(Path.GetTempPath(), "harness-none"));
@@ -203,13 +207,17 @@ internal static class FightSelfTest {
             // scenes where the census (data of 2026-12-19) saw "Couldn't find transition point left1"
             string[] noLeft = ["Tut_03", "Bone_01", "Bone_Steel_Servant", "Bonegrave", "Memory_Ant_Queen", "Shellwood_22", "Peak_07", "Belltown_08", "Belltown_Shrine",
                 "Bellway_Centipede_Arena", "Coral_33", "Coral_39", "Crawl_10", "Song_Tower_01", "Room_CrowCourt_02", "Ward_02", "Abyss_02b", "Abyss_Cocoon", "Cradle_03",
-                "Bay_Island_Basement", "Bay_Island_Pillars", "Bay_Treasure_Island"];
+                "Bay_Island_Basement", "Bay_Island_Pillars", "Bay_Treasure_Island", "Shellgrave", "Greymoor_08"];
             var known = RoomDiff.AllBosses();
             var wrong = known.Where(b => noLeft.Contains(b["scene"]?.ToString()) && b["gate"]?.ToString() == "left1").Select(b => b["id"]!.ToString()).ToList();
             Check(wrong.Count == 0, "gates: no boss is loaded by a gate its scene lacks " + string.Join(",", wrong));
             var all = FightBatch.Select(known, "all", new()).ToDictionary(x => x.boss["id"]!.ToString(), x => x.skip);
             Check(FightBatch.Softlocks.Keys.All(k => all.ContainsKey(k) && all[k] != null) && FightBatch.Select(known, "widow", new())[0].skip == null,
                 "fight: bosses with an open softlock are left out of 'all', not out of an explicit list");
+            var no = known.Where(b => b["noFight"] != null).Select(b => b["id"]!.ToString()).ToList();
+            Check(no.Count > 0 && no.All(i => all[i]!.StartsWith("no single boss fight: ", StringComparison.Ordinal)), "fight: entries that are no single fight say why they are skipped");
+            var empty = known.Where(b => b["noFight"] == null && ((b["scene"]?.ToString() ?? "") == "" || (b["bossEntityName"]?.ToString() ?? "") == "")).Select(b => b["id"]!.ToString()).ToList();
+            Check(empty.Count == 0, "boss data: every fight has a scene and an entity name " + string.Join(",", empty));
         } finally {
             Environment.SetEnvironmentVariable("HARNESS_OVERRIDE_DIR", overrides);
         }
