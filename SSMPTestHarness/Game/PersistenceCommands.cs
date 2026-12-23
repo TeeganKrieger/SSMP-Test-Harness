@@ -440,7 +440,8 @@ internal sealed class PersistenceCommands {
             switch (e.Kind) {
                 case "pd" when pd != null:
                     var f = pd.GetType().GetField(e.Name);
-                    switch (f != null ? TypeName(f.FieldType) : null) {
+                    switch (f != null ? TypeName(f.FieldType) ?? (f.FieldType.IsEnum ? "enum" : null) : null) {
+                        case "enum": SetEnum(pd, e.Name, e.Old!); break;
                         case "bool": pd.SetBool(e.Name, e.Old!.Value<bool>()); break;
                         case "int": pd.SetInt(e.Name, e.Old!.Value<int>()); break;
                         case "float": pd.SetFloat(e.Name, e.Old!.Value<float>()); break;
@@ -499,6 +500,12 @@ internal sealed class PersistenceCommands {
 
     private static string? TypeName(Type t) =>
         t == typeof(bool) ? "bool" : t == typeof(int) ? "int" : t == typeof(float) ? "float" : t == typeof(string) ? "string" : null;
+
+    /// <summary>Enum fields (mapZone) have no PlayerData setter: the field is written directly.</summary>
+    private static void SetEnum(PlayerData pd, string name, JToken value) {
+        var f = pd.GetType().GetField(name, BindingFlags.Public | BindingFlags.Instance)!;
+        if (SSMPTestHarness.Shared.EnumText.TryParse(f.FieldType, value.ToString(), out var v)) f.SetValue(pd, v);
+    }
 
     internal static JToken? Summarise(object? v) {
         switch (v) {
@@ -639,8 +646,11 @@ internal sealed class PersistenceCommands {
         var plan = values.Properties().Select(p => {
             var f = pd.GetType().GetField(p.Name, BindingFlags.Public | BindingFlags.Instance) ??
                     throw new HarnessException("not_found", $"PlayerData has no public field '{p.Name}'");
-            var tn = TypeName(f.FieldType) ??
-                     throw new HarnessException("bad_args", $"PlayerData.{p.Name} is {f.FieldType.Name}; only bool/int/float/string can be set");
+            var tn = TypeName(f.FieldType) ?? (f.FieldType.IsEnum ? "enum" : null) ??
+                     throw new HarnessException("bad_args", $"PlayerData.{p.Name} is {f.FieldType.Name}; only bool/int/float/string/enum can be set");
+            if (tn == "enum" && !SSMPTestHarness.Shared.EnumText.TryParse(f.FieldType, p.Value.ToString(), out _)) {
+                throw new HarnessException("bad_args", $"PlayerData.{p.Name}: {p.Value.ToString(Newtonsoft.Json.Formatting.None)} is not a {f.FieldType.Name}");
+            }
             return (p.Name, tn, p.Value, before: f.GetValue(pd));
         }).ToList();
         var changed = new JObject();
@@ -650,6 +660,7 @@ internal sealed class PersistenceCommands {
                     case "bool": pd.SetBool(name, value.Value<bool>()); break;
                     case "int": pd.SetInt(name, value.Value<int>()); break;
                     case "float": pd.SetFloat(name, value.Value<float>()); break;
+                    case "enum": SetEnum(pd, name, value); break;
                     default: pd.SetString(name, value.Type == JTokenType.Null ? null : value.Value<string>()); break;
                 }
             } catch (FormatException) {

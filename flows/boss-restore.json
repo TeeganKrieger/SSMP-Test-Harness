@@ -6,6 +6,7 @@
 // their ORIGINAL values: restoreFromSnapshot=true (default) reads them from boss-start's snapshot (taken before anything changed; nothing is
 // hardcoded, a flag that was true stays true) and also puts every PlayerData/SceneData value that differs from the snapshot back (playerdata/restore,
 // scenedata/restore). restoreFromSnapshot=false uses {serverValue}/{defeatedValue} as given. Reload the scene (or go to the menu) to make scene objects re-read the restored values.
+// The respawn point (respawnScene, respawnMarkerName, respawnType, mapZone) comes back from the originals journal; playerdata/restore leaves it out by default.
 // The restores are in memory only: if the game quits without saving they are lost. save=true: afterwards
 // {otherInstance} and {on} return to the main menu (saving) and come back: {on} hosts again on {hostSlot} as
 // {hostUsername}, {otherInstance} joins on {clientSlot} as {clientUsername}.
