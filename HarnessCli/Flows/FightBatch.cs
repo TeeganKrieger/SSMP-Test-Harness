@@ -218,6 +218,8 @@ internal static class FightBatch {
         private readonly Dictionary<string, Step> _steps = new();
         private readonly List<string> _seen = new();
         private bool _engageForced;
+        // players the tool has set down at another height than before, until their camera has found them
+        private readonly HashSet<string> _displaced = new();
 
         private void Note(string line) {
             _seen.Add($"{DateTime.Now:HH:mm:ss} {line}");
@@ -263,7 +265,8 @@ internal static class FightBatch {
             var side = new Side(inst, (string?) st["game"]?["scene"] ?? "?", playing, controllable, (bool?) hero?["dead"] == true || Hx.Num(hero?["health"]) is <= 0, x, y,
                 (bool?) st["ssmp"]?["isSceneHost"] == true, (bool?) st["game"]?["fader"]?["hudVisible"] != false && (Hx.Num(st["game"]?["fader"]?["alpha"]) ?? 0) < 0.9, inView,
                 ReadBoss(entities, p.BossName, p.EndStates));
-            return side;
+            if (inView == true) _displaced.Remove(inst);
+            return side with { Displaced = _displaced.Contains(inst) };
         }
 
         private async Task<(Side host, Side client)> LookBoth(string label) {
@@ -285,6 +288,7 @@ internal static class FightBatch {
                 var r = await LoadGuard.Load(backend, inst, scene, new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 90000);
                 var error = Hx.Ok(r) ? await Hx.EnsureHeroReady(backend, inst, scene, gate, 90000) : Hx.Err(r);
                 if (error == null) {
+                    _displaced.Remove(inst);
                     await ReadGates(inst, scene);
                     return;
                 }
@@ -309,8 +313,31 @@ internal static class FightBatch {
             await Task.Delay(3000, FlowContext.Ct);
         }
 
-        private async Task Join(string mover, Side to) =>
-            await Ask(mover, "hero/set", new JsonObject { ["x"] = to.X, ["y"] = to.Y, ["snapToFloor"] = true, ["fallbackToY"] = true });
+        /// <summary>
+        /// Puts a returning hero where they stood before, else where the other player stands: that x and that height (the first floor below the point, checked
+        /// afterwards: a floor further down is another room of the fight). False: neither worked.
+        /// </summary>
+        private async Task<bool> Return(string mover, params Side[] spots) {
+            foreach (var spot in spots.Where(s => s.Scene == p.Scene)) {
+                var set = await Hx.Call(backend, mover, "hero/set",
+                    new JsonObject { ["x"] = spot.X, ["y"] = spot.Y, ["snapToFloor"] = true, ["floor"] = "below", ["floorWaitMs"] = 3000 }, 15000);
+                if (!Hx.Ok(set)) {
+                    Note($"{mover}: not set down at {Hx.F(spot.X)},{Hx.F(spot.Y)}: {Hx.Trunc(Hx.Err(set), 120)}");
+                    continue;
+                }
+
+                await Sleep(1);
+                var now = await Look(mover);
+                var fits = now.Scene == p.Scene && Math.Abs(now.Y - spot.Y) <= FightRules.HeightFit;
+                Note($"{mover}: set down for {Hx.F(spot.X)},{Hx.F(spot.Y)}, stands at {Hx.F(now.X)},{Hx.F(now.Y)}{(fits ? "" : " (wrong height)")}");
+                if (!fits) continue;
+                // the other player's place may be at another height than where this hero stood
+                if (Math.Abs(now.Y - spots[0].Y) > FightRules.HeightFit) _displaced.Add(mover);
+                return true;
+            }
+
+            return false;
+        }
 
         private async Task<List<string>> ClosedGates(string inst) {
             var state = await Ask(inst, "arena/state", new JsonObject { ["name"] = p.BossName });
@@ -410,6 +437,9 @@ internal static class FightBatch {
         private async Task InArena() {
             var r = await Arena.Run(backend, [p.Host, p.Client], p.BossName, "fight-batch", p.ArenaData, p.ArenaRef, true, 5000, 1500, FlowContext.Ct);
             foreach (var line in r["lines"] as JsonArray ?? []) Note("arena " + line);
+            foreach (var hero in (r["heroes"] as JsonArray ?? []).OfType<JsonObject>())
+                if ((bool?) hero["moved"] == true && Hx.Num(hero["before"]?["y"]) is { } was && Hx.Num(hero["after"]?["y"]) is { } now && Math.Abs(now - was) > FightRules.HeightFit)
+                    _displaced.Add((string) hero["instance"]!);
             if ((bool?) r["inside"] != true)
                 throw new CouldNotRun(r["arena"] == null ? "where the arena is cannot be told (no sensible box from data, camera lock zones, gates or the boss)"
                     : "not both players stand in the arena: " + Hx.Trunc((string?) r["summary"] ?? "", 200));
@@ -637,10 +667,11 @@ internal static class FightBatch {
             var after = await Look(victim);
             var stayed = await Look(other);
             IReadOnlyList<string> doors = [];
+            var placed = true;
             if (respawned) {
                 if (after.Scene != p.Scene) await Load(victim, p.Scene, p.Gate);
                 await God(victim, true);
-                await Join(victim, stayed);
+                placed = await Return(victim, victim == p.Host ? h : c, stayed);
                 await Sleep(4);
                 (h, c) = await LookBoth($"{victim} back");
                 (after, stayed) = victim == p.Host ? (h, c) : (c, h);
@@ -648,7 +679,7 @@ internal static class FightBatch {
                 if (after.Boss.Alive && stayed.Boss.Alive) stillAfter = await Still($"{victim} back");
             }
 
-            return FightRules.Death(victim, hp, died, respawned, after, stayed, doors, stillAway, stillAfter);
+            return FightRules.Death(victim, hp, died, respawned, after, stayed, doors, stillAway, stillAfter, placed);
         }
 
         private async Task<double?> Traffic(string inst) => Hx.Num((await Ask(inst, "perf"))["net"]?["entityOut"]);
@@ -680,12 +711,12 @@ internal static class FightBatch {
             var trafficAfter = became ? await Traffic(stayer) : null;
             await Load(leaver, p.Scene, p.Gate);
             await God(leaver, true);
-            await Join(leaver, await Look(stayer));
+            var placed = await Return(leaver, leaver == p.Host ? h : c, await Look(stayer));
             await Sleep(6);
             (h, c) = await LookBoth($"{leaver} back");
             var (back, stayed) = leaver == p.Host ? (h, c) : (c, h);
             Note($"entity packets out: {trafficBefore} ({leaver} before), {trafficAfter} ({stayer} after)");
-            return FightRules.Takeover(hp, became, alone, back, stayed, trafficBefore, trafficAfter);
+            return FightRules.Takeover(hp, became, alone, back, stayed, trafficBefore, trafficAfter, placed);
         }
 
         /// <summary>After a kill both players must get out of the room by a normal exit; whoever cannot is screenshotted and then freed by a scene load.</summary>
@@ -723,6 +754,7 @@ internal static class FightBatch {
             var exits = gates.Where(g => g.Side || g.Door || g.Name.StartsWith("bot", StringComparison.Ordinal))
                 .OrderBy(g => g.Side ? 0 : g.Door ? 1 : 2).ThenBy(g => Math.Abs(g.X - me.X)).ToList();
             var placed = false;
+            string? misplaced = null;
             var closed = await ClosedAt(inst);
             foreach (var exit in exits) {
                 if (me.Scene != p.Scene || Left() < 3000) break;
@@ -732,6 +764,14 @@ internal static class FightBatch {
                 if (!exit.Side || Left() < 5000 || !me.Controllable || closed.Any(g => g.x > Math.Min(me.X, exit.X) && g.x < Math.Max(me.X, exit.X))) continue;
                 var x = exit.X + (exit.Name.StartsWith("left", StringComparison.Ordinal) ? 5 : -5);
                 await Hx.Call(backend, inst, "hero/set", new JsonObject { ["x"] = x, ["y"] = exit.Y, ["snapToFloor"] = true, ["fallbackToY"] = true }, 15000);
+                await Sleep(1);
+                me = await Look(inst);
+                if (me.Scene == p.Scene && !FightRules.NextTo(me.X, me.Y, x, exit.Y)) {
+                    Note($"{inst}: not next to {exit.Name} after placing: at {Hx.F(me.X)},{Hx.F(me.Y)}, wanted {Hx.F(x)},{Hx.F(exit.Y)}");
+                    misplaced = exit.Name;
+                    continue;
+                }
+
                 Note($"{inst}: placed next to {exit.Name} at x {Hx.F(x)}");
                 placed = true;
                 me = await Walk(inst, exit, Math.Min(15000, Left()));
@@ -747,7 +787,7 @@ internal static class FightBatch {
             if (me.Scene != p.Scene) return new Leaver(inst, true, "was taken out by the ending", placed, me.X, me.Y, me.Controllable, [], false);
             closed = await ClosedAt(inst);
             var onlyUp = exits.Count == 0 && gates.Any(g => g.Vertical);
-            return new Leaver(inst, false, "", placed, me.X, me.Y, me.Controllable, closed.Select(g => g.path).ToList(), onlyUp);
+            return new Leaver(inst, false, "", placed, me.X, me.Y, me.Controllable, closed.Select(g => g.path).ToList(), onlyUp, misplaced);
         }
 
         private async Task<Side> Walk(string inst, SceneGates.Gate exit, int timeoutMs) {
