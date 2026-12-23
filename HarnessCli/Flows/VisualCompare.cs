@@ -31,6 +31,10 @@ internal sealed class VisualConfig {
     /// <summary>Out-of-step appearances (<see cref="VisualTiming"/>): off by more than this in seconds or units; partners at most MatchSec apart; only things
     /// visible up to ShortSec, further than OwnDist from any hero; at least OffShare of a kind's appearances off.</summary>
     public bool Timing = true;
+    /// <summary>Use the activation logs when both recordings have one. "Aims at own player": ends within AimDist of that game's own hero, the two ends
+    /// more than AimApart from each other.</summary>
+    public bool Log = true;
+    public double AimDist = 3, AimApart = 3;
     public double TimeTol = 0.6, PlaceTol = 1.5, FallStep = 12, MatchSec = 3, ShortSec = 4, OwnDist = 3, OffShare = 0.34, HeroesFar = 10, RoomSec = 3, MoveMin = 0.5, ChurnSec = 3, SameTol = 0.6;
     public int ChurnTimes = 4, Swarm = 6;
     /// <summary>Largest difference of the camera zoom for which a hero without input still sees a normal view; below this share of compared pairs the result is incomplete.</summary>
@@ -117,6 +121,8 @@ internal sealed class VisualResult {
     public List<double> Shared = new();
     /// <summary>Short appearances and one-sided episodes that could be judged, and those left out because not both cameras had the spot in view.</summary>
     public int Judged, OutOfView;
+    /// <summary>The rules for short things read the activation logs.</summary>
+    public bool Logged;
     /// <summary>Client camera minus host camera where the pictures were not compared for it.</summary>
     public List<(double x, double y)> CameraGaps = new();
 }
@@ -189,7 +195,10 @@ internal static class VisualCompare {
 
     private static string F(double d) => d.ToString("0.##", CultureInfo.InvariantCulture);
 
-    public static VisualResult Run(IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg) {
+    public static VisualResult Run(IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg,
+        IReadOnlyList<VisualEvent>? eventsA = null, IReadOnlyList<VisualEvent>? eventsB = null) {
+        VisualLog? logA = null, logB = null;
+        if (cfg.Log && eventsA != null && eventsB != null && a.Count > 0 && b.Count > 0) (logA, logB) = (new VisualLog(eventsA, a), new VisualLog(eventsB, b));
         var res = new VisualResult { SamplesA = a.Count, SamplesB = b.Count };
         var sa = History(a, cfg);
         var sb = History(b, cfg);
@@ -296,8 +305,12 @@ internal static class VisualCompare {
         TileFindings(res, tileDone, a, cfg);
         Frozen(res, matched, Anims(a, sa, cfg), Anims(b, sb, cfg), a, cfg);
         Settings(res, a, b, settledA, settledB, cfg);
-        OneSided(res, a, b, cfg);
-        if (cfg.Timing) VisualTiming.Find(res, a, b, cfg);
+        res.Logged = logA != null;
+        if (logA != null) {
+            OneSided(res, logA, logB!, a, b, cfg);
+            VisualLog.AimsAtOwn(res, logA, logB!, cfg);
+        } else OneSided(res, a, b, cfg);
+        if (cfg.Timing) VisualTiming.Find(res, a, b, cfg, logA, logB);
         foreach (var f in res.Findings) f.Weight = f.Kind == "tiles"
             ? f.Tiles.Max(n => TileWeight(a[f.PairA], b[f.PairB], n, cfg))
             : f.Kind == "setting" ? 1
@@ -719,6 +732,48 @@ internal static class VisualCompare {
             }
         }
 
+        ReportOneSided(res, found, cfg);
+    }
+
+    /// <summary>The same rule from the activation logs: every switching on is there, however short and on or off camera.</summary>
+    private static void OneSided(VisualResult res, VisualLog a, VisualLog b, IReadOnlyList<VisualSample> samplesA, IReadOnlyList<VisualSample> samplesB, VisualConfig cfg) {
+        var found = new List<(string scene, bool host, bool scenery, string id, List<(Episode e, int partner)> episodes)>();
+        foreach (var host in new[] { true, false }) {
+            var (mine, other) = host ? (a, b) : (b, a);
+            static (string, string) Id(string kind, string key) => (kind, Short(key));
+            var there = other.Events.Select(e => Id(e.kind, e.key)).ToHashSet();
+            there.UnionWith((host ? samplesB : samplesA).SelectMany(s => s.items).Where(i => i.a >= 0.05).Select(i => Id(i.kind, i.key)));
+            var (wait, pair) = ((long) (cfg.RoomSec * 1000), (long) (cfg.PairSec * 1000));
+            foreach (var g in mine.Events.Where(e => !there.Contains(Id(e.kind, e.key)) && !VisualTiming.Personal(e.key)).GroupBy(e => (e.scene, e.kind, id: Short(e.key)))) {
+                var list = new List<Episode>();
+                var counted = new List<(Episode, int)>();
+                var leaf = g.Key.id[(g.Key.id.LastIndexOf('/') + 1)..];
+                foreach (var e in g) {
+                    var to = e.t1 == 0 ? e.t0 : e.t1;
+                    if (list.Count > 0 && e.t0 - list[^1].To <= cfg.EpisodeGap * 1000) {
+                        list[^1].To = Math.Max(list[^1].To, to);
+                        continue;
+                    }
+
+                    var episode = new Episode { From = e.t0, To = to, Sample = mine.Sample(e.t0), Item = VisualLog.Item(e) };
+                    list.Add(episode);
+                    // what starts at this game's own hero is the player's own, which only their game need show
+                    if (!mine.Ready(e, cfg) || !other.Watching(e.scene, e.t0 - wait, e.t0 + pair) || mine.AtHero(e, cfg.OwnDist, ownOnly: true)) continue;
+                    res.Judged++;
+                    // the same name at the same place and time under another parent
+                    if (other.Events.Any(o => o.scene == e.scene && o.kind == e.kind && Math.Abs(o.t0 - e.t0) <= pair && o.key[(o.key.LastIndexOf('/') + 1)..] == leaf &&
+                                              Math.Sqrt(Sq(o.x - e.x) + Sq(o.y - e.y)) <= cfg.TwinDist)) continue;
+                    counted.Add((episode, other.Sample(e.t0)));
+                }
+
+                if (counted.Count >= cfg.Episodes) found.Add((g.Key.scene, host, IsScenery(counted[0].Item1.Item), g.Key.id, counted));
+            }
+        }
+
+        ReportOneSided(res, found, cfg);
+    }
+
+    private static void ReportOneSided(VisualResult res, List<(string scene, bool host, bool scenery, string id, List<(Episode e, int partner)> episodes)> found, VisualConfig cfg) {
         foreach (var g in found.GroupBy(f => (f.scene, f.host, f.scenery, parent: f.id.Contains('/') ? f.id[..f.id.IndexOf('/')] : f.id))) {
             var members = g.OrderByDescending(m => m.episodes.Count).ThenBy(m => m.id, StringComparer.Ordinal).ToList();
             var spans = new List<(long from, long to)>();
@@ -963,7 +1018,7 @@ internal static class VisualCompare {
         var window = cfg.GroupSec * 1000;
         for (var i = 0; i < findings.Count; i++) {
             var first = findings[i];
-            if (first.Kind is "tiles" or "one-sided" or "out-of-step" || Top(first.Key).Length == 0) continue;
+            if (first.Kind is "tiles" or "one-sided" or "out-of-step" or "aims-own" || Top(first.Key).Length == 0) continue;
             var members = new List<VisualFinding> { first };
             for (var m = 0; m < members.Count; m++)
                 for (var j = findings.Count - 1; j > i; j--) {

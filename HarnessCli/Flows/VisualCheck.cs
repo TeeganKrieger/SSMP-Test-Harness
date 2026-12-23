@@ -14,13 +14,13 @@ namespace HarnessCli.Flows;
 /// Informational only: the exit code does not depend on findings.
 /// </summary>
 internal static class VisualCheck {
-    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing]\n" +
-                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing]";
+    private const string Usage = "usage: harness visual-check --host INSTANCE --client INSTANCE [--for 60s] [--hz 2] [--out DIR] [--record-only] [--no-image] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]\n" +
+                                 "       harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]";
 
     private static readonly JsonSerializerOptions Options = new() { IncludeFields = true };
 
     public static async Task<int> Command(Args a) {
-        var cfg = new VisualConfig { Importance = a.Flag("importance"), Timing = !a.Flag("no-timing") };
+        var cfg = new VisualConfig { Importance = a.Flag("importance"), Timing = !a.Flag("no-timing"), Log = !a.Flag("no-log") };
         if (double.TryParse(a.Option("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d >= 0) cfg.DurationSec = d;
         var replay = a.Option("replay");
         if (replay != null) return Analyse(replay, a.Option("out") ?? replay, a.Option("baseline"), a.Option("accepted"), cfg);
@@ -35,28 +35,59 @@ internal static class VisualCheck {
         await using var backend = await Program.BackendFor(a);
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-        if (!await Record(backend, [(host, "host"), (client, "client")], dir, forSec, hz, !a.Flag("no-image"), cts.Token)) return 2;
-        File.WriteAllText(Path.Combine(dir, "meta.json"), new JsonObject { ["host"] = host, ["client"] = client, ["hz"] = hz }.ToJsonString());
+        if (await Record(backend, [(host, "host"), (client, "client")], dir, forSec, hz, !a.Flag("no-image"), cfg.Log, cts.Token) is not { } clocks) return 2;
+        File.WriteAllText(Path.Combine(dir, "meta.json"), new JsonObject { ["host"] = host, ["client"] = client, ["hz"] = hz, ["clocks"] = clocks }.ToJsonString());
         Console.WriteLine($"recorded into {dir}");
         return a.Flag("record-only") ? 0 : Analyse(dir, dir, a.Option("baseline"), a.Option("accepted"), cfg);
     }
 
-    private static async Task<bool> Record(IHarnessBackend backend, (string inst, string file)[] sides, string dir, double forSec, double hz, bool image, CancellationToken stop) {
+    /// <summary>
+    /// How far each game's clock is from this one's (status answers carry "now"), from the quickest of five calls, so to half that call's time. All
+    /// games of one PC share a clock; only a difference of more than 100 ms between them (two machines) is corrected.
+    /// </summary>
+    private static async Task<JsonObject> Clocks(IHarnessBackend backend, (string inst, string file)[] sides) {
+        var res = new JsonObject();
+        foreach (var (inst, file) in sides) {
+            (double rtt, double offset)? best = null;
+            for (var k = 0; k < 5; k++) {
+                var sent = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var r = await Hx.Call(backend, inst, "visual/record", new JsonObject { ["action"] = "status" }, 10000);
+                var got = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (Hx.Ok(r) && Hx.Long(Hx.R(r)?["now"]) is { } now && (best == null || got - sent < best.Value.rtt)) best = (got - sent, now - (sent + got) / 2.0);
+            }
+
+            if (best is { } b) res[file] = new JsonObject { ["offsetMs"] = Math.Round(b.offset), ["errorMs"] = Math.Round(b.rtt / 2) };
+        }
+
+        return res;
+    }
+
+    private static async Task<JsonObject?> Record(IHarnessBackend backend, (string inst, string file)[] sides, string dir, double forSec, double hz, bool image, bool log, CancellationToken stop) {
         var writers = sides.Select(s => new StreamWriter(Path.Combine(dir, s.file + ".jsonl"))).ToArray();
         var since = new long[sides.Length];
         var count = new int[sides.Length];
         var lost = new long[sides.Length];
+        var events = new StreamWriter?[sides.Length];
+        var next = new long[sides.Length];
+        var clocks = new JsonObject();
         try {
             for (var i = 0; i < sides.Length; i++) {
-                var r = await Hx.Call(backend, sides[i].inst, "visual/record", new JsonObject { ["action"] = "start", ["hz"] = hz, ["image"] = image }, 10000);
+                var r = await Hx.Call(backend, sides[i].inst, "visual/record", new JsonObject { ["action"] = "start", ["hz"] = hz, ["image"] = image, ["log"] = log }, 10000);
                 if (!Hx.Ok(r)) {
                     Console.Error.WriteLine($"visual-check: {sides[i].inst}: {Hx.Err(r)}");
-                    return false;
+                    return null;
                 }
+
+                // the events file says that this side kept a log; an old plugin does not
+                var file = Path.Combine(dir, sides[i].file + ".events.jsonl");
+                File.Delete(file);
+                if ((bool?) Hx.R(r)?["activation"] == true) events[i] = new StreamWriter(file);
 
                 since[i] = Hx.Long(Hx.R(r)?["latestSeq"]) ?? 0;
             }
 
+            clocks = await Clocks(backend, sides);
+            Console.WriteLine($"clocks against this one: {clocks.ToJsonString(Json.Compact)}");
             var end = DateTime.UtcNow.AddSeconds(forSec);
             var stopped = false;
             while (true) {
@@ -65,6 +96,14 @@ internal static class VisualCheck {
                         var r = await Hx.Call(backend, s.inst, "visual/record", new JsonObject { ["action"] = "stop" }, 10000);
                         // what recording cost that game; also the answer of visual/record action=status until the next start
                         if (Hx.Ok(r)) Console.WriteLine($"{s.file} ({s.inst}) recording cost: {Hx.R(r)!.ToJsonString(Json.Compact)}");
+                        // a log with holes would report what is not there
+                        var n = Array.IndexOf(sides, s);
+                        if (Hx.Ok(r) && Hx.Long(Hx.R(r)?["activationDropped"]) > 0 && events[n] != null) {
+                            events[n]!.Dispose();
+                            events[n] = null;
+                            File.Delete(Path.Combine(dir, s.file + ".events.jsonl"));
+                            Console.WriteLine($"{s.file}: the activation log overflowed and is left out; short things are judged from the samples");
+                        }
                     }
 
                     stopped = true;
@@ -73,7 +112,7 @@ internal static class VisualCheck {
 
                 var more = false;
                 for (var i = 0; i < sides.Length; i++) {
-                    var r = await Hx.Call(backend, sides[i].inst, "visual/read", new JsonObject { ["since"] = since[i], ["limit"] = 4 }, 20000);
+                    var r = await Hx.Call(backend, sides[i].inst, "visual/read", new JsonObject { ["since"] = since[i], ["limit"] = 4, ["eventsSince"] = next[i] }, 20000);
                     if (!Hx.Ok(r)) {
                         Console.Error.WriteLine($"visual-check: {sides[i].inst}: {Hx.Err(r)}");
                         continue;
@@ -85,6 +124,8 @@ internal static class VisualCheck {
                         count[i]++;
                     }
 
+                    foreach (var e in res["events"] as JsonArray ?? []) events[i]?.WriteLine(e!.ToJsonString(Json.Compact));
+                    next[i] = Hx.Long(res["eventsNext"]) ?? next[i];
                     since[i] = Hx.Long(res["lastSeq"]) ?? since[i];
                     lost[i] += Hx.Long(res["lost"]) ?? 0;
                     more |= (bool?) res["more"] == true;
@@ -96,11 +137,12 @@ internal static class VisualCheck {
 
             for (var i = 0; i < sides.Length; i++)
                 Console.WriteLine($"{sides[i].file} ({sides[i].inst}): {count[i]} samples{(lost[i] > 0 ? $", {lost[i]} lost (read too slowly)" : "")}");
-            return true;
+            return clocks;
         } finally {
             // never leave a game recording
             foreach (var s in sides) await Hx.Call(backend, s.inst, "visual/record", new JsonObject { ["action"] = "stop" }, 10000);
             foreach (var w in writers) w.Dispose();
+            foreach (var w in events) w?.Dispose();
         }
     }
 
@@ -124,10 +166,46 @@ internal static class VisualCheck {
         return res.OrderBy(s => s.t).ToList();
     }
 
+    /// <summary>A side's activation log; null when the recording has none.</summary>
+    internal static List<VisualEvent>? ReadEvents(string file) {
+        if (!File.Exists(file)) return null;
+        var res = new List<VisualEvent>();
+        foreach (var line in File.ReadLines(file)) {
+            if (line.Length == 0) continue;
+            try {
+                if (JsonSerializer.Deserialize<VisualEvent>(line, Options) is { } e) res.Add(e);
+            } catch (JsonException) {
+                // a cut off last line of an interrupted recording
+            }
+        }
+
+        return res.OrderBy(e => e.t0).ToList();
+    }
+
+    /// <summary>ms to take off the client's times: its clock against the host's, when they really differ (see <see cref="Clocks"/>).</summary>
+    private static long ClientAhead(string dir) {
+        try {
+            var clocks = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "meta.json")))?["clocks"];
+            var d = (long) Math.Round(((double?) clocks?["client"]?["offsetMs"] ?? 0) - ((double?) clocks?["host"]?["offsetMs"] ?? 0));
+            return Math.Abs(d) > 100 ? d : 0;
+        } catch (Exception e) when (e is IOException or JsonException) {
+            return 0;
+        }
+    }
+
     private static VisualResult Compare(string dir, VisualConfig cfg, out List<VisualSample> a, out List<VisualSample> b) {
         a = ReadSamples(Path.Combine(dir, "host.jsonl"));
         b = ReadSamples(Path.Combine(dir, "client.jsonl"));
-        return VisualCompare.Run(a, b, cfg);
+        var logA = cfg.Log ? ReadEvents(Path.Combine(dir, "host.events.jsonl")) : null;
+        var logB = cfg.Log ? ReadEvents(Path.Combine(dir, "client.events.jsonl")) : null;
+        var ahead = ClientAhead(dir);
+        foreach (var s in b) s.t -= ahead;
+        foreach (var e in logB ?? []) {
+            e.t0 -= ahead;
+            if (e.t1 != 0) e.t1 -= ahead;
+        }
+
+        return VisualCompare.Run(a, b, cfg, logA, logB);
     }
 
     internal static List<VisualAccepted> ReadAccepted(string? file) {
@@ -187,7 +265,7 @@ internal static class VisualCheck {
         var cost = a.Concat(b).Select(s => s.costMs).ToList();
         var warnings = Warnings(res, cfg);
         var doc = new JsonObject {
-            ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["comparedWithoutInput"] = res.Unsure,
+            ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["comparedWithoutInput"] = res.Unsure, ["activationLog"] = res.Logged,
             ["findings"] = new JsonArray(res.Findings.Select(f => (JsonNode) Json1(f)).ToArray()),
             ["ignored"] = new JsonArray(res.Ignored.Select(f => (JsonNode) Json1(f)).ToArray()),
             ["samplesHost"] = res.SamplesA, ["samplesClient"] = res.SamplesB, ["compared"] = res.Compared, ["imageCompared"] = res.ImageCompared,
@@ -200,6 +278,7 @@ internal static class VisualCheck {
         var md = new StringBuilder("# Visual sync check\n\n");
         foreach (var w in warnings) md.Append($"**{w}**\n\n");
         md.Append($"Importance map: {(cfg.Importance ? "on" : "off")}\n\nRecording: {dir}\n\nSamples: host {res.SamplesA}, client {res.SamplesB}; compared {res.Compared} (images {res.ImageCompared}); short differences not reported: {res.ShortDifferences}.\n");
+        md.Append($"Short things (out-of-step, one-sided) judged from the {(res.Logged ? "activation logs" : "samples (no activation log on both sides)")}.\n");
         if (cost.Count > 0) md.Append($"Sample cost in the games: mean {Hx.F(cost.Average())} ms, max {Hx.F(cost.Max())} ms.\n");
         if (res.CappedPairs > 0) md.Append($"CAPPED item list in {res.CappedPairs} compared pair(s): missing/extra were not checked there.\n");
         if (!a.Concat(b).Any(s => s.items.Any(i => i.role != null)))
@@ -247,7 +326,7 @@ internal static class VisualCheck {
     /// <summary>Unexplained picture differences first, then repeated one-sided or out-of-step things, then by importance; each explained one right under its cause.</summary>
     private static List<VisualFinding> Ordered(List<VisualFinding> list) {
         var res = new List<VisualFinding>();
-        foreach (var f in list.Where(f => f.Explainer == null).OrderBy(f => f.Kind != "unexplained").ThenBy(f => f.Kind is not ("one-sided" or "out-of-step")).ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs)) {
+        foreach (var f in list.Where(f => f.Explainer == null).OrderBy(f => f.Kind != "unexplained").ThenBy(f => f.Kind is not ("one-sided" or "out-of-step" or "aims-own")).ThenByDescending(f => f.Weight).ThenBy(f => f.FirstMs)) {
             res.Add(f);
             res.AddRange(list.Where(p => p.Explainer == f));
         }

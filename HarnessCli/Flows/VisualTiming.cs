@@ -19,6 +19,8 @@ internal static class VisualTiming {
         public bool Falls => Path.Count > 1 && Path[0].y - Path[^1].y > 0.5;
         /// <summary>Caught in two samples or more. What is shorter than about two sampling gaps either game can miss, or catch another one of.</summary>
         public bool Lasts => Path.Count > 1;
+        /// <summary>The activation log's line; then start, place and length are exact.</summary>
+        public VisualEvent? Event;
     }
 
     private static readonly Regex Number = new(@" \(\d+\)", RegexOptions.Compiled);
@@ -36,6 +38,9 @@ internal static class VisualTiming {
 
     /// <summary>Light and haze that belong to something else; the thing itself is judged under its own name.</summary>
     private static readonly Regex Glow = new(@"(^|/)[^/]*(Haze|Vignette|Light|Glow)[^/]*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Players' own effects and light or haze parts: nothing to compare.</summary>
+    internal static bool Personal(string key) => OwnEffect.IsMatch(key) || Glow.IsMatch(key);
 
     /// <summary>Shown at one place over and over in quick succession (looping or random flicker): which one is on at a moment is nobody's business.</summary>
     private static bool Churns(Appearance p, List<Appearance> all, VisualConfig cfg) {
@@ -156,11 +161,30 @@ internal static class VisualTiming {
         return me == null ? 0 : s.heroes.Where(h => h != me).Select(h => Math.Sqrt(Sq(h.x - me.x) + Sq(h.y - me.y))).DefaultIfEmpty(0).Max();
     }
 
-    public static void Find(VisualResult res, IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg) {
+    /// <summary>The same list from an activation log: everything switched on, whether short or not (a longer one can be a partner).</summary>
+    private static Dictionary<(string scene, string kind), List<Appearance>> Appearances(VisualLog log, VisualConfig cfg) {
+        var res = new Dictionary<(string, string), List<Appearance>>();
+        foreach (var e in log.Events) {
+            if (OwnEffect.IsMatch(e.key) || Glow.IsMatch(e.key) || Body(e.key)) continue;
+            var id = (e.scene, Kind(e.key));
+            if (!res.TryGetValue(id, out var all)) res[id] = all = new List<Appearance>();
+            var p = new Appearance { Scene = e.scene, First = VisualLog.Item(e), Start = e.t0, Sample = log.Sample(e.t0), Event = e };
+            p.Path.Add((e.t0, e.x, e.y));
+            if (e.t1 != 0) p.Path.Add((e.t1, e.x1, e.y1));
+            all.Add(p);
+        }
+
+        return res;
+    }
+
+    private static bool Short(Appearance p, VisualConfig cfg) => p.Event is { } e ? e.t1 != 0 && e.t1 - e.t0 <= cfg.ShortSec * 1000 : p.Path[^1].t - p.Path[0].t <= cfg.ShortSec * 1000;
+
+    public static void Find(VisualResult res, IReadOnlyList<VisualSample> a, IReadOnlyList<VisualSample> b, VisualConfig cfg, VisualLog? logA = null, VisualLog? logB = null) {
         if (a.Count == 0 || b.Count == 0) return;
         long start = Math.Max(a[0].t, b[0].t), end = Math.Min(a[^1].t, b[^1].t);
-        var mine = Appearances(a, start, end, cfg);
-        var theirs = Appearances(b, start, end, cfg);
+        var logged = logA != null && logB != null;
+        var mine = logged ? Appearances(logA!, cfg) : Appearances(a, start, end, cfg);
+        var theirs = logged ? Appearances(logB!, cfg) : Appearances(b, start, end, cfg);
 
         var sinceA = RoomSince(a, cfg);
         var sinceB = RoomSince(b, cfg);
@@ -177,11 +201,14 @@ internal static class VisualTiming {
             hosts.Concat(clients).Any(p => p.First.role == "gameplay" || p.First.clip != null || Moved(p) > cfg.MoveMin);
 
         // personal effects happen at the hero who makes them; what lasts is left to the pair comparison
+        // with a log: everything is seen as it happens, on or off camera; both only need to be in the room, watching and settled
         bool Judged(IReadOnlyList<VisualSample> list, Appearance p) =>
-            p.Path[^1].t - p.Path[0].t <= cfg.ShortSec * 1000 && p.First.role != "scenery" && AppearsAndGoes(list, p, cfg) &&
-            Settled(list, list == a ? sinceA : sinceB, p) && !list[p.Sample].heroes.Any(h => Math.Sqrt(Sq(h.x - p.First.x) + Sq(h.y - p.First.y)) <= cfg.OwnDist);
+            p.First.role != "scenery" && Settled(list, list == a ? sinceA : sinceB, p) &&
+            (p.Event is { } e
+                ? (list == a ? logA! : logB!).Ready(e, cfg) && !(list == a ? logA! : logB!).AtHero(e, cfg.OwnDist)
+                : Short(p, cfg) && AppearsAndGoes(list, p, cfg) && !list[p.Sample].heroes.Any(h => Math.Sqrt(Sq(h.x - p.First.x) + Sq(h.y - p.First.y)) <= cfg.OwnDist));
 
-        double PlaceTol(Appearance x, Appearance y) => cfg.PlaceTol + Math.Max(Reach(x), Reach(y));
+        double PlaceTol(Appearance x, Appearance y) => cfg.PlaceTol + (logged ? 0 : Math.Max(Reach(x), Reach(y)));
 
         var found = new List<(string scene, string kind, List<(Appearance? host, Appearance? client, double later, double apart, bool far, int partner)> off, int total)>();
         var told = res.Findings.Where(f => f.Kind == "one-sided").SelectMany(f => f.Members.Select(m => Kind(m.key))).ToHashSet(StringComparer.Ordinal);
@@ -190,12 +217,12 @@ internal static class VisualTiming {
             if (!theirs.TryGetValue(id, out var clients)) continue; // never on one side: the one-sided rule
             if (!Acts(id, hosts, clients) || Swarms(hosts, cfg) || Swarms(clients, cfg)) continue;
             // Falling: seen to fall, or (when each is caught only once) the two games caught it at one x and moment at different heights
-            var falls = hosts.Concat(clients).Any(p => p.Falls) ||
-                        hosts.Any(h => clients.Any(c => Math.Abs(h.First.x - c.First.x) <= 0.3 && Math.Abs(h.Start - c.Start) <= 1000 && Math.Abs(h.First.y - c.First.y) > 2));
+            var falls = !logged && (hosts.Concat(clients).Any(p => p.Falls) ||
+                        hosts.Any(h => clients.Any(c => Math.Abs(h.First.x - c.First.x) <= 0.3 && Math.Abs(h.Start - c.Start) <= 1000 && Math.Abs(h.First.y - c.First.y) > 2)));
             var cand = new List<(int elsewhere, double dt, int i, int j)>();
             for (var i = 0; i < hosts.Count; i++)
                 for (var j = 0; j < clients.Count; j++) {
-                    var dt = Math.Abs(Later(hosts[i], clients[j]));
+                    var dt = Math.Abs(logged ? (clients[j].Start - hosts[i].Start) / 1000.0 : Later(hosts[i], clients[j]));
                     if (dt <= cfg.MatchSec) cand.Add((Apart(hosts[i], clients[j], falls) > PlaceTol(hosts[i], clients[j]) ? 1 : 0, dt, i, j));
                 }
 
@@ -213,41 +240,50 @@ internal static class VisualTiming {
             var matched = 0;
             var (before, after) = ((long) (cfg.PairSec * 1000), (long) (cfg.MatchSec * 1000));
             // was there to see it all along, from the earliest to the latest moment its partner could have shown
-            int There(IReadOnlyList<VisualSample> other, Appearance p) => VisualCompare.Watched(other, p.Scene, p.First, p.Path[0].t - after, p.Path[^1].t + after, cfg);
+            int There(IReadOnlyList<VisualSample> other, Appearance p) {
+                if (!logged) return VisualCompare.Watched(other, p.Scene, p.First, p.Path[0].t - after, p.Path[^1].t + after, cfg);
+                var log = other == a ? logA! : logB!;
+                // too long for this rule, or the other game's pictures have it there though its log does not (it was on all along)
+                if (!Short(p, cfg) || !log.Watching(p.Scene, p.Start - after, p.Start + after) || log.Shows(p.Scene, id.kind, p.First.x, p.First.y, p.Start, cfg.PlaceTol, cfg.MatchSec)) return -1;
+                return log.Sample(p.Start);
+            }
+
             bool Saw(IReadOnlyList<VisualSample> other, Appearance p) => VisualCompare.Watched(other, p.Scene, p.First, p.Path[0].t - before, p.Path[0].t + before, cfg) >= 0;
             for (var i = 0; i < hosts.Count; i++) {
                 var h = hosts[i];
                 if (!Judged(a, h) || churnA.Contains(h)) continue;
                 var far = HeroesApart(a[h.Sample]) > cfg.HeroesFar;
                 // a partner at another place counts only if both games had both places in view and both things last; else it is some other object
-                if (partnerOf.TryGetValue(i, out var other) && Apart(h, clients[other], falls) > PlaceTol(h, clients[other]) &&
+                if (!logged && partnerOf.TryGetValue(i, out var other) && Apart(h, clients[other], falls) > PlaceTol(h, clients[other]) &&
                     !(h.Lasts && clients[other].Lasts && Saw(b, h) && Saw(a, clients[other]))) {
                     partnerOf.Remove(i);
                     used.Remove(other);
                 }
 
                 if (partnerOf.TryGetValue(i, out var j)) {
+                    // two that both stay are the pair comparison's matter; a partner of the other side has to be fit to judge too
+                    if (logged && (!Short(h, cfg) && !Short(clients[j], cfg) || !Judged(b, clients[j]))) continue;
                     total++;
                     res.Judged++;
                     matched++;
-                    var later = Later(h, clients[j]);
+                    var later = logged ? (clients[j].Start - h.Start) / 1000.0 : Later(h, clients[j]);
                     var apart = Apart(h, clients[j], falls);
                     if (apart <= PlaceTol(h, clients[j])) apart = 0;
                     if (Math.Abs(later) > cfg.TimeTol || apart > 0) off.Add((h, clients[j], later, apart, far, clients[j].Sample));
-                } else if (h.Lasts && There(b, h) is var k and >= 0) {
-                    if (Stays(clients, h, cfg)) continue;
+                } else if ((logged || h.Lasts) && There(b, h) is var k and >= 0) {
+                    if (!logged && Stays(clients, h, cfg)) continue;
                     res.Judged++;
                     total++;
                     off.Add((h, null, 0, 0, far, k));
-                } else if (h.Lasts) res.OutOfView++;
+                } else if (!logged && h.Lasts) res.OutOfView++;
             }
 
             for (var j = 0; j < clients.Count; j++) {
                 var c = clients[j];
-                if (used.Contains(j) || !c.Lasts || !Judged(b, c) || churnB.Contains(c) || Stays(hosts, c, cfg)) continue;
+                if (used.Contains(j) || !(logged || c.Lasts) || !Judged(b, c) || churnB.Contains(c) || (!logged && Stays(hosts, c, cfg))) continue;
                 var k = There(a, c);
                 if (k < 0) {
-                    res.OutOfView++;
+                    if (!logged) res.OutOfView++;
                     continue;
                 }
 
