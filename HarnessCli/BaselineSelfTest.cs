@@ -54,6 +54,30 @@ internal static class BaselineSelfTest {
             Check(extra.Count == 6 && extra.Any(x => x.StartsWith("server: item|Tut_03|Battle Scene")) && extra.Any(x => x.Contains("quest Beastfly Hunt")) && extra.Any(x => x.Contains("Ant_19")),
                 "baseline: what was put back is listed: " + extra.Count);
 
+            // a mark the live room sets again: once when the games leave, or every time
+            world.Sticky.Add(("a", "Coral_28|Remasker|bool", 1));
+            world.Games["a"].Sd["Coral_28|Remasker|bool"] = true;
+            text.GetStringBuilder().Clear();
+            Check(baseline.Restore(text, 0).GetAwaiter().GetResult() && world.Loads.SequenceEqual(["b Bone_04", "a Bone_04"]) && !world.Games["a"].Sd["Coral_28|Remasker|bool"]!.GetValue<bool>() &&
+                  !text.ToString().Contains("WARNING"), "baseline: a room mark that came back once is put back from another room");
+            baseline.Drain();
+            world.Sticky.Clear();
+            world.Sticky.Add(("a", "Coral_28|Remasker|bool", 99));
+            world.Games["a"].Sd["Coral_28|Remasker|bool"] = true;
+            var warned = baseline.Restore(text, 0).GetAwaiter().GetResult();
+            var notes = baseline.Drain();
+            world.Sets.Clear();
+            Check(warned && notes.Count(x => x.StartsWith("WARNING") && x.Contains("Coral_28")) == 1 && Open().Restore(text, 0).GetAwaiter().GetResult() && world.Sets.Count == 0,
+                "baseline: a mark that stays is a warning, and later compares of the folder leave it out");
+            world.Games["a"].Sd["Coral_29|Other|bool"] = true;
+            world.Sticky.Add(("a", "Coral_29|Other|bool", 99));
+            world.Games["b"].Pd["hasDash"] = false;
+            world.Refuse = "playerdata/set";
+            text.GetStringBuilder().Clear();
+            Check(!baseline.Restore(text, 0).GetAwaiter().GetResult() && text.ToString().Contains("CANNOT PUT BACK 2"), "baseline: with anything else left it still stops");
+            world.Sticky.Clear();
+            world.Games["a"].Sd["Coral_29|Other|bool"] = false;
+
             world.Refuse = "playerdata/set";
             world.Games["b"].Pd["hasDash"] = false;
             text.GetStringBuilder().Clear();
@@ -81,7 +105,51 @@ internal static class BaselineSelfTest {
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
+        Stopping();
+        Doors();
         return _failures;
+    }
+
+    private static void Stopping() {
+        var dir = Path.Combine(Path.GetTempPath(), "harness-stop-" + Guid.NewGuid().ToString("N")[..8]);
+        var before = Environment.GetEnvironmentVariable("HARNESS_BATCH_DIR");
+        Environment.SetEnvironmentVariable("HARNESS_BATCH_DIR", Path.Combine(dir, "registry"));
+        try {
+            var said = new StringWriter();
+            var list = new List<(JsonObject, string?)> { (new JsonObject { ["id"] = "one" }, null), (new JsonObject { ["id"] = "two" }, null) };
+            List<FightBatch.Row> rows;
+            var restored = new List<string>();
+            using (BatchControl.Start("fight-batch", "a", Path.Combine(dir, "out"))) {
+                rows = Batch<FightBatch.Row>.Run(list, Path.Combine(dir, "out"), "summary.json", false, (_, _) => {
+                    BatchControl.Stop("fight-batch", "a", said);
+                    return Task.CompletedTask;
+                }, b => {
+                    restored.Add(b["id"]!.ToString());
+                    return Task.FromResult(true);
+                }, _ => "# t\n").GetAwaiter().GetResult();
+            }
+
+            Check(rows.Count == 1 && rows[0] is { Boss: "one", Restored: true } && restored.SequenceEqual(["one"]), "stop: the current boss is finished and put back, the next is not started");
+            Check(BatchControl.Stop("fight-batch", "a", said) == 1 && BatchControl.Stop("late-batch", "b", said) == 1 && !File.Exists(Path.Combine(dir, "out", BatchControl.StopFile)),
+                "stop: a run that has ended, or none, is said so");
+        } finally {
+            Environment.SetEnvironmentVariable("HARNESS_BATCH_DIR", before);
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    private static void Doors() {
+        var shut = new HashSet<string> { "Battle Scene/Gates/Gate One", "Battle Scene/Gates/Gate Two" };
+        var looks = new Queue<List<string>>([["Battle Scene/Gates/Gate One"], []]);
+        var waited = 0;
+        var still = FightRules.StillShut(() => Task.FromResult(looks.Dequeue()), shut, s => {
+            waited = s;
+            return Task.CompletedTask;
+        }).GetAwaiter().GetResult();
+        Check(still.Count == 0 && waited == FightRules.DoorSeconds, "doors: a door that opens within 15 s is no fault");
+        var side = new FightRules.Side("a", "S", true, true, false, 0, 0, true, true, true, FightBatch.ReadBoss(null, "x", new HashSet<string>()));
+        var step = FightRules.Kill("host", side, side with { Name = "b", SceneHost = false }, ["Battle Scene/Gates/Gate One"], [], true, true, "");
+        Check(step.Note == "doors stay shut after the kill (1): Gates/Gate One", "doors: the note names them: " + step.Note);
     }
 
     private sealed class Game {
@@ -96,6 +164,9 @@ internal static class BaselineSelfTest {
         public readonly Dictionary<string, string> Server = new() { ["item|Tut_03|Battle Scene"] = "true", ["pd|defeatedMossMother|a"] = "false", ["pd|defeatedMossMother|b"] = "false" };
         public readonly List<string> Sets = new();
         public string Refuse = "";
+        /// <summary>Values the game sets again after that many writes of them.</summary>
+        public readonly List<(string instance, string key, int times)> Sticky = new();
+        public readonly List<string> Loads = new();
         private readonly List<JsonObject> _events = new();
 
         private static JsonObject Ok(JsonNode result) => new() { ["ok"] = true, ["result"] = result };
@@ -107,6 +178,10 @@ internal static class BaselineSelfTest {
             if (command.EndsWith("set", StringComparison.Ordinal)) Sets.Add(command);
             JsonNode result = new JsonObject();
             switch (command) {
+                case "scene/load":
+                    Loads.Add($"{instance} {(string?) args!["scene"]}");
+                    break;
+                case "status": result = new JsonObject { ["game"] = new JsonObject { ["scene"] = Loads.LastOrDefault(l => l.StartsWith(instance + " "))?.Split(' ')[1] }, ["hero"] = new JsonObject() }; break;
                 case "ssmp/status": result = new JsonObject { ["username"] = instance }; break;
                 case "playerdata/get" when (string?) args!["diff"] == "values": result = new JsonObject { ["values"] = Values(g.Pd) }; break;
                 case "scenedata/get" when (string?) args!["diff"] == "values": result = new JsonObject { ["values"] = Values(g.Sd) }; break;
@@ -125,7 +200,12 @@ internal static class BaselineSelfTest {
                     foreach (var (k, v) in args!["values"]!.AsObject()) g.Pd[k] = v?.DeepClone();
                     break;
                 case "scenedata/set":
-                    foreach (var (k, v) in args!["values"]!.AsObject()) g.Sd[$"{(string?) args["scene"]}|{k}|bool"] = v?.DeepClone();
+                    foreach (var (k, v) in args!["values"]!.AsObject()) {
+                        var at = $"{(string?) args["scene"]}|{k}|bool";
+                        var i = Sticky.FindIndex(s => s.instance == instance && s.key == at && s.times > 0);
+                        g.Sd[at] = i < 0 ? v?.DeepClone() : JsonValue.Create(true);
+                        if (i >= 0) Sticky[i] = (instance, at, Sticky[i].times - 1);
+                    }
                     break;
                 case "quest/set":
                     g.Quests[(string) args!["name"]!] = args.DeepClone();

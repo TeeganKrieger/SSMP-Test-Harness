@@ -155,12 +155,26 @@ internal static class FightRules {
         if (other.Boss.Alive) return Bad($"killed by {killer}: boss still alive on {other.Name}");
         foreach (var s in new[] { host, client })
             if (Unwell(s) is { } w) return Bad("after the kill " + w);
-        if (stillClosed.Count > 0) return Bad($"doors stay shut after the kill ({stillClosed.Count})");
+        if (stillClosed.Count > 0) return Bad($"doors stay shut after the kill ({stillClosed.Count}): {string.Join(", ", stillClosed.Select(DoorName))}");
         if (arenaDiffs.Count > 0) return Bad("after the kill: " + arenaDiffs[0]);
         if (flagHost != flagClient) return Bad($"defeat saved for {(flagHost == true ? host : client).Name} only");
         foreach (var s in new[] { host, client })
             if (s is { InView: false, Displaced: true }) return Skip("after the kill " + Unframed(s));
         return Ok($"killed by {killer}: dead on both, doors open, control back" + (flagHost == false ? "; defeat not yet saved" : ""));
+    }
+
+    /// <summary>The last two parts of a door's path say which it is.</summary>
+    private static string DoorName(string path) => string.Join("/", path.Split('/').TakeLast(2));
+
+    /// <summary>Doors open with an animation, and a kill far off screen is seen late: how long shut ones get before they count.</summary>
+    public const int DoorSeconds = 15;
+
+    /// <summary>The doors of <paramref name="shut"/> that are still closed, looked at again after <see cref="DoorSeconds"/>.</summary>
+    public static async Task<List<string>> StillShut(Func<Task<List<string>>> closed, IReadOnlySet<string> shut, Func<int, Task> wait) {
+        var still = (await closed()).Where(shut.Contains).Distinct().ToList();
+        if (still.Count == 0) return still;
+        await wait(DoorSeconds);
+        return (await closed()).Where(shut.Contains).Distinct().ToList();
     }
 
     /// <summary>One player after the kill, trying to get out of the room the normal way.</summary>
