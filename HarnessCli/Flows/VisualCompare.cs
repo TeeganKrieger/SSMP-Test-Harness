@@ -12,6 +12,8 @@ internal sealed class VisualConfig {
     public double DurationSec = 1.5, ParticleSec = 3;
     /// <summary>Samples of the two games at most this far apart can be a pair.</summary>
     public double PairSec = 0.3;
+    /// <summary>How late a game may show what another does: a difference that a sample this much earlier (or later on the other side) removes is latency.</summary>
+    public double LagSec = 0.4;
     /// <summary>A difference not seen for longer than this starts again.</summary>
     public double GapSec = 1.2;
     public double SettleSec = 2;
@@ -907,6 +909,8 @@ internal static class VisualCompare {
             bool Jitter(Func<VisualItem, double> p) => Math.Abs(p(h) - p(c)) <= 0.3 ||
                 Within(oa, ob, h, c, p, cfg.RangeTol, cfg.HeightTol) && Math.Abs(p(h) - p(c)) <= Math.Max(oa.Step(p, a.t, cfg.TileWindowSec), ob.Step(p, b.t, cfg.TileWindowSec));
             var dist = Math.Sqrt(Sq(h.x - c.x) + Sq(h.y - c.y));
+            // the client shows where the host's was a moment ago
+            var late = dist > allow ? Late(oa, a.t, h, c, cfg) : dist;
             // One of several of a name, paired with one that not both cameras saw: that is another object, not this one somewhere else.
             // What can be said: the one that both did see is missing on the other side.
             if (dist > allow && several.Contains(h.key) && !(Both(h) && Both(c))) {
@@ -921,7 +925,7 @@ internal static class VisualCompare {
             // the tighter height limit is for levels (water): things that change height, or exist once; not one of many placed at random
             var level = !several.Contains(h.key) || Height(oa) > cfg.HeightTol || Height(ob) > cfg.HeightTol;
             static double Height(Own o) => o.Range(PY) is var (lo, hi) ? hi - lo : 0;
-            if ((dist > allow || level && Math.Abs(h.y - c.y) > cfg.HeightTol + cfg.SpeedFactor * Math.Max(0, Math.Max(x.Rise, y.Rise) - 1)) && !follows &&
+            if ((late > allow || level && Math.Abs(h.y - c.y) > cfg.HeightTol + cfg.SpeedFactor * Math.Max(0, Math.Max(x.Rise, y.Rise) - 1)) && !follows &&
                 !(free && Jitter(PX) && Jitter(PY))) Add("elsewhere", $"host ({F(h.x)}, {F(h.y)}), client ({F(c.x)}, {F(c.y)}), {F(dist)} apart");
             if (Math.Abs(h.z - c.z) > cfg.ZTol) Add("z", $"z host {F(h.z)}, client {F(c.z)}");
             // for scenery only presence, place, depth and standing still (see Frozen) count
@@ -939,6 +943,20 @@ internal static class VisualCompare {
         }
 
         return res;
+    }
+
+    /// <summary>How far <paramref name="c"/> is from the way <paramref name="h"/> came in the last <see cref="VisualConfig.LagSec"/> (straight between samples).</summary>
+    private static double Late(Own own, long t, VisualItem h, VisualItem c, VisualConfig cfg) {
+        var k = own.Seen.FindLastIndex(o => o.t < t);
+        double dx = 0, dy = 0;
+        if (k >= 0 && t - own.Seen[k].t <= 800) {
+            var f = Math.Min(1, cfg.LagSec * 1000 / (t - own.Seen[k].t));
+            (dx, dy) = ((own.Seen[k].item.x - h.x) * f, (own.Seen[k].item.y - h.y) * f);
+        }
+
+        var len = dx * dx + dy * dy;
+        var at = len == 0 ? 0 : Math.Clamp(((c.x - h.x) * dx + (c.y - h.y) * dy) / len, 0, 1);
+        return Math.Sqrt(Sq(h.x + dx * at - c.x) + Sq(h.y + dy * at - c.y));
     }
 
     private static bool Leftover(VisualItem i, Own own, State s, VisualSample sample, VisualConfig cfg) {
@@ -1212,11 +1230,30 @@ internal static class VisualCompare {
         }
 
         foreach (var n in NearHeroes(a, b, cfg.Importance ? cfg.HeroCore : cfg.HeroRadius)) res[n] = null;
+        LateTiles(cells, ia, ib, res, cfg);
         // a difference over much of the picture counts as it is
         if (!cfg.Importance || res.Count(v => v > cfg.TileTol) >= cfg.LargeShare * res.Length) return res;
         var important = Important(a, b);
         for (var n = 0; n < res.Length; n++) if (res[n] is { } v) res[n] = v * TileWeight(a, b, n, cfg, important);
         return res;
+    }
+
+    /// <summary>A tile that the first game's picture shortly before shows the second's way, or the second's shortly after shows the first's, is only late.</summary>
+    private static void LateTiles(Cells cells, int ia, int ib, double?[] res, VisualConfig cfg) {
+        if (!res.Any(v => v > cfg.TileTol)) return;
+        var lag = (long) (cfg.LagSec * 1000);
+        var a = cells.A[ia];
+        var b = cells.B[ib];
+        void Fit(VisualSample other, double[]? x, double[]? y) {
+            if (x == null || y == null || other.scene != a.scene || !InPlay(other) || !SameView(a, b.t == other.t ? a : other, cfg)) return;
+            var d = TileMeans(x, y);
+            for (var n = 0; n < res.Length; n++) if (res[n] > cfg.TileTol && d[n] <= cfg.TileTol) res[n] = d[n];
+        }
+
+        for (var k = ia - 1; k >= 0 && b.t - cells.A[k].t <= lag; k--)
+            if (cells.A[k].t < b.t) Fit(cells.A[k], cells.Of(cells.A[k]), cells.Of(b));
+        for (var k = ib + 1; k < cells.B.Count && cells.B[k].t - a.t <= lag; k++)
+            if (cells.B[k].t > a.t && SameView(a, cells.B[k], cfg)) Fit(cells.B[k], cells.Of(a), cells.Of(cells.B[k]));
     }
 
     private static HashSet<int> NearHeroes(VisualSample a, VisualSample b, double radius) {

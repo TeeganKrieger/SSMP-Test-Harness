@@ -20,6 +20,9 @@ internal static class VisualThree {
         public readonly SortedDictionary<int, VisualFinding> In = new();
         public string Verdict = "", Game = "";
         public bool High;
+        /// <summary>Scenery that comes and goes by itself (smoke, sparks): listed low.</summary>
+        public bool Ambient;
+        public string Section => Verdict.StartsWith("not confirmed", StringComparison.Ordinal) ? "not confirmed" : Ambient ? "low" : High ? "look" : "other";
     }
 
     private static string Class(string kind) => kind switch {
@@ -81,7 +84,8 @@ internal static class VisualThree {
             if (Sees(a) && Sees(b)) {
                 // the game in both pairs that differ
                 var off = 3 - a - b;
-                v.High = true;
+                // a picture alone (no object differs) is weak: both pairs must differ together as long as particles must
+                v.High = Class(first.Value.Kind) != "image" || Together(first.Value, v.In.Last().Value) >= cfg.ParticleSec * 1000;
                 v.Game = Names[off];
                 v.Finding = v.In[off == 2 ? 1 : 0];
                 v.Verdict = off > 0 ? $"{Names[off]} is off (the other two agree)" : $"{HostOnly(v.Finding)}: sent wrongly or never sent (the clients agree)";
@@ -96,6 +100,38 @@ internal static class VisualThree {
         }
 
         v.Verdict = "only two could judge: " + string.Join(", ", v.In.Keys.Select(p => $"{Names[Pairs[p].a]} / {Names[Pairs[p].b]}"));
+    }
+
+    private static long Together(VisualFinding f, VisualFinding g) =>
+        When(f).Sum(s => When(g).Sum(t => Math.Max(0, Math.Min(s.to, t.to) - Math.Max(s.from, t.from))));
+
+    /// <summary>
+    /// Scenery there in one game and not in another, of a kind that switches on and off by itself in at least two games, and not for
+    /// most of the time its place was in view: ambient particles.
+    /// </summary>
+    private static bool Ambient(Vote v, Game[] games) {
+        var f = v.Finding;
+        if (!f.Scenery || f.Kind is not ("missing" or "extra" or "particles-missing" or "particles-extra")) return false;
+        var objects = Objects(f).ToList();
+        int flickering = 0, inView = 0;
+        foreach (var game in games) {
+            var changes = 0;
+            bool? was = null;
+            var seen = 0;
+            foreach (var s in game.Samples) {
+                if (s.scene != f.Scene || s.gameState != "PLAYING" || s.transition || !objects.Any(o => VisualView.Contains(s, o.x, o.y, 0, 0))) continue;
+                seen++;
+                var there = s.items.Any(i => objects.Any(o => i.key == o.key && Math.Abs(i.x - o.x) <= 3 && Math.Abs(i.y - o.y) <= 3));
+                if (was != null && was != there) changes++;
+                was = there;
+            }
+
+            if (changes >= 2) flickering++;
+            inView = Math.Max(inView, seen);
+        }
+
+        // samples are half a second apart
+        return flickering >= 2 && f.Seconds < 0.8 * inView * 0.5;
     }
 
     private static string HostOnly(VisualFinding f) =>
@@ -147,10 +183,13 @@ internal static class VisualThree {
         }
 
         var votes = Match(found);
-        foreach (var v in votes) Judge(v, games, samples, cfg);
+        foreach (var v in votes) {
+            Judge(v, games, samples, cfg);
+            v.Ambient = Ambient(v, games);
+        }
         var chance = votes.Where(v => v.Verdict == "different in every game").ToList();
-        var listed = votes.Except(chance).OrderByDescending(v => v.High).ThenBy(v => v.Verdict.StartsWith("not confirmed", StringComparison.Ordinal))
-            .ThenBy(v => v.Finding.Scenery).ThenByDescending(v => v.Finding.Weight).ThenBy(v => v.Finding.FirstMs).ToList();
+        string[] sections = ["look", "other", "low", "not confirmed"];
+        var listed = votes.Except(chance).OrderBy(v => Array.IndexOf(sections, v.Section)).ThenBy(v => v.Finding.Scenery).ThenByDescending(v => v.Finding.Weight).ThenBy(v => v.Finding.FirstMs).ToList();
 
         Directory.CreateDirectory(outDir);
         var pictures = Path.Combine(outDir, "pairs");
@@ -192,7 +231,8 @@ internal static class VisualThree {
             }
 
             json.Add(new JsonObject {
-                ["verdict"] = v.Verdict, ["off"] = v.Game.Length > 0 ? v.Game : null, ["priority"] = v.High ? "high" : "normal", ["kind"] = f.Kind,
+                ["verdict"] = v.Verdict, ["off"] = v.Game.Length > 0 ? v.Game : null, ["priority"] = v.Section == "look" ? "high" : v.Section == "other" ? "normal" : "low",
+                ["section"] = v.Section, ["kind"] = f.Kind,
                 ["level"] = f.Scenery ? "scenery" : "gameplay", ["object"] = f.Key, ["scene"] = f.Scene, ["seconds"] = Math.Round(f.Seconds, 1),
                 ["atSec"] = Math.Round((f.FirstMs - t0) / 1000.0, 1), ["times"] = f.Times, ["box"] = boxes, ["detail"] = f.Detail, ["picture"] = f.Picture
             });
@@ -206,7 +246,7 @@ internal static class VisualThree {
             warnings.AddRange(VisualCheck.Warnings(results[p], cfg).Select(w => p == 0 ? w : $"{Names[Pairs[p].a]} / {Names[Pairs[p].b]}: {w}"));
         var ignored = results.SelectMany(r => r.Ignored).Where(f => f.Explainer == null).DistinctBy(f => (f.Kind, f.Key, f.Scene)).ToList();
         var doc = new JsonObject {
-            ["games"] = 3, ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["activationLog"] = results.All(r => r.Logged),
+            ["needsLook"] = listed.Count(v => v.Section == "look"), ["games"] = 3, ["incomplete"] = warnings.Count > 0 ? string.Join(" ", warnings) : null, ["activationLog"] = results.All(r => r.Logged),
             ["findings"] = json,
             ["everyGame"] = new JsonArray(every.Select(x => (JsonNode) new JsonObject { ["scene"] = x.Scene, ["object"] = x.name, ["what"] = x.what, ["findings"] = x.n }).ToArray()),
             ["ignored"] = new JsonArray(ignored.Select(f => (JsonNode) new JsonObject { ["kind"] = f.Kind, ["object"] = f.Key, ["scene"] = f.Scene, ["ignored"] = f.Ignored }).ToArray()),
@@ -215,31 +255,41 @@ internal static class VisualThree {
         };
         File.WriteAllText(Path.Combine(outDir, "summary.json"), doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
-        var md = new StringBuilder("# Visual sync check, three games\n\n");
+        var look = listed.Count(v => v.Section == "look");
+        var md = new StringBuilder($"# Visual sync check, three games\n\n**Findings that need a look: {look}**\n\n");
         foreach (var w in warnings) md.Append($"**{w}**\n\n");
         md.Append($"Recording: {dir}\n\nSamples: {string.Join(", ", games.Select((g, i) => $"{Names[i]} {g.Samples.Count}"))}; pairs compared: {string.Join(", ", results.Select((r, p) => $"{Names[Pairs[p].a]} / {Names[Pairs[p].b]} {r.Compared}"))}.\n");
         md.Append("Pictures: host, client 1, client 2.\n");
-        md.Append($"\n## Differences ({listed.Count})\n\n");
-        if (listed.Count == 0) md.Append("none\n");
-        else {
+        void Table(string title, IReadOnlyList<Vote> rows) {
+            md.Append($"\n## {title} ({rows.Count})\n\n");
+            if (rows.Count == 0) {
+                md.Append("none\n");
+                return;
+            }
+
             md.Append("| verdict | kind | level | scene | object | times | seconds | first | detail | picture |\n|---|---|---|---|---|---|---|---|---|---|\n");
-            foreach (var v in listed) {
+            foreach (var v in rows) {
                 var f = v.Finding;
                 md.Append($"| {v.Verdict} | {f.Kind} | {(f.Scenery ? "scenery" : "gameplay")} | {f.Scene} | {Hx.Md(f.Key)} | {f.Times} | {Hx.F(f.Seconds)} | +{Hx.F((f.FirstMs - t0) / 1000.0)} s | {Hx.Md(f.Detail)} | {Hx.Md(f.Picture)} |\n");
             }
         }
 
+        var shown = listed.Where(v => v.Section is "look" or "other").ToList();
+        Table("Differences", shown);
+        var low = listed.Where(v => v.Section == "low").ToList();
+        if (low.Count > 0) Table("Low: ambient scenery particles", low);
         md.Append($"\n## Different in every game: chance, not counted ({every.Count})\n\n");
         foreach (var x in every) md.Append($"- {x.Scene} {x.name} ({x.what}{(x.n > 1 ? $", {x.n} findings" : "")})\n");
         if (every.Count == 0) md.Append("none\n");
         md.Append($"\n## Ignored ({ignored.Count})\n\n");
         foreach (var f in ignored) md.Append($"- {f.Kind} {f.Scene} {f.Key}: {f.Ignored}\n");
         if (ignored.Count == 0) md.Append("none\n");
+        md.Append($"\nNot confirmed (the third game matches both, or the pairs differ at different times), not findings: {listed.Count(v => v.Section == "not confirmed")}. Listed in summary.json.\n");
         File.WriteAllText(Path.Combine(outDir, "summary.md"), md.ToString());
 
-        var counts = $"{listed.Count} difference(s), {listed.Count(v => v.High)} with a verdict on one game, {every.Count} chance (different in every game, not counted)";
+        var counts = $"{look} to look at; {shown.Count - look} other, {low.Count} low, {listed.Count(v => v.Section == "not confirmed")} not confirmed, {every.Count} chance (different in every game, not counted)";
         Console.WriteLine($"visual-check: {(warnings.Count > 0 ? "NOT A FULL CHECK (see the last line): " : "")}{counts}. Report: {Path.Combine(outDir, "summary.md")}");
-        foreach (var v in listed.Take(30)) Console.WriteLine($"  [{v.Verdict}] {v.Finding.Kind} {v.Finding.Scene} {v.Finding.Key}: {v.Finding.Detail}");
+        foreach (var v in shown.Take(30)) Console.WriteLine($"  [{v.Verdict}] {v.Finding.Kind} {v.Finding.Scene} {v.Finding.Key}: {v.Finding.Detail}");
         if (warnings.Count > 0) Console.WriteLine($"visual-check: {string.Join(" ", warnings)} [{counts}]");
         return 0;
     }

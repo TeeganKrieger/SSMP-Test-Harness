@@ -213,6 +213,21 @@ internal static class VisualSelfTest {
         r = Cmp(still, s => { if (Sec(s) is >= 10 and < 13) block(s); else still(s); });
         Check(r.Findings is [{ Kind: "tiles" }] && r.Findings[0].Tiles.Count == 2, "visual: 3 s of a changed tile on a still background is found: " + Show(r));
 
+        // the client shows everything 0.3 s after the host
+        VisualResult Behind(double lag, Func<double, Action<VisualSample>> show) {
+            static double Sec2(VisualSample s) => (s.t - 1_000_000) / 1000.0;
+            return VisualCompare.Run(Side(true, secs: 30, all: s => show(Sec2(s))(s)), Side(false, offset: 0.35, secs: 30, all: s => show(Sec2(s) - 0.35)(s)),
+                new VisualConfig { LagSec = lag, DurationSec = 0 });
+        }
+        Action<VisualSample> Appears(double at) => at is >= 10 and < 13 or >= 20 and < 23 ? block : still;
+        r = Behind(0.4, Appears);
+        Check(!r.Findings.Any(f => f.Kind == "tiles"), "visual: a picture the host showed a moment before is latency: " + Show(r));
+        Check(Behind(0, Appears).Findings.Any(f => f.Kind == "tiles"), "visual: without the latency window the same is a difference");
+        static Action<VisualSample> Hops(double at) => s => s.items.First(i => i.key.StartsWith("entity:", StringComparison.Ordinal)).x = Math.Floor(at * 2 + 0.01) % 2 == 0 ? 45 : 50;
+        r = Behind(0.4, Hops);
+        Check(!r.Findings.Any(f => f.Key.StartsWith("entity:", StringComparison.Ordinal)), "visual: a thing where the host's was a moment before is latency: " + Show(r));
+        Check(Behind(0, Hops).Findings.Any(f => f.Kind == "elsewhere" && f.Key.StartsWith("entity:", StringComparison.Ordinal)), "visual: without the latency window the hopping thing is elsewhere");
+
         // client camera 2 units to the right
         static Action<VisualSample> Follow(double dx, double extra = 0, string key = "Ocean/layer") => s => {
             s.camX += dx;
@@ -909,6 +924,30 @@ internal static class VisualSelfTest {
             Console.SetOut(console);
             var again = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "summary.json")))!;
             Check(again["findings"]!.AsArray().Count == 0 && !((string?) again["incomplete"])!.Contains("INCOMPLETE"), "visual three: a game whose clock was not measured is not shifted: " + (string?) again["incomplete"]);
+
+            static int Look((List<JsonNode> found, List<JsonNode> every, string incomplete, string dir) r) =>
+                (int) JsonNode.Parse(File.ReadAllText(Path.Combine(r.dir, "summary.json")))!["needsLook"]!;
+            var flat = Image((_, _) => 60);
+            var mark = Image((x, y) => x < 40 && y < 20 ? (byte) 200 : (byte) 60);
+            Action<VisualSample> Marked(double from, double to) => s => (s.t >= 1_000_000 + from * 1000 && s.t < 1_000_000 + to * 1000 ? mark : flat)(s);
+            r = Run(Game(0, secs: 20, all: flat), Game(1, secs: 20, all: Marked(4, 12)), Game(2, secs: 20, all: flat));
+            Check(One(r, "client 1 is off", "image") && Look(r) == 1, "visual three: a lasting picture difference needs a look: " + Say(r.found));
+            r = Run(Game(0, secs: 20, all: flat), Game(1, secs: 20, all: Marked(4, 6.5)), Game(2, secs: 20, all: flat));
+            Check(One(r, "client 1 is off", "image", "normal") && Look(r) == 0, "visual three: a short picture difference is listed but not counted: " + Say(r.found));
+
+            // smoke that comes and goes by itself in every game; one game misses a few puffs
+            static Action<VisualSample> Smoke(bool missing) => s => {
+                var sec = (s.t - 1_000_000) / 1000.0;
+                if ((int) (sec / 4) % 2 == 0 && !(missing && sec is >= 7 and < 12))
+                    s.items.Add(new VisualItem { key = "Deco/smoke", sprite = "smoke", role = "scenery", x = 52, y = 9, cx = 52, cy = 9 });
+            };
+            r = Run(Game(0, secs: 30, all: Smoke(false)), Game(1, secs: 30, all: Smoke(true)), Game(2, secs: 30, all: Smoke(false)));
+            md = File.ReadAllText(Path.Combine(r.dir, "summary.md"));
+            Check(One(r, "client 1 is off", "Deco/smoke", "low") && Look(r) == 0 && md.Contains("**Findings that need a look: 0**") && md.Contains("## Low: ambient scenery particles (1)"),
+                "visual three: ambient scenery particles go low: " + Say(r.found));
+            static void Statue(List<VisualItem> l) => l.Add(new VisualItem { key = "Deco/statue", role = "scenery", x = 50, y = 9, cx = 50, cy = 9 });
+            r = Run(Game(0), Game(1, Statue), Game(2));
+            Check(One(r, "client 1 is off", "Deco/statue") && Look(r) == 1, "visual three: scenery that stays is not ambient: " + Say(r.found));
 
             r = Run(Game(0), Game(1, NoFlame), null);
             Check(r.incomplete.Contains("TWO GAMES ONLY: no recording of client 2") && r.found.Count == 1 && (string) r.found[0]["object"]! == "Lantern/flame" && r.found[0]["verdict"] == null,
