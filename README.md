@@ -1397,3 +1397,11 @@ The daemon keeps the newest 200000 events in one ring buffer shared by all insta
 - **Engage recipes**: the engage step never overwrites a hand-written recipe or one with `"verified": true` (override or shipped) and keeps a replaced auto recipe as `NAME.json.prev-TIMESTAMP`.
 - **boss-matrix**: a boss with `preferSceneHost` that matches no pair host is not planned (warning) instead of failing on the 100% save; `--ignore-prefer-scene-host` plans it anyway.
 - **Entity matrix**: check `corpses` counts the new `Corpse *` objects near each killed entity on host and client; a result only where the host leaves a corpse (then both must have exactly one), otherwise informational.
+
+## Flag map (which room uses which PlayerData field)
+
+`harness flag-map --instance pc-a [--slot 3]` with a game loaded in SSMP's multiplayer save folder. Use games that host
+alone or are not connected: rooms entered on a tour set flags, which would reach other players. Save writes are blocked
+(`save/block`) for the whole tour; at the end PlayerData and SceneData are compared, put back, the game returns to the
+menu without saving and the save folders are hashed again. One file per room under `OUT/scenes`, so a rerun resumes.
+`--analyse --out DIR` rebuilds the reports without a game. A field that only C# code names is not found.

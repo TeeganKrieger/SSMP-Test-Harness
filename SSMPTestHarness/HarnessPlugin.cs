@@ -106,6 +106,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new ReflectCommands(this, fsmCommands).Register(dispatcher);
             new CutsceneCommands().Register(dispatcher);
             new SceneListCommands(this).Register(dispatcher);
+            new FlagRefCommands(this).Register(dispatcher);
             new SessionCommands(this).Register(dispatcher);
             new ActCommands().Register(dispatcher);
             new ToolCommands().Register(dispatcher);

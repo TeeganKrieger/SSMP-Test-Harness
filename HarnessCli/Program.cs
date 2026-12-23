@@ -77,6 +77,9 @@ public static class Program {
           harness visual-check --replay DIR [--out DIR] [--duration 1.5] [--baseline DIR] [--accepted FILE] [--importance] [--no-timing] [--no-log]
               Compare what two games draw (object list, and images when the cameras agree); only lasting differences; writes summary.md/json and picture
               pairs. Informational: the exit code does not depend on findings. See README "Visual sync check".
+          harness flag-map --instance X[,Y] [--scenes all|NAME,PREFIX*] [--out DIR] [--slot N] [--fields a,b] [--stay] | --analyse --out DIR
+              Which rooms name which PlayerData field: loads every room (save writes blocked), runs scene/flag-refs, resumable; writes
+              flag-map.md/.json, unused.md, answers.md. About 8.5 s a room (~90 min for all on one game). See README "Flag map".
           harness watch-mark "text"
               While a watch-sync runs: note "something looked wrong now"; the state of both games around that moment is saved under <run>/marks/.
           harness saves status | ack --reason "..." | backups [instance]
@@ -135,6 +138,7 @@ public static class Program {
                 "watch-sync" => await Flows.WatchSync.Command(args),
                 "visual-check" => await Flows.VisualCheck.Command(args),
                 "room-diff" => await Flows.RoomDiff.Command(args),
+                "flag-map" => await Flows.FlagMap.Command(args),
                 "late-entry" => await Flows.RoomDiff.LateEntry(args),
                 "late-batch" => await Flows.LateBatch.Command(args),
                 "fight-batch" => await Flows.FightBatch.Command(args),
@@ -1302,7 +1306,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "record-only", "no-image", "importance", "no-timing", "no-log"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "analyse", "stay", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "record-only", "no-image", "importance", "no-timing", "no-log"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>
