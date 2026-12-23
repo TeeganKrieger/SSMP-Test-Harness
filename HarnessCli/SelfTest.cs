@@ -30,6 +30,7 @@ public static class SelfTest {
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "companion") return CompanionSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "visual") return VisualSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "roomdiff") return RoomDiffSelfTest.Run();
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "flagmap") return FlagMapSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "fight") return FightSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "baseline") return BaselineSelfTest.Run();
         RowLabels();
@@ -74,6 +75,7 @@ public static class SelfTest {
         _failures += WatchSelfTest.Run();
         _failures += VisualSelfTest.Run();
         _failures += RoomDiffSelfTest.Run();
+        _failures += FlagMapSelfTest.Run();
         _failures += FightSelfTest.Run();
         _failures += BaselineSelfTest.Run();
         _failures += SaveStopSelfTest.Run();
