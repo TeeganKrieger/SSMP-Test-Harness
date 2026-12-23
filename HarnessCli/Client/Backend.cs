@@ -19,7 +19,15 @@ public interface IHarnessBackend : IAsyncDisposable {
 
 /// <summary>Talks to a running `harness serve` daemon via its local /api.</summary>
 public sealed class HttpBackend(string baseUrl) : IHarnessBackend {
-    private readonly HttpClient _http = new() { BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"), Timeout = Timeout.InfiniteTimeSpan };
+    /// <summary>
+    /// The daemon's HttpListener closes a connection 15 s after its last request. A request sent on it at that moment fails ("An error occurred while sending the
+    /// request"; a late-batch waits exactly 15 s before it loads the late player), so the client drops idle connections well before.
+    /// </summary>
+    internal static readonly TimeSpan IdleConnection = TimeSpan.FromSeconds(5);
+
+    private readonly HttpClient _http = new(new SocketsHttpHandler { PooledConnectionIdleTimeout = IdleConnection }) {
+        BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"), Timeout = Timeout.InfiniteTimeSpan
+    };
 
     public string Description => $"daemon at {baseUrl}";
 

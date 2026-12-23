@@ -89,6 +89,7 @@ internal static class RoomDiffSelfTest {
         Spawned();
         Intro();
         Engaging();
+        MovedMidWalk();
         Batch();
         return _failures;
     }
@@ -287,6 +288,17 @@ internal static class RoomDiffSelfTest {
         } finally {
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
+    }
+
+    private static void MovedMidWalk() {
+        // gurr, skulltyrant-bt: a trap that lets go while the scene is walked is listed again, as a root, under the same instance id
+        var objects = new List<RoomObject> {
+            new() { id = 1, n = "Traps" }, new() { id = 2, n = "Trap", p = 0 }, new() { id = 3, n = "Collider", p = 1 },
+            new() { id = 2, n = "Trap", x = 5 }, new() { id = 3, n = "Collider", p = 3 }
+        };
+        var once = RoomCompare.Once(objects);
+        Check(once.Count == 3 && once.Single(o => o.id == 2) is { p: -1, x: 5 } && once[once.Single(o => o.id == 3).p].id == 2 && objects.Count == 5 && objects[2].p == 1,
+            "room-diff: an object listed twice (moved during the walk) is taken once, where it is now, with its children");
     }
 
     private static void Files() {
