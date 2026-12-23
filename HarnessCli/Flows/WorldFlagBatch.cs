@@ -23,6 +23,19 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
     private static bool IsItems(string mode) => mode is "items" or "pitems";
     private static bool IsLocal(string mode) => mode is "personal" or "pitems";
 
+    /// <summary>A key whose own value a client keeps: personal ones, except the host's rolls (those are expected like the host's value).</summary>
+    internal static bool KeepsOwn(string mode, string key) => IsLocal(mode) && !(mode == "personal" && WorldModel.SharedRolls.Contains(key));
+
+    /// <summary>Why a saved file gives no verdict for this key (null: it does).</summary>
+    internal static string? NoSaveVerdict(string mode, string key) => !IsItems(mode) && WorldModel.TimePassesKeys.Contains(key)
+        ? "no verdict: the game's TimePasses changes this field at the quit to the menu" : null;
+
+    /// <summary>Members of the enum keys (numbers), filled by the reads: a changed value has to be another member, not +1.</summary>
+    private readonly Dictionary<string, List<double>> enumMembers = new(StringComparer.Ordinal);
+
+    internal static object? NextMember(object? cur, IReadOnlyList<double> members) =>
+        cur is double d && members.Where(m => !Eq(m, d)).ToList() is { Count: > 0 } others ? others.FirstOrDefault(m => m > d, others[0]) : null;
+
     // ---- values: bool or double (int/float) ----
     internal static object? Cv(JsonNode? n) => n is JsonValue v ? (v.TryGetValue<bool>(out var b) ? b : v.TryGetValue<double>(out var d) ? d : null) : null;
     internal static bool Eq(object? a, object? b) => a is bool x && b is bool y ? x == y : a is double p && b is double q ? Math.Abs(p - q) < 1e-3 : a == null && b == null;
@@ -136,7 +149,8 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         foreach (var k in keys) {
             var b = baseline[host][k];
             if (b == null) { if (IsItems(mode)) notInScene.Add(k); else skipped.Add(k); continue; }
-            var e = new Entry { Key = k, VType = vtypes[k], Target = Next(b, vtypes[k]) };
+            var e = new Entry { Key = k, VType = vtypes[k], Target = enumMembers.TryGetValue(k, out var members) ? NextMember(b, members) : Next(b, vtypes[k]) };
+            if (e.Target == null) { skipped.Add(k); continue; }
             foreach (var i in all) e.Before[i] = baseline[i].GetValueOrDefault(k);
             entries.Add(e);
         }
@@ -202,8 +216,8 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
 
             foreach (var (k, t) in target) {
                 var cur = now.GetValueOrDefault(k);
-                var want = IsLocal(mode) ? baseline[c].GetValueOrDefault(k) : t;
-                if (!Eq(cur, want)) { liveBad.Add(k); Fail($"{k}: {(IsLocal(mode) ? "PERSONAL value changed on" : "not propagated to")} {c} (is {Fmt(cur)}, expected {Fmt(want)})"); }
+                var want = KeepsOwn(mode, k) ? baseline[c].GetValueOrDefault(k) : t;
+                if (!Eq(cur, want)) { liveBad.Add(k); Fail($"{k}: {(KeepsOwn(mode, k) ? "PERSONAL value changed on" : "not propagated to")} {c} (is {Fmt(cur)}, expected {Fmt(want)})"); }
             }
         }
 
@@ -233,8 +247,8 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                 lateNow = now;
                 foreach (var (k, t) in target) {
                     var cur = now.GetValueOrDefault(k);
-                    var expected = IsLocal(mode) ? baseline[probe].GetValueOrDefault(k) : t;
-                    var rule = IsLocal(mode) ? "personal: own value" : "live value after join = host world (ApplyHostWorld)";
+                    var expected = KeepsOwn(mode, k) ? baseline[probe].GetValueOrDefault(k) : t;
+                    var rule = KeepsOwn(mode, k) ? "personal: own value" : WorldModel.SharedRolls.Contains(k) ? "the host's roll" : "live value after join = host world (ApplyHostWorld)";
                     if (!Eq(cur, expected)) { lateBad.Add(k); Fail($"{k}: late joiner {probe} has {Fmt(cur)}, expected {Fmt(expected)} ({rule})"); }
                 }
 
@@ -282,6 +296,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             foreach (var k in target.Keys) {
                 var merge = MergeOf(k);
                 var rule = IsLocal(mode) ? "personal: live" : mode == "items" ? "item: or/max" : merge ?? "unknown";
+                if (NoSaveVerdict(mode, k) is { } why) { saveVerdict[k] = (true, true, why); continue; }
                 if (postFile == null || preFile == null && file0 == null) { saveVerdict[k] = (false, true, "save file not readable (save/read failed)"); continue; }
                 var own = (preFile ?? file0)!.Values.GetValueOrDefault(k);
                 var got = postFile.Values.GetValueOrDefault(k);
@@ -313,9 +328,10 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             foreach (var e in entries) {
                 var k = e.Key;
                 if (finalFile == null) { restoreVerdict[k] = (false, true, "save file not readable"); continue; }
+                if (NoSaveVerdict(mode, k) is { } why) { restoreVerdict[k] = (true, true, why); continue; }
                 var merge = MergeOf(k);
                 var before = e.Before.GetValueOrDefault(IsLocal(mode) ? probe : host);
-                var exp = SavedExpectation(mode, merge, adopt, postFile.Values.GetValueOrDefault(k), before, IsLocal(mode) ? baseline[probe].GetValueOrDefault(k) : before);
+                var exp = SavedExpectation(mode, merge, adopt, postFile.Values.GetValueOrDefault(k), before, KeepsOwn(mode, k) ? baseline[probe].GetValueOrDefault(k) : before);
                 var got = finalFile.Values.GetValueOrDefault(k);
                 var orig = file0?.Values.GetValueOrDefault(k);
                 var diffOrig = file0 != null && !Eq(got, orig);
@@ -541,7 +557,10 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         if (IsItems(mode)) {
             args["scenes"] = new JsonArray(keys.Select(k => ItemParts(k).scene).Distinct().Select(x => (JsonNode) JsonValue.Create(x)!).ToArray());
             args["ids"] = new JsonArray(keys.Select(k => { var (sc, id) = ItemParts(k); return (JsonNode) JsonValue.Create($"{sc}|{id}")!; }).Distinct(new JsonStrEq()).ToArray());
-        } else args["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray());
+        } else {
+            args["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray());
+            args["enumNumbers"] = true;
+        }
         var r = await Hx.Call(backend, instance, "save/read", args, 60000);
         if (!Hx.Ok(r)) { FlowContext.Result.Issues.Add($"save/read ({what}) on {instance}: {Hx.Err(r)}"); return null; }
         var res = Hx.R(r);
@@ -577,7 +596,9 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
             return d;
         }
 
-        var gr = await Hx.Call(backend, instance, "playerdata/get", new JsonObject { ["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray()) }, 30000);
+        var gr = await Hx.Call(backend, instance, "playerdata/get", new JsonObject { ["names"] = new JsonArray(keys.Select(k => (JsonNode) JsonValue.Create(k)!).ToArray()), ["enumNumbers"] = true }, 30000);
+        if (Hx.R(gr)?["enums"] is JsonObject enums)
+            foreach (var (k, v) in enums) enumMembers[k] = (v as JsonArray ?? []).Select(x => Cv(x) as double?).OfType<double>().ToList();
         var vals = Hx.R(gr)?["values"] as JsonObject;
         foreach (var k in keys) d[k] = Cv(vals?[k]);
         return d;
