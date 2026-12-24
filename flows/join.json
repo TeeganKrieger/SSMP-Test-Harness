@@ -23,7 +23,7 @@
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
     // World-bound saves: the character is picked instead of a slot (result.worlds=false on older mods: the slot steps below run).
-    { "do": "call", "on": "${param.on}", "command": "ssmp/world-pick", "name": "${param.on}: character '${param.character}'",
+    { "do": "call", "on": "${param.on}", "command": "ssmp/world-pick", "optional": true, "name": "${param.on}: character '${param.character}'",
       "args": { "character": "${param.character}" }, "saveAs": "${param._}wp" },
     { "id": "${param._}js", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ${param.slot}",
       "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.slot}", "op": "lt", "value": 5 } ],

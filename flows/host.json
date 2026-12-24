@@ -16,7 +16,7 @@
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
     { "include": "assert-saves-multiplayer.json", "with": { "on": "${param.on}" } },
     // World-bound saves (a mod that has them): which world and character, without the menus; an own folder of worlds per instance. result.worlds=false on older mods.
-    { "do": "call", "on": "${param.on}", "command": "ssmp/world-pick", "name": "${param.on}: world '${param.world}' and character '${param.character}'",
+    { "do": "call", "on": "${param.on}", "command": "ssmp/world-pick", "optional": true, "name": "${param.on}: world '${param.world}' and character '${param.character}'",
       "args": { "world": "${param.world}", "character": "${param.character}" }, "saveAs": "${param._}wp" },
     { "do": "call", "on": "${param.on}", "command": "ssmp/host", "name": "${param.on}: host SSMP", "saveAs": "${param._}hosted",
       "args": {
