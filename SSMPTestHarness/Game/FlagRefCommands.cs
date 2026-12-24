@@ -229,14 +229,31 @@ internal sealed class FlagRefCommands {
             for (var t = o.GetType(); t != null; t = t.BaseType) {
                 if (!t.IsGenericType || !t.Name.StartsWith("PersistentItem`", StringComparison.Ordinal)) continue;
                 var data = t.GetField("itemData", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(o);
-                var id = data?.GetType().GetField("ID")?.GetValue(data) as string;
-                run.Items.Add(new JObject { ["id"] = string.IsNullOrEmpty(id) ? o.name : id, ["type"] = o.GetType().Name, ["p"] = run.Path, ["src"] = source, ["sc"] = scene });
+                var semi = data?.GetType().GetField("IsSemiPersistent")?.GetValue(data) is true;
+                AddItem(run, o, scene, source, data?.GetType().GetField("ID")?.GetValue(data) as string,
+                    data?.GetType().GetField("SceneName")?.GetValue(data) as string, semi);
             }
+
+            if (o is GeoRock rock) AddItem(run, o, scene, source, rock.geoRockData?.id, rock.geoRockData?.sceneName, false);
 
             WalkFields(run, o, FlagRefs.ModeOf(o.GetType().Name), 0, new HashSet<object>());
         } catch (Exception e) {
             run.Error(e.GetType().Name + ": " + e.Message);
         }
+    }
+
+    /// <summary>
+    /// A saved object. savedId/savedScene are what the game saves it under: what is set on the component, else the object
+    /// name and the base name of its scene (PersistentItem.EnsureSetup). An asset has no scene of its own, so its
+    /// savedScene is null unless one is set.
+    /// </summary>
+    private static void AddItem(Run run, Object o, string scene, string source, string? id, string? savedScene, bool semi) {
+        var savedId = string.IsNullOrEmpty(id) ? o.name : id;
+        if (string.IsNullOrEmpty(savedScene)) savedScene = source == "scene" ? global::GameManager.GetBaseSceneName(scene) : null;
+        run.Items.Add(new JObject {
+            ["id"] = savedId, ["type"] = o.GetType().Name, ["p"] = run.Path, ["src"] = source, ["sc"] = scene,
+            ["name"] = o.name, ["savedId"] = savedId, ["savedScene"] = savedScene, ["semi"] = semi
+        });
     }
 
     private static void VisitFsm(Run run, PlayMakerFSM f) {

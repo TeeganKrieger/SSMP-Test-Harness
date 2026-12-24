@@ -91,7 +91,7 @@ internal sealed class PersistenceCommands {
             SceneDataSet);
         d.RegisterSync("scenedata/list-candidates",
             "Persistent items of the loaded scene(s) with their owners: every PersistentBoolItem / PersistentIntItem " +
-            "(id, scene, type, current value, value stored in SceneData, owner path, position, component types of the " +
+            "(id, scene, savedId/savedScene = what the game saves it under, semiPersistent, type, current value, value stored in SceneData, owner path, position, component types of the " +
             "owner such as Breakable/Lever/CollectableItemPickup, FSM names, activation=hit|song|null: song = needolin/song marker, not hit-activatable). Pick a key + position for world-sync-check. " +
             "Args: scene? (default all loaded), match? (regex on id).",
             ListCandidates);
@@ -995,6 +995,9 @@ internal sealed class PersistenceCommands {
 
             list.Add(new JObject {
                 ["id"] = id, ["scene"] = scene, ["type"] = type, ["current"] = current, ["stored"] = stored,
+                // What the game saves it under: an item that was not set up yet has an empty id/scene above
+                ["savedId"] = string.IsNullOrEmpty(id) ? go.name : id,
+                ["savedScene"] = string.IsNullOrEmpty(scene) ? global::GameManager.GetBaseSceneName(go.scene.name) : scene,
                 ["semiPersistent"] = semi, ["path"] = EntityCommands.PathOf(go.transform), ["active"] = go.activeInHierarchy,
                 ["position"] = GameCommands.Vec(go.transform.position), ["components"] = comps,
                 ["activation"] = ActCommands.ActivationKind(go), ["songReason"] = ActCommands.SongActivationReason(go),

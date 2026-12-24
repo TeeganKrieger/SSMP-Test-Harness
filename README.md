@@ -1461,7 +1461,9 @@ The daemon keeps the newest 200000 events in one ring buffer shared by all insta
 alone or are not connected: rooms entered on a tour set flags, which would reach other players. Save writes are blocked
 (`save/block`) for the whole tour; at the end PlayerData and SceneData are compared, put back, the game returns to the
 menu without saving and the save folders are hashed again. One file per room under `OUT/scenes`, so a rerun resumes.
-`--analyse --out DIR` rebuilds the reports without a game. A field that only C# code names is not found.
+`--analyse --out DIR` rebuilds the reports without a game. A field that only C# code names is not found. Each scene
+file also lists the saved objects (`result.items`, geo rocks included) with `name`, `savedId`, `savedScene` (what the
+game saves them under) and `semi`; files of older runs lack these fields, so record into a new `--out` to get them.
 
 ## Sound check
 
