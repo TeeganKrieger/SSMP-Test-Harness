@@ -898,12 +898,12 @@ Special cases, from runs on disk and not yet tried in game: a dialogue box after
 | start | both in the arena, living boss on both; a boss title FSM watched on both; forced when events had to be sent |
 | fight | 20 s: boss position within 4 units and same health; the scene host's boss does something |
 | damage | hits (`entities/damage`) from each player lower health on both |
-| death | each player killed through `TakeDamage`, respawns, is brought back: same boss and health, control, health display, camera, doors |
+| death | by the server's boss death mode (`/set bossdeath`, read, never changed). Normal: each player killed through `TakeDamage`, respawns, is brought back: same boss and health, control, health display, camera, doors. Spectate: a real hit, `boss_fight_started`, then the death: the dead player watches the living one (`spectate_started`, no respawn while the fight runs), then the living one is killed too: `spectate_ended`, both at the bench with control and HUD. Memories and Steel Soul: bench, as Normal. RespawnOutside: NOT TESTED |
 | takeover | the scene host loads the staging scene: the other game runs the boss, no reset, not frozen for 24 s, traffic; then back: one boss, same health |
 | killhost / killclient | the kill flow by that player, then what both games show: dead, doors, control, corpses, defeat flag |
 | exithost / exitclient | after that kill both players leave by a normal exit (`hero/goto gate=`, or the ending takes them out) within 60 s; else FAIL "stuck" with position, control, shut gates and `stuck-*.jpg`, then freed by a scene load. NOT TESTED when the only way out is up |
-| room | leave and re-enter: no boss, no shut doors (only when the defeat flag is set) |
-| reward | defeat flag on both; `rewardFlags` of bosses.json when a boss has them (none has yet) |
+| room | leave and re-enter: no boss, no shut doors. A boss the game had not saved 20 s after the kill (saved only by a later step): the tool saves the flag (server and both multiplayer saves, put back after the boss); then a beaten room is PASS (part), anything else NOT TESTED. NOT TESTED for a boss without a defeat flag |
+| reward | defeat flag on both; `rewardFlags` of bosses.json when a boss has them (none has yet); NOT TESTED when the tool had to save the flag |
 
 **A boss that stands still** (same place and state for about 15 s; resting, hiding and summoning end before that) is not fighting. In the fight watch: both heroes walk past it, then its
 start events are sent; still asleep = every step NOT TESTED ("boss never woke"), nothing into the ledger; the second fight (killclient) is checked the same way. A boss that stops

@@ -224,7 +224,17 @@ internal static class FightRules {
         return Both(a, b);
     }
 
-    public static Step Room(bool? flagHost, Side host, Side client, string scene, IReadOnlyList<string> closed) {
+    public const string NoFlag = "this boss has no defeat flag: a beaten room cannot be told from a fresh one";
+    public const string SetByTool = "defeat flag set by the tool, the game saves it only after a later step";
+
+    /// <param name="byTool">The tool saved the defeat: a room that then looks wrong may be the game's own later step missing, so it is not judged as a fault.</param>
+    public static Step Room(bool? flagHost, Side host, Side client, string scene, IReadOnlyList<string> closed, bool byTool = false) {
+        var step = Beaten(flagHost, host, client, scene, closed);
+        if (!byTool || step.Status == NotTested) return step;
+        return step.Status == Pass ? Ok($"{step.Note} ({SetByTool})", true) : Skip($"{SetByTool}; {step.Note}");
+    }
+
+    private static Step Beaten(bool? flagHost, Side host, Side client, string scene, IReadOnlyList<string> closed) {
         if (flagHost != true) return Skip("the defeat was not saved (some bosses do that later)");
         if (host.Scene != scene || client.Scene != scene) return Skip("could not enter the room again");
         if (host.Boss.Alive || client.Boss.Alive) return Bad($"boss is back on {(host.Boss.Alive ? host : client).Name} after re-entering");
@@ -232,7 +242,14 @@ internal static class FightRules {
         return Ok("re-entry: no boss, doors open for both; music not checked", true);
     }
 
-    public static Step Reward(bool? flagHost, bool? flagClient, IReadOnlyDictionary<string, (bool? host, bool? client)> rewards) {
+    public static Step Reward(bool? flagHost, bool? flagClient, IReadOnlyDictionary<string, (bool? host, bool? client)> rewards, bool byTool = false) {
+        var step = Given(flagHost, flagClient, rewards);
+        if (!byTool) return step;
+        // a flag the tool set says nothing about the saving, and a missing reward may belong to the game's later step
+        return step.Status == Pass && rewards.Count > 0 ? Ok($"{step.Note} ({SetByTool})", true) : Skip($"{SetByTool}: nothing to say about the reward");
+    }
+
+    private static Step Given(bool? flagHost, bool? flagClient, IReadOnlyDictionary<string, (bool? host, bool? client)> rewards) {
         if (flagHost == null || flagClient == null) return Skip("no defeat flag read (none for this boss, or the game did not get that far)");
         if (flagHost != flagClient) return Bad("defeat saved for one player only");
         if (flagHost != true) return Skip("the defeat was not saved during the test");
