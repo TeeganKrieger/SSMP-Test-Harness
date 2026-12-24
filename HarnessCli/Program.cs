@@ -495,7 +495,14 @@ public static class Program {
             return await Flows.SaveAlert.Ack(backend, reason, Console.Out);
         }
 
-        if (what != "backups") throw new UsageException("saves status | ack --reason \"...\" | backups [instance]");
+        if (what == "expect-export") {
+            var why = a.Option("reason");
+            if (string.IsNullOrWhiteSpace(why) || !int.TryParse(a.Option("slot"), out var slot)) throw new UsageException("saves expect-export --slot N --reason \"...\" [--minutes 15] [--allow-occupied]");
+            await using var one = await Backend(a, allowInProcess: false);
+            return await Flows.SaveExpect.Expect(one, slot, double.TryParse(a.Option("minutes"), out var m) ? m : 15, a.Flag("allow-occupied"), why, a.Option("instance"), Console.Out);
+        }
+
+        if (what != "backups") throw new UsageException("saves status | ack --reason \"...\" | expect-export --slot N --reason \"...\" | backups [instance]");
         await using var games = await Backend(a, allowInProcess: false);
         var all = (await games.Instances()).OfType<System.Text.Json.Nodes.JsonObject>().ToList();
         var targets = a.Positional.Count > 1

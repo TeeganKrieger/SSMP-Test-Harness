@@ -142,6 +142,8 @@ internal sealed class SsmpBridge {
             status["fullSyncSetting"] = GetFullSync();
             status["multiplayerMenuOpen"] = MultiplayerMenuOpen();
             foreach (var kv in SaveInfo()) status[kv.Key] = kv.Value;
+            status["worlds"] = WorldSaves;
+            if (WorldSaves) status["world"] = WorldInfo();
             try {
                 var server = Get(gm, "_serverManager");
                 // ServerManager.NetServer.IsStarted: true when this game instance hosts the SSMP server.
@@ -382,6 +384,80 @@ internal sealed class SsmpBridge {
             throw new HarnessException("ssmp_error",
                 $"SSMP {m.Name} threw {e.InnerException.GetType().Name}: {e.InnerException.Message}");
         }
+    }
+
+    // World-bound saves (mod branch feat/worlds) ---------------------------------------------------------------------
+
+    private const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+    private Type? ModType(string name) => Present ? RequirePlugin().GetType().Assembly.GetType(name) : null;
+
+    /// <summary>Whether this SSMP build has world-bound saves.</summary>
+    public bool WorldSaves => ModType("SSMP.Game.Client.World.WorldSession") != null;
+
+    private object ModSettings() =>
+        Get(RequireClientManager(), "_modSettings") ?? throw new HarnessException("ssmp_api_changed", "SSMP mod settings are null");
+
+    /// <summary>Set (null = the normal folder) the own folder of worlds; false = the mod has no such setting.</summary>
+    public bool SetDevWorldsFolder(string? name) {
+        var settings = ModSettings();
+        var prop = settings.GetType().GetProperty("DevWorldsFolder", All);
+        prop?.SetValue(settings, name);
+        return prop != null;
+    }
+
+    public JObject SetWorldPick(string? world, string? character, bool setFolder, string? folder) {
+        var settings = ModSettings();
+        var type = settings.GetType();
+        var worldProp = type.GetProperty("World", All);
+        var characterProp = type.GetProperty("Character", All);
+        if (worldProp == null || characterProp == null) throw new HarnessException("ssmp_api_changed", "ModSettings.World/.Character not found");
+        worldProp.SetValue(settings, world);
+        characterProp.SetValue(settings, character);
+        // A stored /joinslot alone already makes SSMP pick without its menus
+        var joinSlot = type.GetProperty("JoinSlot", All);
+        if (joinSlot?.GetValue(settings) != null) {
+            joinSlot.SetValue(settings, null);
+            Invoke(settings, "Save");
+        }
+
+        var supported = type.GetProperty("DevWorldsFolder", All) != null;
+        if (setFolder) SetDevWorldsFolder(folder);
+        var options = ModType("SSMP.Util.LaunchOptions");
+        return new JObject {
+            ["world"] = world, ["character"] = character, ["devFolderSupported"] = supported,
+            ["devFolder"] = type.GetProperty("DevWorldsFolder", All)?.GetValue(settings) as string,
+            ["launchWorld"] = options?.GetProperty("World", AnyStatic)?.GetValue(null) as string,
+            ["launchCharacter"] = options?.GetProperty("Character", AnyStatic)?.GetValue(null) as string
+        };
+    }
+
+    public string ConvertWorld(string name, int hostSlot, string hostCharacter, int guestSlot, string guestCharacter, bool replace) {
+        var method = ModType("SSMP.Game.Client.World.WorldConvert")?.GetMethod("Run", AnyStatic) ??
+                     throw new HarnessException("no_world_saves", "This SSMP build has no WorldConvert");
+        try {
+            return (string) method.Invoke(null, new object[] { name, hostSlot, hostCharacter, guestSlot, guestCharacter, replace })!;
+        } catch (TargetInvocationException e) when (e.InnerException != null) {
+            throw new HarnessException("ssmp_error", $"WorldConvert threw {e.InnerException.GetType().Name}: {e.InnerException.Message}");
+        }
+    }
+
+    /// <summary>The folder of the world the hosted server has open, and the world and character of this client's session.</summary>
+    public JObject? WorldInfo() {
+        if (!WorldSaves || GameManager == null) return null;
+        var info = new JObject();
+        try {
+            var worlds = Get(Get(GameManager, "_serverManager"), "Worlds");
+            info["hostedFolder"] = Get(worlds, "Folder") as string;
+            var session = Get(RequireClientManager(), "_worldSession");
+            info["worldId"] = Get(session, "_worldId") as string;
+            info["characterId"] = Get(session, "_characterId") as string;
+            info["state"] = Get(session, "_state")?.ToString();
+        } catch (HarnessException e) {
+            info["error"] = e.Message;
+        }
+
+        return info;
     }
 
     /// <summary>Separate multiplayer save folder state (SSMP.Game.Client.Save.MultiplayerSaveLocation).</summary>

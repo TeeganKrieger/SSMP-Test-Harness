@@ -28,6 +28,7 @@ public static class SelfTest {
         Environment.SetEnvironmentVariable("HARNESS_REPORT_DIR", reports);
         // SELFTEST_ONLY=companion runs just the companion tests (fast iteration)
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "companion") return CompanionSelfTest.Run();
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "worlds") return WorldsSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "visual") return VisualSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "sound") return SoundSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "roomdiff") return RoomDiffSelfTest.Run();
@@ -90,6 +91,7 @@ public static class SelfTest {
         _failures += SingleInstanceSelfTest.Run();
         _failures += SaveStopSelfTest.Run();
         _failures += SlotLockSelfTest.Run();
+        _failures += WorldsSelfTest.Run();
         Console.WriteLine(_failures == 0 ? "all selftests passed" : $"{_failures} selftest(s) failed");
         return _failures == 0 ? 0 : 1;
     }

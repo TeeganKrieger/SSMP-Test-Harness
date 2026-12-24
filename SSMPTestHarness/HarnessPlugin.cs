@@ -105,6 +105,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new SsmpCommands(this).Register(dispatcher);
             new PersistenceCommands(this).Register(dispatcher);
             new SaveSnapshotCommands(this).Register(dispatcher);
+            new WorldCommands(this).Register(dispatcher);
             DisplayMode.Start(Events, () => Link?.InstanceName);
             new DisplayCommands(this).Register(dispatcher);
             var fsmCommands = new FsmCommands(this);

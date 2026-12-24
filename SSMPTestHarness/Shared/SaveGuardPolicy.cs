@@ -46,9 +46,18 @@ public static class SaveGuardPolicy {
         if (saveFolder != "multiplayer" || separateSaves != true) return false;
         if (wantMultiplayer == false) return false;
         if (activeDir != null && multiplayerDir != null &&
-            !string.Equals(Norm(activeDir), Norm(multiplayerDir), StringComparison.Ordinal)) return false;
+            !string.Equals(Norm(activeDir), Norm(multiplayerDir), StringComparison.Ordinal) &&
+            !IsWorldCache(Norm(activeDir), Norm(multiplayerDir))) return false;
         return true;
     }
+
+    /// <summary>
+    /// The save folder of a world session (world-bound saves): "worlds-cache" inside the multiplayer folder, directly or
+    /// below it (an own folder per instance).
+    /// </summary>
+    private static bool IsWorldCache(string active, string multiplayer) =>
+        active.StartsWith(multiplayer + "/", StringComparison.Ordinal) && !active.Contains("/../") &&
+        active.EndsWith("/worlds-cache", StringComparison.Ordinal);
 
     private static string Norm(string p) => p.Replace('\\', '/').TrimEnd('/');
 
@@ -82,7 +91,7 @@ public static class SaveFilePolicy {
     /// </summary>
     private static readonly string[] Harmless = [
         "status", "help", "ping", "log", "events", "events/debug-log", "screenshot", "perf", "perf/fps-cap", "time",
-        "saves/hash", "saves/backups", "save/read", "save/snapshots", "playerdata/get", "quest/get", "quest/snapshot",
+        "saves/hash", "saves/backups", "save/read", "save/snapshots", "world/list", "world/snapshots", "playerdata/get", "quest/get", "quest/snapshot",
         "scenedata/get", "scenedata/list-candidates", "scenes/list", "scene/map", "arena/state", "arena/probe",
         "companion/status", "companion/stop", "crest/list", "tools/list", "display/state", "display/window", "entities",
         "fsm/dump", "fsm/list", "fsm/state", "fsm/vars", "fsm/full-snapshot", "go/find", "hero/position", "input/actions",

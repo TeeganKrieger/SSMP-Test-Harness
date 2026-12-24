@@ -15,21 +15,24 @@
   "description": "From anywhere: main menu, multiplayer menu, connect to {address}:{port}; ends in gameplay, hero controllable.",
   "params": {
     "on": "game", "address": "${address}", "port": "${port}", "username": "${username}", "slot": "${slot}",
-    "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
+    "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}", "character": "${character}"
   },
   "vars": { "address": "127.0.0.1", "port": 26960, "username": "", "slot": 2, "importAnswer": "skip",
-            "joinNewGame": false, "adoptStory": "" },
+            "joinNewGame": false, "adoptStory": "", "character": "" },
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
+    // World-bound saves: the character is picked instead of a slot (result.worlds=false on older mods: the slot steps below run).
+    { "do": "call", "on": "${param.on}", "command": "ssmp/world-pick", "name": "${param.on}: character '${param.character}'",
+      "args": { "character": "${param.character}" }, "saveAs": "${param._}wp" },
     { "id": "${param._}js", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ${param.slot}",
-      "if": { "left": "${param.slot}", "op": "lt", "value": 5 },
+      "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.slot}", "op": "lt", "value": 5 } ],
       "args": { "text": "/joinslot ${param.slot}" } },
     { "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /joinslot ask (hidden slot ${param.slot} is picked by the harness)",
-      "if": { "left": "${param.slot}", "op": "gte", "value": 5 },
+      "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.slot}", "op": "gte", "value": 5 } ],
       "args": { "text": "/joinslot ask" } },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}js", "name": "${param.on}: join_slot_set slot ${param.slot}",
-      "if": { "left": "${param.slot}", "op": "lt", "value": 5 },
+      "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.slot}", "op": "lt", "value": 5 } ],
       "match": { "kind": "ssmp-test", "name": "join_slot_set", "data.slot": "${param.slot}" },
       "where": [ { "path": "data.source", "op": "in", "value": [ "argument", "setting" ] } ], "print": "data", "timeoutMs": 5000 },
     { "id": "${param._}as", "do": "call", "on": "${param.on}", "command": "ssmp/command", "name": "${param.on}: /adoptstory ${param.adoptStory}",
@@ -47,16 +50,20 @@
         "path": "ui", "address": "${param.address}", "port": "${param.port}", "username": "${param.username}",
         "slot": "${param.slot}", "newGame": "${param.joinNewGame}", "wait": true
       }, "timeoutMs": 90000 },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/world-wait", "name": "${param.on}: character of the world loaded",
+      "if": { "path": "${param._}wp.result.worlds", "value": true }, "saveAs": "${param._}wl",
+      "args": { "since": "${${param._}conn.result.lastEventSeqBefore}", "timeoutMs": 90000 }, "timeoutMs": 100000 },
     { "do": "waitFor", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: connected",
       "until": [ { "path": "result.connected", "value": true } ], "timeoutMs": 120000, "intervalMs": 1000 },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: join_slot_selected slot ${param.slot} (picked by the harness)",
-      "if": { "left": "${param.slot}", "op": "gte", "value": 5 },
+      "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.slot}", "op": "gte", "value": 5 } ],
       "match": { "kind": "ssmp-test", "name": "join_slot_selected", "data.slot": "${param.slot}", "data.source": "ui" }, "print": "data", "timeoutMs": 60000 },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: join_slot_selected slot ${param.slot}",
-      "if": { "left": "${param.slot}", "op": "lt", "value": 5 },
+      "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.slot}", "op": "lt", "value": 5 } ],
       "match": { "kind": "ssmp-test", "name": "join_slot_selected", "data.slot": "${param.slot}" },
       "where": [ { "path": "data.source", "op": "in", "value": [ "argument", "setting" ] } ], "print": "data", "timeoutMs": 60000 },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: world_overlay_applied (host world over own save)",
+      "if": { "path": "${param._}wp.result.worlds", "op": "ne", "value": true },
       "match": { "kind": "ssmp-test", "name": "world_overlay_applied", "data.phase": "slot_loaded" }, "print": "data", "timeoutMs": 90000 },
     { "do": "waitEvent", "on": "${param.on}", "since": "${param._}conn", "name": "${param.on}: story_bundle_overlay adoptStory on",
       "if": { "left": "${param.adoptStory}", "value": "on" },
@@ -65,9 +72,12 @@
       "if": { "left": "${param.adoptStory}", "value": "off" },
       "match": { "kind": "ssmp-test", "name": "story_bundle_overlay", "data.adoptStory": false }, "timeoutMs": 30000 },
     // An empty slot starts a new game (opening cutscene, Tut_01 bind prompt): get through it.
-    { "include": "get-controllable.json", "if": { "left": "${param.joinNewGame}", "value": "true" }, "with": { "on": "${param.on}" } },
+    { "include": "get-controllable.json", "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.joinNewGame}", "value": "true" } ], "with": { "on": "${param.on}" } },
     // An existing save is continued: the hero usually spawns on a bench.
-    { "include": "stand-up.json", "if": { "left": "${param.joinNewGame}", "op": "ne", "value": "true" }, "with": { "on": "${param.on}" } },
+    { "include": "stand-up.json", "if": [ { "path": "${param._}wp.result.worlds", "op": "ne", "value": true }, { "left": "${param.joinNewGame}", "op": "ne", "value": "true" } ], "with": { "on": "${param.on}" } },
+    // World-bound saves: the server's character decides whether a new game starts.
+    { "include": "get-controllable.json", "if": { "path": "${param._}wl.result.new", "value": true }, "with": { "on": "${param.on}" } },
+    { "include": "stand-up.json", "if": { "path": "${param._}wl.result.new", "value": false }, "with": { "on": "${param.on}" } },
     { "do": "waitFor", "on": "${param.on}", "command": "status", "name": "${param.on}: connected, in gameplay",
       "until": [
         { "path": "result.game.gameState", "value": "PLAYING" },

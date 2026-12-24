@@ -46,7 +46,28 @@ internal static class SaveWatch {
         if ((bool?) r["ok"] != true) return false;
         var baseline = JsonNode.Parse(await File.ReadAllTextAsync(file));
         var changes = SaveIntegrity.Compare(baseline?["folders"]?["default"], r["result"]);
-        if (changes.Count > 0) SaveAlert.Trip(w, where, machine, changes);
+        if (changes.Count == 0) return true;
+        var saves = SaveAlert.Relevant(changes);
+        if (saves.Count > 0 && SaveExpect.Slot(machine) is { } slot) {
+            switch (SaveExpect.Judge(slot, saves, baseline?["folders"]?["default"], r["result"])) {
+                case SaveExpect.Verdict.Pending:
+                    return true;
+                case SaveExpect.Verdict.Expected:
+                    // Used up: the files as they are now are the new baseline
+                    SaveExpect.Clear(machine);
+                    baseline!["folders"]!["default"] = r["result"]!.DeepClone();
+                    await File.WriteAllTextAsync(file, baseline.ToJsonString(Json.Pretty));
+                    var line = $"expected export to single-player slot {slot} on {machine} ({where}): {string.Join("; ", saves)}";
+                    w.WriteLine(line);
+                    File.AppendAllText(Path.Combine(Program.ReportDir(), "save-acks.log"), $"{DateTime.UtcNow:o} {line}\n");
+                    return true;
+                default:
+                    SaveExpect.Clear(machine);
+                    break;
+            }
+        }
+
+        SaveAlert.Trip(w, where, machine, changes);
         return true;
     }
 

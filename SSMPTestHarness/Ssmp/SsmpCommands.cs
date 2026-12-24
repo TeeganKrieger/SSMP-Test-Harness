@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Linq;
 using GlobalEnums;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Core;
@@ -52,7 +53,8 @@ internal sealed class SsmpCommands {
         d.Register("ssmp/connect",
             "Connect to an SSMP server. Args: address, port=26960, username, transport=Udp, path=ui|direct, " +
             "slot? (save slot to pick when SSMP shows its slot selection; 5..8 = hidden test slots, see README), newGame=false (the picked slot is empty: start a new game in it), wait=true, " +
-            "skipIfConnected=true. path=ui (default) runs SSMP's Connect-button handler (save folder gating included).",
+            "skipIfConnected=true. path=ui (default) runs SSMP's Connect-button handler (save folder gating included). With world-bound saves slot and newGame are ignored " +
+            "(the character is picked, see ssmp/world-pick and ssmp/world-wait).",
             Connect);
         d.Register("ssmp/host",
             "Host an SSMP server in this game and connect to it. Args: slot, username, port=26960, transport=Udp, " +
@@ -60,7 +62,8 @@ internal sealed class SsmpCommands {
             "Host-button handler and then picks the save slot in SSMP's slot selection; an EMPTY slot is refused unless newGame=true (then a new game " +
             "starts in it, like SSMP's own join with an empty slot: GameManager.profileID = slot, UIManager.StartNewGame) and a slot that holds a save " +
             "is refused with newGame=true (a new game would overwrite it); path=direct raises SSMP's " +
-            "host/connect events directly (the old path; also works in-game).",
+            "host/connect events directly (the old path; also works in-game). With world-bound saves (and fullSync not false) slot and newGame are ignored: " +
+            "SSMP picks world and character (ssmp/world-pick before, ssmp/world-wait after).",
             Host);
         d.Register("ssmp/disconnect",
             "Leave the session like SSMP's own return-to-menu path. Args: stopServer=true (also stop a hosted server).",
@@ -131,8 +134,13 @@ internal sealed class SsmpCommands {
         return slot switch { 1 => ui.slotOne, 2 => ui.slotTwo, 3 => ui.slotThree, 4 => ui.slotFour, _ => null };
     }
 
-    private IEnumerator WaitConnected(CommandRequest req) {
-        while (!req.Cancelled && !SafeConnected()) yield return null;
+    /// <summary>With world-bound saves a refusal ends the wait too: ssmp/world-wait then reports it with SSMP's message.</summary>
+    private IEnumerator WaitConnected(CommandRequest req, long? refusalSince = null) {
+        while (!req.Cancelled && !SafeConnected()) {
+            if (refusalSince is { } since && _plugin.Events.Since(since, 5000).Any(e =>
+                    (string?) e["name"] is "host_failed" or "world_client_refused" or "world_client_timeout" or "world_auto_refused")) yield break;
+            yield return null;
+        }
     }
 
     private IEnumerator OpenMenu(CommandRequest req) {
@@ -273,17 +281,21 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
+        // World-bound saves: no slot is picked. A server without full sync would still ask for one.
+        var worlds = Ssmp.WorldSaves && (req.Bool("fullSync") ?? true);
+        if (worlds) slot = null;
         if (slot.HasValue) HiddenSlots.RequireSlot(Ssmp, slot.Value);
+        var since = _plugin.Events.LastSeq;
         if (path == "ui") Ssmp.ConnectViaUi(address, port, username, transport);
         else if (path == "direct") Ssmp.Connect(address, port, username, transport);
         else throw new HarnessException("bad_args", "path must be 'ui' or 'direct'");
 
         if (!(req.Bool("wait") ?? true)) {
-            req.Result = new JObject { ["started"] = true, ["path"] = path };
+            req.Result = new JObject { ["started"] = true, ["path"] = path, ["lastEventSeqBefore"] = since };
             yield break;
         }
 
-        yield return WaitConnected(req);
+        yield return WaitConnected(req, worlds ? since : null);
 
         // Without full synchronisation SSMP shows its save slot selection after connecting; pick the slot if given.
         if (slot.HasValue && AtMainMenu()) {
@@ -292,6 +304,7 @@ internal sealed class SsmpCommands {
 
         var result = Ssmp.Status();
         result["path"] = path;
+        result["lastEventSeqBefore"] = since;
         req.Result = result;
     }
 
@@ -312,8 +325,15 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
-        if (slot.HasValue) HiddenSlots.RequireSlot(Ssmp, slot.Value);
         var fullSync = req.Bool("fullSync");
+        var worlds = Ssmp.WorldSaves && (fullSync ?? Ssmp.GetFullSync() ?? true);
+        if (worlds) {
+            slot = null;
+            if (path == "direct" && AtMainMenu()) throw new HarnessException("wrong_state", "With world-bound saves host from the main menu with path=ui");
+        }
+
+        if (slot.HasValue) HiddenSlots.RequireSlot(Ssmp, slot.Value);
+        var since = _plugin.Events.LastSeq;
         if (fullSync.HasValue) Ssmp.SetFullSync(fullSync.Value);
 
         // The UI path needs the main menu (SSMP refuses hosting from a single-player game).
@@ -324,9 +344,9 @@ internal sealed class SsmpCommands {
 
         switch (path) {
             case "ui":
-                if (!slot.HasValue) throw new HarnessException("bad_args", "path=ui needs 'slot'");
+                if (!slot.HasValue && !worlds) throw new HarnessException("bad_args", "path=ui needs 'slot'");
                 Ssmp.HostViaUi(port, username, transport);
-                yield return PickSlotWhenShown(req, slot.Value, 25f, newGame);
+                if (!worlds) yield return PickSlotWhenShown(req, slot!.Value, 25f, newGame);
                 break;
             case "direct":
                 if (AtMainMenu()) {
@@ -345,11 +365,12 @@ internal sealed class SsmpCommands {
         }
 
         if (req.Bool("wait") ?? true) {
-            yield return WaitConnected(req);
+            yield return WaitConnected(req, worlds ? since : null);
         }
 
         var result = Ssmp.Status();
         result["path"] = path;
+        result["lastEventSeqBefore"] = since;
         req.Result = result;
     }
 }

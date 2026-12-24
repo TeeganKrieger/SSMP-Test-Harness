@@ -96,9 +96,9 @@
     { "include": "to-main-menu.json", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
       "with": { "on": "${param.otherInstance}" } },
     { "include": "host.json", "if": { "left": "${param.save}", "value": "true" },
-      "with": { "on": "${param.on}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}", "port": "${param.port}", "fullSync": true, "importAnswer": "skip" } },
+      "with": { "on": "${param.on}", "slot": "${param.hostSlot}", "username": "${param.hostUsername}", "port": "${param.port}", "fullSync": true, "importAnswer": "skip", "world": "last", "character": "last" } },
     { "include": "join.json", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.otherInstance}", "op": "truthy" } ],
-      "with": { "on": "${param.otherInstance}", "address": "127.0.0.1", "port": "${param.port}", "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "skip" } },
+      "with": { "on": "${param.otherInstance}", "address": "127.0.0.1", "port": "${param.port}", "username": "${param.clientUsername}", "slot": "${param.clientSlot}", "importAnswer": "skip", "character": "last" } },
     // After the re-host/re-join the heroes are new: god mode again.
     { "do": "call", "on": "${param.on}", "command": "hero/godmode", "name": "${param.on}: god mode on after re-host", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.godAfter}", "op": "ne", "value": "false" } ], "args": { "on": true }, "optional": true },
     { "do": "call", "on": "${param.otherInstance}", "command": "hero/godmode", "name": "${param.otherInstance}: god mode on after re-join", "if": [ { "left": "${param.save}", "value": "true" }, { "left": "${param.godAfter}", "op": "ne", "value": "false" }, { "left": "${param.otherInstance}", "op": "truthy" } ], "args": { "on": true }, "optional": true }

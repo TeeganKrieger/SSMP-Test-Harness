@@ -9,10 +9,12 @@
   "description": "Join {instance} (save slot {slot}) into the running session of {hostInstance}; the players in it stay connected.",
   "multiInstance": true,
   "params": {
+    "character": "${character}",
     "host": "${hostInstance}", "client": "${clientInstance}", "third": "${instance}", "slot": "${slot}", "port": "${port}",
     "username": "${username}", "importAnswer": "${importAnswer}", "joinNewGame": "${joinNewGame}", "adoptStory": "${adoptStory}"
   },
   "vars": {
+    "character": "",
     "hostInstance": "pc-a", "clientInstance": "pc-a-2", "instance": "pc-a-5", "slot": 5, "port": 26960,
     "username": "", "importAnswer": "skip", "joinNewGame": false, "adoptStory": ""
   },
@@ -20,7 +22,7 @@
     { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}" } },
     // The players already in keep their names (listed first); only the new game is renamed when its name is taken or empty.
     { "do": "uniqueUsernames", "on": ["${param.host}", "${param.client}", "${param.third}"], "names": ["", "", "${param.username}"], "name": "unique SSMP username for ${param.third}" },
-    { "include": "join.json", "with": { "on": "${param.third}", "address": "127.0.0.1", "port": "${param.port}",
+    { "include": "join.json", "with": { "on": "${param.third}", "character": "${param.character}", "address": "127.0.0.1", "port": "${param.port}",
                                          "username": "${param.username}", "slot": "${param.slot}", "importAnswer": "${param.importAnswer}",
                                          "joinNewGame": "${param.joinNewGame}", "adoptStory": "${param.adoptStory}" } },
     { "include": "check-pair.json", "with": { "host": "${param.host}", "client": "${param.client}", "third": "${param.third}",
