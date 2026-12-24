@@ -891,6 +891,8 @@ Per boss, with `boss-restore` between the fights; options, resume (`--out` again
 `boss-start` and `boss-defeat-shared` flows with the vars of `gen-plan boss-matrix`. Every step is PASS, FAIL or NOT TESTED; NOT TESTED means the harness could not get there
 (no answer, no fight, no kill) and says nothing about the mod. `<out>/summary.md` and `summary.json`; per boss `steps.json` (with what was seen) and `flows.log`.
 
+Special cases, from runs on disk and not yet tried in game: a dialogue box after a win is pressed through (`jump`); a boss with `fsmBoss` in `bosses.json` (Father of the Flame: no health object) is read from its FSM, its damage step is NOT TESTED and only the scene host finishes it, by an FSM event; a scene with every gate off is entered by the data's gate; a player with no floor spot is set down where the other one stands (Nyleth's shaft).
+
 | step | what is looked at |
 |---|---|
 | start | both in the arena, living boss on both; a boss title FSM watched on both; forced when events had to be sent |

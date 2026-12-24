@@ -1870,6 +1870,7 @@
    "entityNameInRegistry": true,
    "inBossRegistry": true,
    "bossEntityName": "Wisp Pyre Effigy",
+   "fsmBoss": {"match": "Boss Scene/Wisp Pyre Effigy(\\(Clone\\))?$", "fsm": "Summon Control", "hpVar": "HP", "killEvent": "FINAL BREAK"},
    "defeatCriteria": null,
    "exactName": true,
    "summons": [],

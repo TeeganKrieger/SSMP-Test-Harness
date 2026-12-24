@@ -163,8 +163,17 @@ internal static class ArenaSelfTest {
         Check((int) r7["moved"]! >= 1 && r7["ok"]!.GetValue<bool>(), "step: floor nearest to the boss above the arena: looked for again from where heroes stand");
 
         var g2 = new Fake { NoFloor = true };
+        // nobody stands in the arena yet: there is no other player to be set down beside
+        g2.Pos["pc-a-2"] = (5, g2.Pos["pc-a-2"].y);
         var r2 = await Arena.Run(g2, ["pc-a", "pc-a-2"], "Phantom", "test", d, false, true, 0, 0, CancellationToken.None);
         Check(!r2["ok"]!.GetValue<bool>() && g2.Sets.Count == 0 && ((string?) r2["warnings"]![0]!).Contains("NO floor spot"), "step: no floor: warning, nobody moved");
+
+        // a shaft: no floor the probe knows; the second player is set down where the first stands
+        var shaft = new Fake { NoFloor = true };
+        shaft.Pos["pc-a-2"] = (55, shaft.Pos["pc-a-2"].y);
+        var r8 = await Arena.Run(shaft, ["pc-a-2", "pc-a"], "Phantom", "test", d, false, true, 0, 0, CancellationToken.None);
+        Check(r8["ok"]!.GetValue<bool>() && shaft.Sets.Count == 1 && shaft.Pos["pc-a"].x == 55 && r8["lines"]!.AsArray().Any(l => l!.ToString().Contains("stands")),
+            "step: no floor of its own: set down where the other player stands: " + r8["summary"]);
 
         var g3 = new Fake();
         g3.Scene["pc-a-2"] = "Bone_01";

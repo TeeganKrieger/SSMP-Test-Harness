@@ -196,6 +196,12 @@ internal static class FightSelfTest {
               SceneGates.Choose(tut, "right1", new HashSet<string> { "right1", "door1", "top1" }) == null && SceneGates.Choose([], "left1", new HashSet<string> { "left1" }) == null,
             "gates: a failed load is never repeated with the same gate");
         Check(SceneGates.Choose(tut, "top1", none, new HashSet<string> { "right1" }) == "right1", "gates: a side gate without floor is still before a top gate");
+        var island = new[] { "door_memoryEnd", "bot_sub", "door_arrive" }.Select(n => new SceneGates.Gate(n, 0, 0, true, true)).ToList();
+        Check(SceneGates.Choose(island, "door_memoryEnd", none) == "door_memoryEnd" && SceneGates.Choose(island, "door_memoryEnd", new HashSet<string> { "door_memoryEnd" }) == null &&
+              SceneGates.Choose(island, "left1", none) == null, "gates: a scene with every gate off is entered by the data's one");
+        var flame = new FightBatch.BossPlan(RoomDiff.AllBosses().First(b => (string?) b["id"] == "fatheroftheflame"), "a", "b", "a", new());
+        Check(flame.Fsm is { Fsm: "Summon Control", HpVar: "HP", KillEvent: "FINAL BREAK" } && System.Text.RegularExpressions.Regex.IsMatch("Boss Scene/Wisp Pyre Effigy(Clone)", flame.Fsm.Match),
+            "fight: a boss without a health object is read and finished by its FSM");
         // Memory_Ant_Queen (kit 37): the wake door reads inactive after the first load and is the only way in
         var memory = new List<SceneGates.Gate> { new("door_wakeInMemory", 50, 10, true, true) };
         Check(SceneGates.Choose(memory, "door_wakeInMemory", none) == "door_wakeInMemory" && SceneGates.Choose(memory, "door_wakeInMemory", new HashSet<string> { "door_wakeInMemory" }) == null,

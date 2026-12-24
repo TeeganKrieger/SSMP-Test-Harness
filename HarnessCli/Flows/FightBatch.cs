@@ -35,6 +35,8 @@ internal static class FightBatch {
     internal static List<(JsonObject boss, string? skip)> Select(List<JsonObject> known, string list, HashSet<string> slow) =>
         LateBatch.Select(known, list, slow).Select(x => (x.boss, x.skip ?? (list == "all" ? Softlocks.GetValueOrDefault(x.boss["id"]!.ToString()) : null))).ToList();
 
+    internal sealed record FsmBoss(string Match, string Fsm, string HpVar, string KillEvent);
+
     internal sealed class Row : IBatchRow {
         public string Boss { get; set; } = "";
         public string Result { get; set; } = "";
@@ -148,6 +150,8 @@ internal static class FightBatch {
         public string Scene { get; }
         public string Gate { get; }
         public Arena.Data ArenaData { get; }
+        /// <summary>Set for a boss without a health object (bosses.json "fsmBoss").</summary>
+        public FsmBoss? Fsm { get; }
         public bool ArenaRef { get; }
         public string BossName { get; }
         public string Flag { get; }
@@ -165,6 +169,7 @@ internal static class FightBatch {
             ArenaData = new Arena.Data(D("arenaMinX"), D("arenaMaxX"), D("arenaX"), D("arenaY"));
             ArenaRef = b["arenaRef"]?.ToString() == "arena";
             BossName = b["bossEntityName"]!.ToString();
+            if (b["fsmBoss"] is JsonObject f) Fsm = new FsmBoss(f["match"]!.ToString(), f["fsm"]!.ToString(), f["hpVar"]!.ToString(), f["killEvent"]!.ToString());
             Flag = (b["defeatedFlags"] as JsonArray)?.FirstOrDefault()?.ToString() ?? "";
             Rewards = (b["rewardFlags"] as JsonArray ?? []).Select(x => x?.ToString() ?? "").Where(x => x.Length > 0).ToList();
             if (b["defeatCriteria"]?["controlState"]?.ToString() is { Length: > 0 } one) EndStates.Add(one);
@@ -272,7 +277,7 @@ internal static class FightBatch {
             var controllable = (bool?) hero?["acceptingInput"] == true && (bool?) hero?["controlRelinquished"] != true && (bool?) hero?["transitioning"] != true;
             var side = new Side(inst, (string?) st["game"]?["scene"] ?? "?", playing, controllable, (bool?) hero?["dead"] == true || Hx.Num(hero?["health"]) is <= 0, x, y,
                 (bool?) st["ssmp"]?["isSceneHost"] == true, (bool?) st["game"]?["fader"]?["hudVisible"] != false && (Hx.Num(st["game"]?["fader"]?["alpha"]) ?? 0) < 0.9, inView,
-                ReadBoss(entities, p.BossName, p.EndStates));
+                p.Fsm is { } fsm ? await FsmLook(inst, fsm) : ReadBoss(entities, p.BossName, p.EndStates));
             if (inView == true) _displaced.Remove(inst);
             return side with { Displaced = _displaced.Contains(inst) };
         }
@@ -503,6 +508,33 @@ internal static class FightBatch {
             await InArena();
         }
 
+        /// <summary>Presses jump while this game shows a dialogue box. True: there was one.</summary>
+        private async Task<bool> PressTalk(string inst) {
+            var pressed = 0;
+            while (pressed < 30) {
+                var r = await Hx.Call(backend, inst, "reflect/get", new JsonObject { ["type"] = "DialogueBox", ["member"] = "_instance.isDialogueRunning" }, 5000);
+                if (!Hx.Ok(r) || !string.Equals(Hx.R(r)?["value"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase)) break;
+                await Hx.Call(backend, inst, "input", new JsonObject { ["timeline"] = new JsonArray(new JsonObject { ["action"] = "jump", ["pressMs"] = 100 }) }, 5000);
+                pressed++;
+                await Sleep(0.7);
+            }
+
+            if (pressed > 0) Note($"{inst}: pressed through a dialogue box ({pressed} press(es))");
+            return pressed > 0;
+        }
+
+        /// <summary>A boss without a health object, read from its FSM: there while the object is on, alive until the game's defeat flag is set.</summary>
+        private async Task<Boss> FsmLook(string inst, FsmBoss fsm) {
+            var r = await Hx.Call(backend, inst, "fsm/vars", new JsonObject { ["match"] = fsm.Match, ["fsm"] = fsm.Fsm, ["includeInactive"] = false }, 15000);
+            var found = Hx.Ok(r) ? (Hx.R(r)?["fsms"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault() : null;
+            if (found == null) return Boss.None;
+            var hp = (int) (Hx.Num(found["ints"]?[fsm.HpVar]) ?? Hx.Num(found["floats"]?[fsm.HpVar]) ?? 0);
+            var path = (string?) found["path"] ?? "";
+            var go = await Hx.Call(backend, inst, "go/find", new JsonObject { ["contains"] = path.Split('/')[^1], ["includeInactive"] = false }, 15000);
+            var at = (Hx.Ok(go) ? Hx.R(go)?["matches"] as JsonArray : null)?.OfType<JsonObject>().FirstOrDefault(m => (string?) m["path"] == path)?["position"];
+            return new Boss(true, await FlagOf(inst, p.Flag) != true, hp, 0, Hx.Num(at?["x"]) ?? 0, Hx.Num(at?["y"]) ?? 0, (string?) found["activeState"] ?? "", null, 1, false);
+        }
+
         public async Task<Dictionary<string, Step>> Run() {
             Directory.CreateDirectory(dir);
             await Step("start", async () => {
@@ -552,7 +584,9 @@ internal static class FightBatch {
                 return _steps;
             }
 
-            await Step("damage", async () => Both(await Hits(p.Host), await Hits(p.Client)));
+            await Step("damage", async () => p.Fsm != null
+                ? Skip("the boss has no health object (its health is in FSM variables, the parts to hit are its own): entities/damage cannot hit it")
+                : Both(await Hits(p.Host), await Hits(p.Client)));
             await Step("death", async () => Both(await Guarded(() => Death(p.Client, p.Host)), await Guarded(() => Death(p.Host, p.Client))));
             await Step("takeover", Takeover);
             await Step("killhost", () => Kill("host"));
@@ -853,18 +887,33 @@ internal static class FightBatch {
             await God(p.Client, true);
             await LookBoth($"before the kill by {killer}");
             var shut = (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToHashSet();
-            var (vars, timeout) = p.Kill(who);
-            var (result, log) = await Flow("boss-defeat-shared", vars, timeout);
-            // the flow's own arena step moves heroes too
-            _displaced.UnionWith(FightRules.MovedInHeight(log));
-            var failure = log.Split('\n').FirstOrDefault(l => l.Contains("FAIL", StringComparison.Ordinal))?.Trim() ?? "";
-            Note($"boss-defeat-shared ({who}): {result} {failure}");
+            var failure = "";
+            if (p.Fsm is { } fsm) {
+                // no health object to hit: the boss's own FSM is told that it has lost, which only the scene host's game acts on
+                var (host, _) = await LookBoth("before the kill event");
+                if ((who == "host") != host.SceneHost) return Skip($"the boss has no health object: only the scene host's game can finish it (by the FSM event {fsm.KillEvent}), {killer} is not it");
+                var sent = await Ask(killer, "fsm/send", new JsonObject { ["match"] = fsm.Match, ["fsm"] = fsm.Fsm, ["event"] = fsm.KillEvent });
+                Note($"kill by the FSM event {fsm.KillEvent} on {killer}: {Hx.Trunc(sent.ToJsonString(), 200)}");
+            } else {
+                var (vars, timeout) = p.Kill(who);
+                var (result, log) = await Flow("boss-defeat-shared", vars, timeout);
+                // the flow's own arena step moves heroes too
+                _displaced.UnionWith(FightRules.MovedInHeight(log));
+                failure = log.Split('\n').FirstOrDefault(l => l.Contains("FAIL", StringComparison.Ordinal))?.Trim() ?? "";
+                Note($"boss-defeat-shared ({who}): {result} {failure}");
+            }
             // death animations and the end of the fight take a while
             Side h, c;
             var until = DateTime.UtcNow.AddSeconds(40);
+            var talks = 0;
             do {
                 await Sleep(4);
                 (h, c) = await LookBoth("after the kill");
+                // a story box after the win holds its player until the lines are pressed through
+                var pressed = false;
+                foreach (var side in new[] { h, c })
+                    if (!side.Controllable && !side.Dead) pressed |= await PressTalk(side.Name);
+                if (pressed && talks++ < 4) until = DateTime.UtcNow.AddSeconds(20);
             } while (DateTime.UtcNow < until && !(h.Controllable && c.Controllable && !h.Boss.Alive && !c.Boss.Alive));
 
             var still = await FightRules.StillShut(async () => (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToList(), shut, seconds => Sleep(seconds));
