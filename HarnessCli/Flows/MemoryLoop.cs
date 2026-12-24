@@ -170,6 +170,22 @@ internal static class MemoryLoop {
     internal static bool RisesEveryRound(IReadOnlyList<double> values) =>
         values.Count >= 3 && Enumerable.Range(2, values.Count - 2).All(i => values[i] > values[i - 1]);
 
+    /// <summary>The mesh groups that grew since the first round, those that rise every round first. A group missing in a reading was not among the most frequent.</summary>
+    private static void MeshTable(StringBuilder s, List<JsonNode> list) {
+        var readings = list.Select(m => (m["top"]?["Mesh"] as JsonArray ?? []).ToDictionary(x => ((string?) x!["name"] ?? "", (string?) x!["hideFlags"] ?? ""), x => x!)).ToList();
+        if (readings.Count < 3) return;
+        var rows = readings[^1].Select(last => {
+                var values = readings.Select(r => r.TryGetValue(last.Key, out var x) ? Hx.Num(x["count"]) : null).ToList();
+                var known = values.Skip(1).All(v => v != null);
+                return (last.Key, Now: last.Value, values, rises: known && RisesEveryRound(values.Select(v => v ?? 0).ToList()));
+            }).Where(r => r.values[1] is not { } first || r.values[^1] > first)
+            .OrderByDescending(r => r.rises).ThenByDescending(r => r.values[^1] - (r.values[1] ?? 0)).Take(20).ToList();
+        if (rows.Count == 0) return;
+        s.Append($"\nMeshes that grew ('-': not among the most frequent then; vertices, orphans: at the end)\n\n| mesh | hideFlags | vertices | {string.Join(" | ", list.Select((_, i) => i == 0 ? "start" : "r" + i))} | orphans | rises every round |\n|{string.Concat(Enumerable.Repeat("---|", list.Count + 5))}\n");
+        foreach (var r in rows)
+            s.Append($"| {Hx.Md(r.Key.Item1)} | {r.Key.Item2} | {r.Now["vertices"]} | {string.Join(" | ", r.values.Select(v => v is { } n ? Hx.F(n) : "-"))} | {r.Now["orphans"]} | {(r.rises ? "YES" : "")} |\n");
+    }
+
     internal static string Summary(Options o, Dictionary<string, List<JsonNode>> readings, List<string> notes) {
         var s = new StringBuilder($"# Memory over {o.Rounds} round(s)\n\nRooms: {string.Join(", ", o.Rooms)}. Read in {o.Fixed} after a collection; 'start' is before the first round.\n");
         foreach (var (inst, list) in readings) {
@@ -193,6 +209,7 @@ internal static class MemoryLoop {
                 s.Append($"| {r.name} | {string.Join(" | ", r.values.Select(v => Show(v, r.bytes)))} | {per} | {(r.rises ? "YES" : "")} |\n");
             }
 
+            MeshTable(s, list);
             if (list.Count < 3) continue;
             foreach (var kind in new[] { "GameObject", "Material" }) {
                 Dictionary<string, double> Names(JsonNode m) => (m["top"]?[kind] as JsonArray ?? []).ToDictionary(x => (string?) x!["name"] ?? "", x => Hx.Num(x!["count"]) ?? 0);

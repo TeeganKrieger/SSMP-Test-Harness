@@ -869,6 +869,16 @@ While it runs, save writes are blocked (`save/block`) and god mode is on; rooms,
 `save/block on=false` and `hero/godmode on=false`. No boss is started (`noRecipes`). The harness has no switch for its event buffer (20000 events at most, config
 `Events.EventBufferSize`); its count and text size are in the table.
 
+**Meshes.** `perf/memory` also gives the most frequent mesh name/`hideFlags` groups (nameless ones also by vertex count and bounds size) and the orphans: meshes held by no loaded `MeshFilter`, `MeshCollider`, `SkinnedMeshRenderer`, tk2d sprite or TextMeshPro text. `memory-loop` lists the groups that grew, those rising every round first. A mesh survives `UnloadUnusedAssets` without a holder only with `DontSave` / `HideAndDontSave` in its flags.
+
+**Candidates for the mesh growth of kit 38 (+140 a round on a host, also alone; unconfirmed, from reading code).** The pattern to look for: a mesh made on an object that never woke up gets no `OnDestroy`. Line numbers: game 1.1.33502 decompiled, mod at c0faf00.
+- Candidate: `TMProOld/TextMeshPro.cs:201-211` and `TMP_SubMesh.cs:193-200`: the getter makes a `HideAndDontSave` mesh on first use; `OnDestroy` (`TextMeshPro.cs:572`) is its only release.
+- Candidate: tk2d (`TeamCherry.TK2D.dll`, only stripped here, not read): `tk2dSprite.Build` / `tk2dTextMesh` on a never-woken sprite, if it behaves as the public tk2d (a `DontSave` mesh, released in `OnDestroy`).
+- Candidate (mod, per room, also alone): `Game/Client/Entity/Entity.cs:266` clones every enemy; a clone of a switched-off enemy never wakes, so anything that builds its sprite or text later leaves a mesh. `EntityManager.cs:622` and `EnemyDeathEffectsAccess.cs:148` pre-instantiate corpses in each room (switched off).
+- Candidate (mod, connected only): `Entity/Action/EntityFsmActions.Misc.cs:206` `ForceBuild()` on `GetComponentsInChildren(true)`, switched-off sprites included; `EntityFsmActions.Visual.cs:785,811` set `sprite.color` on whatever the target is.
+- Candidate (game, only its rooms): `CogCylinderPuzzleCog.cs:102` and `HutongGames.PlayMaker.Actions/GetVertexCount.cs:55` read `MeshFilter.mesh`, which copies.
+- Unlikely: `PlayerManager.cs:535` (`meshFilter.mesh`) runs once per pooled player container, not per room; `GrassSprite.cs:58` and `WaterPhysics.cs:161` release their meshes.
+
 ## Fights step by step (`harness fight-batch`) and the ledger
 
 ```

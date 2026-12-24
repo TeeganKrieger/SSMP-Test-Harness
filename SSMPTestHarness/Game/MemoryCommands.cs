@@ -31,6 +31,8 @@ internal sealed class MemoryCommands {
         "Memory that is really held. Args: collect=true (GC.Collect and Resources.UnloadUnusedAssets first: the game HITCHES for up to a few seconds; " +
         "false: as it is). Returns bytes (managed, monoUsed, monoHeap, unityAllocated, unityReserved), counts of loaded objects (FindObjectsOfTypeAll: " +
         "assets and inactive included), textureBytes, for GameObject and Material the 15 most frequent names and how many are in DontDestroyOnLoad, " +
+        "for Mesh the most frequent name/hideFlags groups (nameless ones also by vertex count and bounds size) with vertex counts and orphans (held by " +
+        "no loaded MeshFilter, MeshCollider, SkinnedMeshRenderer, tk2d sprite or TextMeshPro text), " +
         "and the sizes of the harness's own buffers.",
         new MemoryCommands(plugin, d).Read);
 
@@ -73,7 +75,11 @@ internal sealed class MemoryCommands {
 
         var textures = Resources.FindObjectsOfTypeAll<Texture2D>();
         counts["Texture2D"] = textures.Length;
-        counts["Mesh"] = Resources.FindObjectsOfTypeAll<Mesh>().Length;
+        var meshes = Resources.FindObjectsOfTypeAll<Mesh>();
+        counts["Mesh"] = meshes.Length;
+        var held = HeldMeshes();
+        counts["Mesh orphans"] = meshes.Count(m => !held.Contains(m.GetInstanceID()));
+        top["Mesh"] = TopMeshes(meshes, held);
         counts["AudioClip"] = Resources.FindObjectsOfTypeAll<AudioClip>().Length;
         counts["Sprite"] = Resources.FindObjectsOfTypeAll<Sprite>().Length;
         counts["tk2dSpriteCollectionData"] = Resources.FindObjectsOfTypeAll<tk2dSpriteCollectionData>().Length;
@@ -93,6 +99,67 @@ internal sealed class MemoryCommands {
             ["buffers"] = Buffers(),
             ["tookMs"] = clock.ElapsedMilliseconds
         };
+    }
+
+    private const int TopMeshGroups = 40;
+    private static readonly Dictionary<Type, FieldInfo[]> MeshFields = new();
+
+    /// <summary>
+    /// Instance ids of the meshes something loaded (inactive included) holds. Script components are read by their fields, never by a "mesh" property:
+    /// TextMeshPro's makes a new mesh when it has none.
+    /// </summary>
+    private static HashSet<int> HeldMeshes() {
+        var held = new HashSet<int>();
+        void Add(Mesh? m) {
+            if (m != null) held.Add(m.GetInstanceID());
+        }
+
+        foreach (var f in Resources.FindObjectsOfTypeAll<MeshFilter>()) Add(f.sharedMesh);
+        foreach (var c in Resources.FindObjectsOfTypeAll<MeshCollider>()) Add(c.sharedMesh);
+        foreach (var r in Resources.FindObjectsOfTypeAll<SkinnedMeshRenderer>()) Add(r.sharedMesh);
+        foreach (var script in Resources.FindObjectsOfTypeAll<MonoBehaviour>()) {
+            if (script == null) continue;
+            var type = script.GetType();
+            if (!MeshFields.TryGetValue(type, out var fields)) MeshFields[type] = fields = MeshHolderFields(type);
+            foreach (var field in fields) Add(field.GetValue(script) as Mesh);
+        }
+
+        return held;
+    }
+
+    private static FieldInfo[] MeshHolderFields(Type type) {
+        var fields = new List<FieldInfo>();
+        var holder = false;
+        for (var t = type; t != null && t != typeof(MonoBehaviour); t = t.BaseType) {
+            holder |= t.Name is "tk2dBaseSprite" or "tk2dTextMesh" or "TMP_Text" or "TMP_SubMesh" or "TMP_SubMeshUI";
+            fields.AddRange(t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Where(f => typeof(Mesh).IsAssignableFrom(f.FieldType)));
+        }
+
+        return holder ? fields.ToArray() : Array.Empty<FieldInfo>();
+    }
+
+    private static JArray TopMeshes(Mesh[] meshes, HashSet<int> held) {
+        var all = meshes.Select(m => {
+            var name = ObjectNames.WithoutSuffix(m.name);
+            var size = m.bounds.size;
+            return new {
+                Name = name.Length > 0 ? name : "(nameless)", Detail = name.Length > 0 ? "" : $"{m.vertexCount} vertices {size.x:0.#}x{size.y:0.#}x{size.z:0.#}",
+                m.vertexCount, Flags = m.hideFlags.ToString(), Orphan = !held.Contains(m.GetInstanceID())
+            };
+        }).ToList();
+        // every name as a whole, and the nameless ones once more by shape; the most frequent and those with the most orphans
+        var groups = all.GroupBy(m => (m.Name, m.Flags)).Select(g => (g.Key.Name, g.Key.Flags, Items: g.ToList()))
+            .Concat(all.Where(m => m.Detail.Length > 0).GroupBy(m => (m.Detail, m.Flags)).Select(g => (Name: "(nameless) " + g.Key.Detail, g.Key.Flags, Items: g.ToList())))
+            .ToList();
+        return new JArray(groups.OrderByDescending(g => g.Items.Count).Take(TopMeshGroups)
+            .Union(groups.OrderByDescending(g => g.Items.Count(m => m.Orphan)).Take(TopNames))
+            .Select(g => (JToken) new JObject {
+                ["name"] = g.Name, ["hideFlags"] = g.Flags, ["count"] = g.Items.Count, ["orphans"] = g.Items.Count(m => m.Orphan),
+                ["vertices"] = g.Items.Min(m => m.vertexCount) == g.Items.Max(m => m.vertexCount)
+                    ? g.Items[0].vertexCount.ToString()
+                    : $"{g.Items.Min(m => m.vertexCount)}..{g.Items.Max(m => m.vertexCount)}"
+            }));
     }
 
     private static void Collect() {

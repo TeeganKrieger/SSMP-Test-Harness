@@ -35,6 +35,8 @@ internal static class MemoryLoopSelfTest {
                   games.Loads.Count(l => l == "a Room_2 right1") == 3 && games.Loads.IndexOf("a Room_1 left1") < games.Loads.IndexOf("b Room_1 left1"),
                 "memory: host enters first; rooms, god mode and saving are put back");
 
+            Check(summary.Contains("| (nameless) | DontSave | 4..8 | 5 | 6 | 7 | 8 |") && summary.Contains("| 3 | YES |"), "memory: mesh names that rise every round have their own table");
+
             var refusing = new Fake { RefuseBlock = "b" };
             var code2 = MemoryLoop.Run(refusing, o with { Dir = dir + "-2" }, CancellationToken.None, new StringWriter()).GetAwaiter().GetResult();
             Check(code2 == 2 && refusing.Loads.Count == 0 && !refusing.Blocked["a"], "memory: a game that cannot block saving is not moved, the other is unblocked");
@@ -73,7 +75,10 @@ internal static class MemoryLoopSelfTest {
                     var n = 100 + 10 * _reads[i]++;
                     result = new JsonObject {
                         ["bytes"] = new JsonObject { ["managed"] = 1048576 * n }, ["counts"] = new JsonObject { ["GameObject"] = n, ["Mesh"] = 5 },
-                        ["top"] = new JsonObject { ["GameObject"] = new JsonArray(new JsonObject { ["name"] = "Fly", ["count"] = n }) }
+                        ["top"] = new JsonObject {
+                            ["GameObject"] = new JsonArray(new JsonObject { ["name"] = "Fly", ["count"] = n }),
+                            ["Mesh"] = new JsonArray(new JsonObject { ["name"] = "(nameless)", ["hideFlags"] = "DontSave", ["count"] = 3 + _reads[i] + 1, ["orphans"] = 3, ["vertices"] = "4..8" })
+                        }
                     };
                     break;
             }
