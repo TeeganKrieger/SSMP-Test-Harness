@@ -1,0 +1,23 @@
+// World-bound saves: make a world snapshot out of save slots of the old multiplayer folder. The slot files are only read.
+//   harness flow world-convert --var instance=pc-a --var name=NAME --var hostSlot=N [--var guestSlot=M (0 = no guest)] [--var hostCharacter=Host]
+//   [--var guestCharacter=Guest] [--var snapshot=NAME (default: name)] [--var replace=true (a world of that name in the 'convert' folder and a snapshot of that name are moved aside)]
+// main menu -> copy the whole multiplayer folder aside -> convert into ssmp/instances/convert (mod's WorldConvert, checked by world_converted) -> world snapshot.
+// Afterwards any instance takes it with world/restore (same world ID) or world/copy fromSnapshot=NAME to=NEWNAME (new ID, one per pair).
+{
+  "name": "world-convert",
+  "description": "Convert old multiplayer slots into a world snapshot (main menu; slots only read).",
+  "params": { "on": "${instance}", "name": "${name}", "hostSlot": "${hostSlot}", "guestSlot": "${guestSlot}", "hostCharacter": "${hostCharacter}", "guestCharacter": "${guestCharacter}", "snapshot": "${snapshot}", "replace": "${replace}" },
+  "vars": { "instance": "pc-a", "name": "", "hostSlot": 0, "guestSlot": 0, "hostCharacter": "Host", "guestCharacter": "Guest", "snapshot": "", "replace": false },
+  "steps": [
+    { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
+    { "do": "call", "on": "${param.on}", "command": "world/copy-multiplayer-folder", "name": "copy the multiplayer folder aside",
+      "args": { "name": "before-convert" }, "timeoutMs": 300000, "saveAs": "aside" },
+    { "do": "call", "on": "${param.on}", "command": "world/convert", "name": "convert slots ${param.hostSlot}/${param.guestSlot} to world '${param.name}'",
+      "args": { "folder": "convert", "name": "${param.name}", "hostSlot": "${param.hostSlot}", "hostCharacter": "${param.hostCharacter}", "guestSlot": "${param.guestSlot}",
+                "guestCharacter": "${param.guestCharacter}", "replace": "${param.replace}" }, "timeoutMs": 120000, "saveAs": "converted" },
+    { "do": "set", "saveAs": "snap", "value": { "n": "${param.snapshot}" }, "if": "${param.snapshot}" },
+    { "do": "set", "saveAs": "snap", "value": { "n": "${param.name}" }, "if": { "left": "${param.snapshot}", "op": "falsy" } },
+    { "do": "call", "on": "${param.on}", "command": "world/snapshot", "name": "world snapshot",
+      "args": { "folder": "convert", "world": "${converted.result.folder}", "name": "${snap.n}", "replace": "${param.replace}" }, "timeoutMs": 120000 }
+  ]
+}

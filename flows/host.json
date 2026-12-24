@@ -8,18 +8,25 @@
   "params": {
     "on": "game", "slot": "${slot}", "username": "${username}", "port": "${port}", "fullSync": "${fullSync}",
     "importAnswer": "${importAnswer}", "newGame": "${newGame}", "skipCutscene": "${skipCutscene}", "cutsceneTimeoutMs": "${cutsceneTimeoutMs}",
-    "bind": "${bind}"
+    "bind": "${bind}", "world": "${world}", "character": "${character}"
   },
-  "vars": { "slot": 1, "username": "", "port": 26960, "fullSync": null, "importAnswer": "skip", "newGame": false, "skipCutscene": true, "cutsceneTimeoutMs": 900000, "bind": "auto" },
+  "vars": { "slot": 1, "username": "", "port": 26960, "fullSync": null, "importAnswer": "skip", "newGame": false, "skipCutscene": true, "cutsceneTimeoutMs": 900000, "bind": "auto", "world": "", "character": "" },
   "steps": [
     { "include": "to-main-menu.json", "with": { "on": "${param.on}" } },
     { "include": "open-multiplayer.json", "with": { "on": "${param.on}", "importAnswer": "${param.importAnswer}" } },
     { "include": "assert-saves-multiplayer.json", "with": { "on": "${param.on}" } },
-    { "do": "call", "on": "${param.on}", "command": "ssmp/host", "name": "${param.on}: host SSMP on slot ${param.slot}",
+    // World-bound saves (a mod that has them): which world and character, without the menus; an own folder of worlds per instance. result.worlds=false on older mods.
+    { "do": "call", "on": "${param.on}", "command": "ssmp/world-pick", "optional": true, "name": "${param.on}: world '${param.world}' and character '${param.character}'",
+      "args": { "world": "${param.world}", "character": "${param.character}" }, "saveAs": "${param._}wp" },
+    { "do": "call", "on": "${param.on}", "command": "ssmp/host", "name": "${param.on}: host SSMP", "saveAs": "${param._}hosted",
       "args": {
         "path": "ui", "slot": "${param.slot}", "username": "${param.username}", "port": "${param.port}",
         "fullSync": "${param.fullSync}", "newGame": "${param.newGame}", "wait": true
       }, "timeoutMs": 120000 },
+    // Fails with SSMP's own message on a refusal or timeout; clears the names again.
+    { "do": "call", "on": "${param.on}", "command": "ssmp/world-wait", "name": "${param.on}: character of the world loaded",
+      "if": { "path": "${param._}wp.result.worlds", "value": true },
+      "args": { "since": "${${param._}hosted.result.lastEventSeqBefore}", "timeoutMs": 90000 }, "timeoutMs": 100000 },
     { "do": "waitFor", "on": "${param.on}", "command": "ssmp/status", "name": "${param.on}: connected and hosting",
       "until": [ { "path": "result.connected", "value": true }, { "path": "result.hostingServer", "value": true } ],
       "timeoutMs": 120000, "intervalMs": 1000 },

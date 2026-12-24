@@ -495,7 +495,14 @@ public static class Program {
             return await Flows.SaveAlert.Ack(backend, reason, Console.Out);
         }
 
-        if (what != "backups") throw new UsageException("saves status | ack --reason \"...\" | backups [instance]");
+        if (what == "expect-export") {
+            var why = a.Option("reason");
+            if (string.IsNullOrWhiteSpace(why) || !int.TryParse(a.Option("slot"), out var slot)) throw new UsageException("saves expect-export --slot N --reason \"...\" [--minutes 15] [--allow-occupied]");
+            await using var one = await Backend(a, allowInProcess: false);
+            return await Flows.SaveExpect.Expect(one, slot, double.TryParse(a.Option("minutes"), out var m) ? m : 15, a.Flag("allow-occupied"), why, a.Option("instance"), Console.Out);
+        }
+
+        if (what != "backups") throw new UsageException("saves status | ack --reason \"...\" | expect-export --slot N --reason \"...\" | backups [instance]");
         await using var games = await Backend(a, allowInProcess: false);
         var all = (await games.Instances()).OfType<System.Text.Json.Nodes.JsonObject>().ToList();
         var targets = a.Positional.Count > 1
@@ -755,6 +762,7 @@ public static class Program {
 
     /// <summary>Runs one flow as a scenario whose only step includes it; role "game" is the target instance.</summary>
     private static async Task<int> Flow(Args a) {
+        Flows.FlowGuard.CheckOptions(a);
         if (a.Positional.Count != 1) throw new UsageException("flow needs exactly one flow name");
         var name = a.Positional[0];
         var path = FlowPath(name);
@@ -777,6 +785,7 @@ public static class Program {
 
         var flowObj = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson) as JsonObject;
         var multi = (bool?) flowObj?["multiInstance"] == true;
+        await Flows.FlowGuard.Require(backend, flowObj!, a);
         if ((string?) flowObj?["builtin"] is { } builtin) return await RunBuiltinFlow(builtin, flowObj!, flowName, backend, instances, a, multi);
         if (instances["game"] == null && !multi) {
             var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
@@ -1365,4 +1374,5 @@ public sealed class Args {
     public string? Option(string key) => _options.LastOrDefault(o => o.key == key).value;
     public IEnumerable<string> Options(string key) => _options.Where(o => o.key == key && o.value != null).Select(o => o.value!);
     public bool Flag(string key) => _options.Any(o => o.key == key);
+    public IEnumerable<string> OptionNames => _options.Select(o => o.key);
 }
