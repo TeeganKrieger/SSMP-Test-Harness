@@ -334,6 +334,17 @@ internal sealed class SsmpBridge {
         InvokeMethod(ui, m, address, port, username, t, null);
     }
 
+    /// <summary>The text under the multiplayer menu's buttons (why a connect failed), null when there is none.</summary>
+    public string? ConnectFeedback() {
+        try {
+            var text = Get(Get(RequireUiManager(), "_connectInterface"), "_feedbackText");
+            var value = text?.GetType().GetProperty("text")?.GetValue(text) as string;
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        } catch (Exception) {
+            return null;
+        }
+    }
+
     /// <summary>The username in this instance's SSMP settings (ModSettings.Username), null if unavailable.</summary>
     public string? SettingsUsername() {
         try {

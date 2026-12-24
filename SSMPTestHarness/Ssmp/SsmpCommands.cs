@@ -51,7 +51,8 @@ internal sealed class SsmpCommands {
             "Leave SSMP's multiplayer menu like pressing Pause in it (switches back to the default save folder).",
             CloseMenu);
         d.Register("ssmp/connect",
-            "Connect to an SSMP server. Args: address, port=26960, username, transport=Udp, path=ui|direct, " +
+            "Connect to an SSMP server. Fails at once with connect_failed (reason, client and server version) when it is refused or times out. " +
+            "Needs the stable multiplayer save folder (ssmp/open-menu first, else default_saves_protected). Args: address, port=26960, username, transport=Udp, path=ui|direct, " +
             "slot? (save slot to pick when SSMP shows its slot selection; 5..8 = hidden test slots, see README), newGame=false (the picked slot is empty: start a new game in it), wait=true, " +
             "skipIfConnected=true. path=ui (default) runs SSMP's Connect-button handler (save folder gating included). With world-bound saves slot and newGame are ignored " +
             "(the character is picked, see ssmp/world-pick and ssmp/world-wait).",
@@ -134,11 +135,35 @@ internal sealed class SsmpCommands {
         return slot switch { 1 => ui.slotOne, 2 => ui.slotTwo, 3 => ui.slotThree, 4 => ui.slotFour, _ => null };
     }
 
-    /// <summary>With world-bound saves a refusal ends the wait too: ssmp/world-wait then reports it with SSMP's message.</summary>
-    private IEnumerator WaitConnected(CommandRequest req, long? refusalSince = null) {
-        while (!req.Cancelled && !SafeConnected()) {
-            if (refusalSince is { } since && _plugin.Events.Since(since, 5000).Any(e =>
-                    (string?) e["name"] is "host_failed" or "world_client_refused" or "world_client_timeout" or "world_auto_refused")) yield break;
+    /// <summary>
+    /// Until connected. A refusal, a timeout or a failed host ends the wait at once with connect_failed and SSMP's reason. With world-bound saves a refusal
+    /// of the world or character ends it too: ssmp/world-wait then reports that one.
+    /// </summary>
+    private IEnumerator WaitConnected(CommandRequest req, long since, bool worlds) {
+        var failure = new ConnectFailure();
+        while (!req.Cancelled) {
+            foreach (var e in _plugin.Events.Since(since, 5000)) {
+                since = (long) e["seq"]!;
+                if ((string?) e["kind"] != "ssmp-test") continue;
+                var name = (string?) e["name"];
+                if (failure.Add(name, e["data"] as JObject)) {
+                    var (message, details) = failure.Describe(req.Command, Ssmp.InformationalVersion, Ssmp.ConnectFeedback());
+                    // Do not leave the world/character picks of this attempt behind
+                    if (worlds) {
+                        try {
+                            Ssmp.SetWorldPick(null, null, false, null);
+                        } catch (HarnessException) {
+                            // the failure is what counts
+                        }
+                    }
+
+                    throw new HarnessException("connect_failed", message, details);
+                }
+
+                if (worlds && name is "world_client_refused" or "world_client_timeout" or "world_auto_refused") yield break;
+            }
+
+            if (SafeConnected()) yield break;
             yield return null;
         }
     }
@@ -295,7 +320,7 @@ internal sealed class SsmpCommands {
             yield break;
         }
 
-        yield return WaitConnected(req, worlds ? since : null);
+        yield return WaitConnected(req, since, worlds);
 
         // Without full synchronisation SSMP shows its save slot selection after connecting; pick the slot if given.
         if (slot.HasValue && AtMainMenu()) {
@@ -365,7 +390,7 @@ internal sealed class SsmpCommands {
         }
 
         if (req.Bool("wait") ?? true) {
-            yield return WaitConnected(req, worlds ? since : null);
+            yield return WaitConnected(req, since, worlds);
         }
 
         var result = Ssmp.Status();

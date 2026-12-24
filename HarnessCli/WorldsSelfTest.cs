@@ -43,6 +43,7 @@ internal static class WorldsSelfTest {
         Guard();
         Export();
         FlowStart();
+        Connect();
         return _failures;
     }
 
@@ -148,6 +149,36 @@ internal static class WorldsSelfTest {
               FlowGuard.Refusal(true, false, busy, all, pair, new Dictionary<string, string> { ["hostInstance"] = "pc-a-3" }) != null &&
               FlowGuard.Refusal(true, false, busy, all, pair, pair) == null && FlowGuard.Refusal(true, false, busy, all, none, none) != null,
             "flow start: a multi-instance flow needs its games named while a game is in a session");
+    }
+
+    private static void Connect() {
+        static Newtonsoft.Json.Linq.JObject D(string json) => Newtonsoft.Json.Linq.JObject.Parse(json);
+
+        var taken = new ConnectFailure();
+        Check(!taken.Add("connect_rejected", D("{\"reason\":\"username_taken\",\"side\":\"client\"}")) &&
+              taken.Add("connect_failed", D("{\"reason\":\"UsernameTaken\"}")) &&
+              taken.Describe("ssmp/connect", "1.0+a", null).Message == "ssmp/connect failed: UsernameTaken (username already taken); client 1.0+a, server not reported",
+            "connect: username taken");
+
+        var version = new ConnectFailure();
+        version.Add("login_version_mismatch", D("{\"side\":\"client\",\"serverVersion\":\"2.0\",\"clientVersion\":\"1.0\"}"));
+        version.Add("connect_failed", D("{\"reason\":\"InvalidVersion\"}"));
+        var (text, details) = version.Describe("ssmp/connect", "1.0+a", "Version mismatch");
+        Check(text.Contains("client 1.0, server 2.0") && text.Contains("SSMP says: Version mismatch") && (string?) details["serverVersion"] == "2.0",
+            "connect: version mismatch with both versions");
+
+        var server = new ConnectFailure();
+        Check(!server.Add("connect_rejected", D("{\"reason\":\"username_taken\",\"side\":\"server\"}")) &&
+              !server.Add("login_version_mismatch", D("{\"side\":\"server\"}")) && !server.Add("save_swap_required", D("{\"ok\":true}")) && server.Reason == null,
+            "connect: a host refusing somebody else is no failure of its own");
+
+        var timeout = new ConnectFailure();
+        timeout.Add("connect_unanswered", null);
+        timeout.Add("connect_failed", D("{\"reason\":\"TimedOut\"}"));
+        var folder = new ConnectFailure();
+        Check(timeout.Describe("ssmp/connect", null, null).Message.Contains("never answered") &&
+              folder.Add("save_swap_required", D("{\"ok\":false,\"reason\":\"not_at_main_menu\"}")) && folder.Reason == "save_folder_not_at_main_menu",
+            "connect: timeout and a refusal before connecting");
     }
 
     private readonly record struct JObjectCount(int Files) {
