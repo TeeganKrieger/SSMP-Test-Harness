@@ -106,6 +106,8 @@ public static class Program {
           harness token [--regenerate]
               Print (creating if needed) the shared secret to put in the plugin config.
           harness launcher-token [--regenerate]
+          harness record-token [--regenerate] [--off]      (token for live upload of play test recordings; without it the daemon takes none)
+          harness playtest-merge FILE... [--out DIR] [--distance 3]   (one timeline from several players' recordings)
               Print (creating if needed) the SEPARATE secret of the PC launcher agent (pc/launcher.conf). Enables /agent/launcher/.
           harness pc status|start|stop|kill|restart <instance|all> [--pc ID] [--grace S] [--stagger S]
           harness pc deploy [KIT|latest] [--restart] [--pc ID] [--timeout S]   (stop all, install kit, start all, verify the plugins connect)
@@ -156,6 +158,8 @@ public static class Program {
                 "map" => await MapCommand(args),
                 "token" => TokenCommand(args),
                 "launcher-token" => LauncherTokenCommand(args),
+                "record-token" => RecordTokenCommand(args),
+                "playtest-merge" => PlayTestMerge.Command(args),
                 "pc" => await Flows.Pc.Command(args),
                 "session" => await Flows.Session.Command(args),
                 "gen-plan" => Flows.PlanGen.Command(args),
@@ -1246,6 +1250,18 @@ public static class Program {
         return 0;
     }
 
+    private static int RecordTokenCommand(Args a) {
+        if (a.Flag("off")) {
+            File.Delete(RecordIngest.TokenFile);
+            Console.WriteLine("live upload of play test recordings is off");
+            return 0;
+        }
+
+        Console.WriteLine(RecordIngest.CreateToken(a.Flag("regenerate")));
+        Console.Error.WriteLine($"(record-only token in {RecordIngest.TokenFile}; it allows uploading recordings and nothing else)");
+        return 0;
+    }
+
     private static int TokenCommand(Args a) {
         if (a.Flag("regenerate")) TokenStore.Regenerate();
         Console.WriteLine(TokenStore.Get(null));
@@ -1314,7 +1330,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "analyse", "stay", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "sound", "record-only", "no-image", "importance", "no-timing", "no-log"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "analyse", "stay", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "sound", "record-only", "no-image", "importance", "no-timing", "no-log", "off"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>

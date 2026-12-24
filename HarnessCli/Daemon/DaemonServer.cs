@@ -16,6 +16,9 @@ public sealed class DaemonServer : IAsyncDisposable {
     private static readonly TimeSpan MaxPoll = TimeSpan.FromSeconds(30);
 
     private readonly Hub _hub;
+
+    /// <summary>Upload of play test recordings (off until a record token exists).</summary>
+    public RecordIngest Record { get; set; }
     private readonly HttpListener _listener = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly Action<string> _log;
@@ -26,6 +29,7 @@ public sealed class DaemonServer : IAsyncDisposable {
     public DaemonServer(Hub hub, string listen, Action<string> log) {
         _hub = hub;
         _log = log;
+        Record = new RecordIngest(hub, RecordIngest.ReadToken, () => Path.Combine(HarnessCli.Program.ReportDir(), "playtest-live"));
         Prefix = $"http://{listen}/";
         _listener.Prefixes.Add(Prefix);
     }
@@ -62,6 +66,9 @@ public sealed class DaemonServer : IAsyncDisposable {
                 // Own token (X-Launcher-Token); the plugin token is not accepted here and vice versa.
                 response = await HandleLauncher(ctx, path);
                 if (response == null) return; // streamed / text response already written
+            } else if (path.StartsWith("/record/", StringComparison.Ordinal)) {
+                // Play test recorders: their own token, one endpoint, upload only.
+                response = await Record.Handle(req, path);
             } else if (path.StartsWith("/agent/", StringComparison.Ordinal)) {
                 response = await HandleAgent(ctx, path);
             } else if (path.StartsWith("/api/", StringComparison.Ordinal) || path == "/api") {

@@ -37,6 +37,7 @@ public static class SelfTest {
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "memory") return MemoryLoopSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "sweep") return WorldSweepSelfTest.Run();
         if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "slots") return SlotLockSelfTest.Run();
+        if (Environment.GetEnvironmentVariable("SELFTEST_ONLY") == "playtest") return PlayTestSelfTest.Run();
         RowLabels();
         Simplify();
         Grid();
@@ -67,6 +68,7 @@ public static class SelfTest {
         _failures += SessionRestoreSelfTest.Run();
         _failures += TierSelfTest.Run();
         _failures += LauncherSelfTest.Run();
+        _failures += PlayTestSelfTest.Run();
         _failures += PluginLogicSelfTest.Run();
         _failures += SaveSnapshotSelfTest.Run();
         _failures += OriginalsSelfTest.Run();
