@@ -74,6 +74,11 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             }
 
             GodMode.Patch(new HarmonyLib.Harmony(Id + ".god"), Events);
+            try {
+                FreeMouse.Patch(new HarmonyLib.Harmony(Id + ".mouse"), Settings);
+            } catch (Exception e) {
+                Logger.LogWarning($"FreeMouse unavailable: {e.Message}");
+            }
             HiddenSlots.Patch(new HarmonyLib.Harmony(Id + ".slots"), Ssmp, Logger);
             try {
                 if (Settings.ReportCrashes.Value) CrashCollector.CollectAsync(Events, BepInEx.Paths.ConfigPath);

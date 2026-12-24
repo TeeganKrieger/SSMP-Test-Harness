@@ -38,6 +38,7 @@ internal sealed class HarnessSettings {
     public ConfigEntry<string> SnapshotDirectory { get; }
     public ConfigEntry<int> EventBufferSize { get; }
     public ConfigEntry<bool> KeepRunningInBackground { get; }
+    public ConfigEntry<bool> FreeMouse { get; }
     public ConfigEntry<bool> AllowCheats { get; }
     public ConfigEntry<int> FpsCap { get; }
     public ConfigEntry<bool> ReleaseSingleInstanceLock { get; }
@@ -102,6 +103,9 @@ internal sealed class HarnessSettings {
 
         ReleaseSingleInstanceLock = config.Bind("General", "ReleaseSingleInstanceLock", true,
             "Windows: at start, close this game's own single-instance mutex (game 1.1.33502), so that more copies can be started. Only this process, only that handle.");
+
+        FreeMouse = config.Bind("General", "FreeMouse", true,
+            "Do not let the game lock the mouse to its window during play, so that the PC can be used next to the test games. false = the game's own behaviour.");
 
         AllowCheats = config.Bind("General", "AllowCheats", true,
             "Allow state-changing test-setup commands (hero/set, hero/damage, entities/damage, scene/load, time). " +
