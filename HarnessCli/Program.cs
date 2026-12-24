@@ -98,6 +98,7 @@ public static class Program {
               Each boss's fight step by step (start, fight, damage, death, takeover, kills, re-entry): PASS/FAIL/NOT TESTED.
           harness memory-loop --host INSTANCE --client INSTANCE [--rooms A,B/gate,C] [--rounds 5] [--fixed Bay_01] [--dwell 5] [--settle 3] [--out DIR]
               Walk both games through rooms with enemies and read perf/memory (after a collection) in the same room after each round; lists what keeps rising.
+              --offline INSTANCE --slot 5..8: one game without a connection, to see whether the game itself leaks.
           harness fight-batch|late-batch --stop --host INSTANCE
               Ask that host's running batch to end once its current boss is put back (never pkill: it hits other runs).
           harness selftest

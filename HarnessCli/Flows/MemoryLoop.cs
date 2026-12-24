@@ -10,15 +10,23 @@ namespace HarnessCli.Flows;
 /// What still rises after the first round (which fills caches) is listed. Save writes are blocked and god mode is on while it runs; both are put back.
 /// </summary>
 internal static class MemoryLoop {
-    private const string Usage = "usage: harness memory-loop --host INSTANCE --client INSTANCE [--rooms A,B/gate,C] [--rounds 5] [--fixed Bay_01] [--dwell 5] [--settle 3] [--out DIR]";
+    private const string Usage = "usage: harness memory-loop --host INSTANCE --client INSTANCE [--rooms A,B/gate,C] [--rounds 5] [--fixed Bay_01] [--dwell 5] [--settle 3] [--out DIR]\n" +
+                                 "       harness memory-loop --offline INSTANCE --slot 5..8 [same options]   (one game at the main menu, without a connection: does the game itself leak?)";
     internal const string DefaultRooms = "Bone_East_05,Dock_03,Greymoor_04,Shellwood_01,Ant_04,Dust_05";
 
-    internal sealed record Options(string Host, string Client, IReadOnlyList<string> Rooms, int Rounds, string Fixed, double Dwell, double Settle, string Dir);
+    /// <summary>Client null = offline: <see cref="Host"/> alone, not connected, in hidden slot <see cref="Slot"/>.</summary>
+    internal sealed record Options(string Host, string? Client, IReadOnlyList<string> Rooms, int Rounds, string Fixed, double Dwell, double Settle, string Dir, int Slot = 0) {
+        public string[] Games => Client == null ? [Host] : [Host, Client];
+    }
 
     public static async Task<int> Command(Args a) {
-        var host = a.Option("host") ?? throw new UsageException(Usage);
-        var client = a.Option("client") ?? throw new UsageException(Usage);
+        var offline = a.Option("offline");
+        var host = offline ?? a.Option("host") ?? throw new UsageException(Usage);
+        var client = offline != null ? null : a.Option("client") ?? throw new UsageException(Usage);
         if (host == client) throw new UsageException("--host and --client must be two different instances");
+        var slot = 0;
+        if (offline != null && (!int.TryParse(a.Option("slot"), out slot) || slot is < 5 or > 8))
+            throw new UsageException("--offline needs --slot 5..8 (a hidden test slot of the multiplayer save folder)");
         var rooms = (a.Option("rooms") ?? DefaultRooms).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
         double Number(string name, double fallback) => a.Option(name) is { } v
             ? double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var n) && n >= 0 ? n : throw new UsageException($"--{name} expects a number")
@@ -26,7 +34,7 @@ internal static class MemoryLoop {
         var rounds = (int) Number("rounds", 5);
         if (rooms.Count == 0 || rounds < 1) throw new UsageException(Usage);
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"memory-loop-{DateTime.Now:yyyyMMdd-HHmmss}");
-        var o = new Options(host, client, rooms, rounds, a.Option("fixed") ?? "Bay_01", Number("dwell", 5), Number("settle", 3), dir);
+        var o = new Options(host, client, rooms, rounds, a.Option("fixed") ?? "Bay_01", Number("dwell", 5), Number("settle", 3), dir, slot);
         await using var backend = await Program.BackendFor(a);
 
         using var stop = new CancellationTokenSource();
@@ -51,7 +59,7 @@ internal static class MemoryLoop {
     private static async Task<string?> Enter(IHarnessBackend b, Options o, string room) {
         var part = room.Split('/');
         var (scene, gate) = (part[0], part.Length > 1 ? part[1] : "left1");
-        foreach (var inst in new[] { o.Host, o.Client }) {
+        foreach (var inst in o.Games) {
             var r = await Hx.Call(b, inst, "scene/load", new JsonObject { ["scene"] = scene, ["gate"] = gate, ["noRecipes"] = true }, 90000);
             var error = !Hx.Ok(r) ? Hx.Err(r) : await Hx.EnsureHeroReady(b, inst, scene, gate, 90000);
             if (error != null) return $"{inst}: {scene}: {error}";
@@ -62,7 +70,8 @@ internal static class MemoryLoop {
 
     /// <summary>Exit code: 0 ran to the end and put back, 2 the tool could not. What rises does not change it.</summary>
     internal static async Task<int> Run(IHarnessBackend b, Options o, CancellationToken ct, TextWriter output) {
-        var games = new[] { o.Host, o.Client };
+        var games = o.Games;
+        var loaded = false;
         var readings = games.ToDictionary(g => g, _ => new List<JsonNode>());
         var notes = new List<string>();
         var before = new Dictionary<string, (string scene, bool god)>();
@@ -79,6 +88,15 @@ internal static class MemoryLoop {
             output.WriteLine(line);
         }
 
+        // offline: back to the main menu without saving, and the mod's rule holds again
+        async Task Leave(string inst) {
+            var menu = await Hx.Call(b, inst, "menu/main", new JsonObject { ["save"] = false }, 90000);
+            var off = await Hx.Call(b, inst, "offline/allow", new JsonObject { ["on"] = false }, 20000);
+            if (Hx.Ok(menu) && Hx.Ok(off)) return;
+            Note($"NOT put back: {inst}: {(Hx.Ok(menu) ? "offline/allow on=false: " + Hx.Err(off) : "menu/main: " + Hx.Err(menu))}");
+            failed = true;
+        }
+
         async Task Measure(int round) {
             await Task.Delay(TimeSpan.FromSeconds(o.Settle), ct);
             foreach (var inst in games) {
@@ -92,6 +110,16 @@ internal static class MemoryLoop {
         }
 
         try {
+            if (o.Client == null) {
+                var status = await Ask(b, o.Host, "status");
+                if ((string?) status["game"]?["gameState"] != "MAIN_MENU" || (bool?) status["ssmp"]?["connected"] == true)
+                    throw new CliError($"memory-loop: {o.Host} must be at the main menu and not connected for --offline");
+                // the plugin lets the game stay only in a hidden slot of the multiplayer save folder; save/load opens that folder first
+                await Ask(b, o.Host, "offline/allow", new JsonObject { ["on"] = true });
+                loaded = true;
+                await Ask(b, o.Host, "save/load", new JsonObject { ["slot"] = o.Slot }, 90000);
+            }
+
             foreach (var inst in games) {
                 var scene = (string?) (await Ask(b, inst, "status"))["game"]?["scene"] ?? "";
                 var god = (bool?) (await Ask(b, inst, "hero/godmode"))["god"] == true;
@@ -126,7 +154,7 @@ internal static class MemoryLoop {
             FlowContext.Ct = CancellationToken.None;
             foreach (var inst in games) {
                 if (!before.TryGetValue(inst, out var was)) continue;
-                if (moved && was.scene.Length > 0) {
+                if (moved && was.scene.Length > 0 && !loaded) {
                     var r = await Hx.Call(b, inst, "scene/load", new JsonObject { ["scene"] = was.scene, ["gate"] = "left1", ["noRecipes"] = true }, 90000);
                     if ((!Hx.Ok(r) ? Hx.Err(r) : await Hx.EnsureHeroReady(b, inst, was.scene, "left1", 90000)) is { } why) {
                         Note($"NOT put back: {inst}: {was.scene}: {why}");
@@ -142,8 +170,12 @@ internal static class MemoryLoop {
                 }
 
                 if (moved) await Back("hero/godmode", was.god);
+                if (loaded) await Leave(inst);
                 if (blocked.Contains(inst)) await Back("save/block", false);
             }
+
+            // a game that failed before it was looked at may be in the slot already
+            if (loaded && !before.ContainsKey(o.Host)) await Leave(o.Host);
 
             FlowContext.Ct = outer;
             File.WriteAllText(Path.Combine(o.Dir, "summary.md"), Summary(o, readings, notes));
@@ -189,7 +221,7 @@ internal static class MemoryLoop {
     internal static string Summary(Options o, Dictionary<string, List<JsonNode>> readings, List<string> notes) {
         var s = new StringBuilder($"# Memory over {o.Rounds} round(s)\n\nRooms: {string.Join(", ", o.Rooms)}. Read in {o.Fixed} after a collection; 'start' is before the first round.\n");
         foreach (var (inst, list) in readings) {
-            s.Append($"\n## {inst}{(inst == o.Host ? " (host)" : " (client)")}\n\n");
+            s.Append($"\n## {inst}{(o.Client == null ? $" (offline, slot {o.Slot})" : inst == o.Host ? " (host)" : " (client)")}\n\n");
             if (list.Count == 0) {
                 s.Append("no reading\n");
                 continue;

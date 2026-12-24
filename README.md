@@ -871,6 +871,8 @@ While it runs, save writes are blocked (`save/block`) and god mode is on; rooms,
 
 **Meshes.** `perf/memory` also gives the most frequent mesh name/`hideFlags` groups (nameless ones also by vertex count and bounds size) and the orphans: meshes held by no loaded `MeshFilter`, `MeshCollider`, `SkinnedMeshRenderer`, tk2d sprite or TextMeshPro text. `memory-loop` lists the groups that grew, those rising every round first. A mesh survives `UnloadUnusedAssets` without a holder only with `DontSave` / `HideAndDontSave` in its flags.
 
+**Without the mod's sync:** `harness memory-loop --offline pc-a --slot 7` (game at the main menu) loads the hidden slot and runs the same rooms unconnected; `offline/allow` keeps SSMP from returning it to the menu, only in slots 5..8 of the multiplayer folder. It ends at the menu, without saving.
+
 **Candidates for the mesh growth of kit 38 (+140 a round on a host, also alone; unconfirmed, from reading code).** The pattern to look for: a mesh made on an object that never woke up gets no `OnDestroy`. Line numbers: game 1.1.33502 decompiled, mod at c0faf00.
 - Candidate: `TMProOld/TextMeshPro.cs:201-211` and `TMP_SubMesh.cs:193-200`: the getter makes a `HideAndDontSave` mesh on first use; `OnDestroy` (`TextMeshPro.cs:572`) is its only release.
 - Candidate: tk2d (`TeamCherry.TK2D.dll`, only stripped here, not read): `tk2dSprite.Build` / `tk2dTextMesh` on a never-woken sprite, if it behaves as the public tk2d (a `DontSave` mesh, released in `OnDestroy`).
