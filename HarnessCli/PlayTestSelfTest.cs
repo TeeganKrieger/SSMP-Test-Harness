@@ -47,12 +47,13 @@ public static class PlayTestSelfTest {
                      ("user 76561198012345678 joined", "76561198"),
                      ("No such host is known (play.example.org:26960)", "example"),
                      ("see https://example.com/a?b=1", "example"),
+                     ("lost connection to games.example.pl", "example"),
                      ("maria's machine marias-pc", "maria") }) {
             var output = s.Text(input);
             Check(!output.Contains(forbidden, StringComparison.OrdinalIgnoreCase), $"scrub: {input} -> {output}");
         }
 
-        foreach (var keep in new[] { "Boss Scene/Battle Gates/Battle Gate Mossbone", "System.Net.Sockets.SocketException at SSMP.Game.Client", "v=0.0,0.0 at 12:34:56", "Bone_01 Mariana" }) {
+        foreach (var keep in new[] { "Boss Scene/Battle Gates/Battle Gate Mossbone", "System.Net.Sockets.SocketException at SSMP.Game.Client", "v=0.0,0.0 at 12:34:56", "0.3.2.0+c3de200", "Bone_01 Mariana" }) {
             Check(s.Text(keep) == keep, $"scrub keeps: {keep} -> {s.Text(keep)}");
         }
 
@@ -61,6 +62,10 @@ public static class PlayTestSelfTest {
                            "\"other\":76561198012345678,\"ssmpId\":5,\"nested\":{\"folder\":\"c\",\"note\":\"at 10.0.0.1\"}}")!;
         Check(string.Join(",", data.Properties().Select(p => p.Name)) == "event,other,ssmpId,nested" && (string?) data["other"] == "<id>" &&
               (string?) data["nested"]!["note"] == "at <ip>" && data["nested"]!["folder"] == null, "scrub: sensitive fields removed, the rest cleaned: " + data.ToString(Newtonsoft.Json.Formatting.None));
+        // as the mod really logs it
+        Check((string?) s.Event("[SSMP.Util.TestEventLog] [SSMP-TEST] {\"event\":\"net_stats\",\"rtt\":14}")?["event"] == "net_stats" &&
+              s.Event("[SSMP.Util.TestEventLog] [SSMP-TEST] {\"event\":\"chat\",\"text\":\"secret\"}") == null, "scrub: the mod's own log line format is recorded, its chat is not");
+        Check(!Scrubber.IsTestLine("[SSMP.Game.Server.ServerManager] Chat from (1, Ann): \"[SSMP-TEST] {\"event\":\"x\"}\""), "scrub: a line that only quotes the marker is no event");
         s.AllowPlayerName("Maria");
         Check(s.Text("Maria") == "Maria" && !s.Text("Maria failed").Contains("Maria"), "scrub: the in-game name is kept as a value even if it is the Windows name");
         Check(s.LogLine("SSMP", "Error in chat command: /x pw") == null, "scrub: error lines about chat are left out");

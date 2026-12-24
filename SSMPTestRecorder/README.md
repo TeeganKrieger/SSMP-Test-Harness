@@ -9,7 +9,8 @@ line at the main menu: "Recording for the play test".
 You need Silksong with BepInEx and SSMP already working.
 
 1. Close the game.
-2. Copy the folder `SSMPTestRecorder` from the zip into `<Silksong folder>\BepInEx\plugins\`.
+2. Copy the folder `SSMPTestRecorder` from the zip into `BepInEx\plugins\`. That `BepInEx` folder is the one SSMP is in:
+   in the Silksong folder, or, with a mod manager (Gale, r2modman), in that manager's profile folder ("open profile folder").
 3. Start the game. The line at the main menu tells you it is on.
 
 ## While you play
@@ -21,7 +22,7 @@ the room and the enemies around you are noted. Nothing pops up; just carry on. T
 
 Close the game normally. Send us the newest file(s) from
 
-    <Silksong folder>\BepInEx\playtest-records\      (playtest-<date>-<time>-....jsonl.gz)
+    BepInEx\playtest-records\      (playtest-<date>-<time>-....jsonl.gz; the same BepInEx folder as above)
 
 If the game crashed, start it once more and close it: the unfinished recording is packed then.
 
