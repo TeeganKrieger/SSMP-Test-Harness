@@ -683,9 +683,11 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
         }
 
         JsonNode saved = targets.Count == 1 && step["on"] is not JsonArray ? responses[0] : combined;
-        return failures.Count == 0
-            ? StepOutcome.Pass(saved)
-            : StepOutcome.Fail($"{failures.Count} expectation(s) failed", failures, saved);
+        if (failures.Count == 0) return StepOutcome.Pass(saved);
+        // A command that failed says why: that belongs on the FAIL line itself
+        var errors = allowError ? [] : targets.Select((t, i) => (t, r: responses[i])).Where(x => (bool?) x.r["ok"] != true)
+            .Select(x => $"{x.t}: {(string?) x.r["error"]?["code"]}: {(string?) x.r["error"]?["message"]}").ToList();
+        return StepOutcome.Fail(errors.Count > 0 ? string.Join("; ", errors) : $"{failures.Count} expectation(s) failed", failures, saved);
     }
 
     private async Task<StepOutcome> WaitForStep(JsonObject step) {
