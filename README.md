@@ -1030,16 +1030,16 @@ A flow always runs. Before anything is done it refuses: an option it does not kn
 
 A session is a world (`<save dir>/ssmp/instances/<instance>/worlds/<folder>/save.json`) plus characters; a game's slot is only a cache (`.../worlds-cache`). Single-player saves and the old `ssmp/user{N}.dat` slots are not used by a session.
 
-**Hosting and joining.** `host`, `join`, `two/three/four-player-up` and `third-player-join` work with both kinds of mod. With world saves they call `ssmp/world-pick` (no menus, no restart), host/connect without a slot and wait with `ssmp/world-wait` for `world_character_loaded`; a refusal or timeout fails the step with SSMP's message, and the names are cleared again so that the menus can be tested. Variables: `hostWorld` (default `pair-<host instance>`), `hostCharacter`, `clientCharacter`, `thirdCharacter`, `fourthCharacter` (default: the username); `last` = what that game took last. The slot variables are ignored. Each instance gets its own folder of worlds (`ModSettings.DevWorldsFolder` = the instance name; the game forgets it at a restart, every host/join sets it again), so several games of one PC do not share worlds, mirrors or character caches. For the menus: `harness call pc-a ssmp/world-pick clear=true`.
+**Hosting and joining.** `host`, `join`, `two/three/four-player-up` and `third-player-join` work with both kinds of mod. With world saves they call `ssmp/world-pick` (no menus, no restart), host/connect without a slot and wait with `ssmp/world-wait` for `world_character_loaded`; a refusal or timeout fails the step with SSMP's message, and the names are cleared again so that the menus can be tested. Variables: `hostWorld` (default `pair-<host instance>`), `hostCharacter`, `clientCharacter`, `thirdCharacter`, `fourthCharacter` (default: the username); `last` = what that game took last. The slot variables are ignored. Each instance gets its own folder of worlds (`ModSettings.DevWorldsFolder` = the instance name; the game forgets it at a restart, every host/join sets it again), so several games of one PC do not share worlds, mirrors or character caches. For the menus: `harness call pc-a ssmp/world-pick '{"clear": true}'`.
 
 **World snapshots** (main menu, no session; `folder=` picks another instance's folder, `shared` the normal one; a world that a game has open is refused):
 
 ```
 harness call pc-a world/list
-harness call pc-a world/snapshot world=pair-pc-a name=boss-ready
-harness call pc-a world/restore name=boss-ready                  # same world ID; other copies of it and its cached saves are moved away
-harness call pc-a-3 world/copy fromSnapshot=boss-ready to=pair-pc-a-3   # new world ID, one per pair
-harness call pc-a world/delete world=NAME                        # to worlds/deleted
+harness call pc-a world/snapshot '{"world": "pair-pc-a", "name": "boss-ready"}'
+harness call pc-a world/restore '{"name": "boss-ready"}'                 # same world ID; other copies of it and its cached saves are moved away
+harness call pc-a-3 world/copy '{"fromSnapshot": "boss-ready", "to": "pair-pc-a-3"}'  # new world ID, one per pair
+harness call pc-a world/delete '{"world": "NAME"}'                       # to worlds/deleted
 harness flow world-convert --var instance=pc-a --var name=NAME --var hostSlot=5 --var guestSlot=6   # old slots to a world snapshot, slots only read
 ```
 
