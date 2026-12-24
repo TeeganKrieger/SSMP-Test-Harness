@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using HarnessCli.Client;
 using HarnessCli.Flows;
 using static HarnessCli.Flows.FightRules;
 
@@ -38,7 +39,109 @@ internal static class FightSelfTest {
         Placement();
         Floors();
         Asleep();
+        Watching();
         return _failures;
+    }
+
+    private static void Watching() {
+        var dead = S("a", dead: true);
+        DeathWatch.Seen Seen(IReadOnlyList<string>? targets = null, string? early = null, string? still = null, bool died = true, string? ended = "wipe", bool back = true, bool hud = true, bool bench = true) =>
+            new("a", "b", "Ben", targets ?? ["Ben"], early, still, false, died, ended, back, true, S("a", hud: hud), S("b"), bench, true);
+        Check(DeathWatch.Watched(Seen()) is { Status: Pass, Partial: false }, "watching: watches the living one, ends with everybody dead, both back: pass");
+        Check(new[] { Seen(early: "fight_over"), Seen(targets: []), Seen(targets: ["Eve"]), Seen(still: "Idle"), Seen(ended: null), Seen(back: false), Seen(hud: false), Seen(bench: false) }
+            .All(s => DeathWatch.Watched(s).Status == Fail), "watching: early end, wrong target, frozen boss, never released or not back properly fail");
+        Check(DeathWatch.Watched(Seen(died: false)).Status == NotTested, "watching: the other not killable is not tested");
+        Check(DeathWatch.ModeName("1") == "Spectate" && DeathWatch.ModeName("Normal") == "Normal" && DeathWatch.ModeName("2") == "RespawnOutside" && DeathWatch.ModeName("x") == null,
+            "watching: the server's mode by number or name");
+
+        // the whole sequence against a made-up pair
+        var (step, pair) = Play(new FakePair());
+        Check(step.Status == Pass && !pair.Dead["a"] && !pair.Dead["b"], $"watching sequence: pass and both alive afterwards ({step.Note})");
+        (step, pair) = Play(new FakePair { RespawnsAlone = true });
+        Check(step.Status == Fail && !pair.Dead["a"] && !pair.Dead["b"], $"watching sequence: a respawn during the fight fails ({step.Note})");
+        (step, pair) = Play(new FakePair { LivingLeft = true });
+        Check(pair.Dead.Values.All(d => !d), $"watching sequence: whatever was seen, nobody is left watching ({step.Note})");
+        var fake = new FakePair();
+        var watch = Make(fake);
+        Check(watch.ReadMode().GetAwaiter().GetResult() == "Spectate" && fake.Sent.SequenceEqual(["/set bossdeath"]), "watching: the mode is read and not changed");
+        Check(watch.FightRunning("Arena", 0, 1).GetAwaiter().GetResult() && !watch.FightRunning("Other", 0, 1).GetAwaiter().GetResult(), "watching: a fight runs after boss_fight_started");
+        fake.Event("a", "boss_fight_over", new JsonObject { ["scene"] = "Arena" });
+        Check(!watch.FightRunning("Arena", 0, 1).GetAwaiter().GetResult(), "watching: not after boss_fight_over");
+        var none = Reward(true, true, new Dictionary<string, (bool?, bool?)>(), true);
+        Check(Room(true, H(B(0, alive: false)), C(B(0, alive: false)), "Arena", None, true) is { Status: Pass, Partial: true } &&
+              Room(true, H(), C(), "Arena", None, true).Status == NotTested && none.Status == NotTested,
+            "re-entry with a flag set by the tool: a beaten room counts in part, anything else is not tested");
+    }
+
+    private static DeathWatch Make(FakePair pair) => new(pair, "a", pair.Look, pair.Die, _ => Task.CompletedTask, _ => { });
+
+    private static (Step, FakePair) Play(FakePair pair) {
+        var watch = Make(pair);
+        pair.Die("a").GetAwaiter().GetResult();
+        var (state, _) = watch.Starts("a", 0).GetAwaiter().GetResult();
+        if (state != "watching") return (Skip(state), pair);
+        return (watch.Judge("a", "b", "Arena", 0).GetAwaiter().GetResult(), pair);
+    }
+
+    /// <summary>Two players and a server that lets the dead one watch.</summary>
+    private sealed class FakePair : IHarnessBackend {
+        public readonly Dictionary<string, bool> Dead = new() { ["a"] = false, ["b"] = false };
+        public readonly List<string> Sent = [];
+        public bool RespawnsAlone, LivingLeft;
+        private readonly List<JsonObject> _events = [];
+
+        public FakePair() => Event("a", "boss_fight_started", new JsonObject { ["scene"] = "Arena" });
+
+        public void Event(string source, string name, JsonObject data, string kind = "ssmp-test") =>
+            _events.Add(new JsonObject { ["seq"] = _events.Count + 1, ["source"] = source, ["kind"] = kind, ["name"] = name, ["data"] = data });
+
+        public Task<Side> Look(string inst) {
+            if (RespawnsAlone && inst == "a" && Dead["a"] && !Dead["b"]) Dead["a"] = false;
+            var boss = LivingLeft && inst == "b" ? Boss.None : B(x: _events.Count + 10 * Random.Shared.NextDouble());
+            return Task.FromResult(new Side(inst, Dead[inst] ? "Arena" : "Bench", true, !Dead[inst], Dead[inst], 1, 1, inst == "b", true, true, boss));
+        }
+
+        public Task<bool> Die(string inst) {
+            Dead[inst] = true;
+            var other = inst == "a" ? "b" : "a";
+            if (Dead[other]) {
+                Event(other, "spectate_ended", new JsonObject { ["reason"] = "wipe" });
+                Event(inst, "spectate_skipped", new JsonObject { ["reason"] = "nobody_alive" });
+            } else {
+                Event(inst, "spectate_started", new JsonObject { ["scene"] = "Arena" });
+                Event(inst, "spectate_target", new JsonObject { ["target"] = "Ben" });
+            }
+
+            return Task.FromResult(true);
+        }
+
+        public string Description => "fake";
+        public Task<JsonArray> Instances() => Task.FromResult(new JsonArray());
+
+        public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
+            var result = new JsonObject();
+            if (command == "ssmp/status") result["username"] = instance == "b" ? "Ben" : "Ann";
+            if (command == "ssmp/command") {
+                Sent.Add((string) args!["text"]!);
+                Event(instance, "chat_line", new JsonObject { ["text"] = "Setting 'BossDeathMode' currently has value: 1" }, "chat");
+            }
+
+            if (command == "hero/respawn-wait") {
+                Dead[instance] = false;
+                result["atBench"] = true;
+            }
+
+            return Task.FromResult(new JsonObject { ["ok"] = true, ["result"] = result });
+        }
+
+        public Task<JsonObject> Events(string? source, long since, int limit, string? kind = null, bool allProcesses = false) => Task.FromResult(new JsonObject {
+            ["events"] = new JsonArray(_events.Where(e => (long) (int) e["seq"]! > since && (source == null || (string) e["source"]! == source) && (kind == null || (string) e["kind"]! == kind))
+                .Take(limit).Select(e => e.DeepClone()).ToArray())
+        });
+
+        public Task<long> LatestEventSeq() => Task.FromResult(0L);
+        public Task<JsonObject> SsmpServer(string action, JsonObject? args) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static void Rules() {

@@ -155,6 +155,7 @@ internal static class FightBatch {
         public bool ArenaRef { get; }
         public string BossName { get; }
         public string Flag { get; }
+        public string Admin { get; }
         public List<string> Rewards { get; }
         public HashSet<string> EndStates { get; } = new(StringComparer.Ordinal);
         public bool Forced { get; }
@@ -162,7 +163,7 @@ internal static class FightBatch {
         private readonly Dictionary<string, (Dictionary<string, string> vars, int timeoutMs)> _kill = new();
 
         public BossPlan(JsonObject b, string host, string client, string admin, Dictionary<string, string> extra) {
-            (Id, Host, Client) = (b["id"]!.ToString(), host, client);
+            (Id, Host, Client, Admin) = (b["id"]!.ToString(), host, client, admin);
             Scene = b["scene"]!.ToString();
             Gate = b["gate"]?.ToString() ?? "left1";
             double? D(string key) => Hx.Num(b[key]);
@@ -231,6 +232,11 @@ internal static class FightBatch {
         private readonly Dictionary<string, Step> _steps = new();
         private readonly List<string> _seen = new();
         private bool _engageForced;
+        // the server's death mode, read once per boss, never changed; and where this boss's server events begin
+        private string? _mode;
+        private long _since;
+        private DeathWatch? _watch;
+        private DeathWatch Watch => _watch ??= new DeathWatch(backend, p.Admin, Look, Die, Sleep, Note);
         // players the tool has set down at another height than before, until their camera has found them
         private readonly HashSet<string> _displaced = new();
 
@@ -537,6 +543,9 @@ internal static class FightBatch {
 
         public async Task<Dictionary<string, Step>> Run() {
             Directory.CreateDirectory(dir);
+            _since = await backend.LatestEventSeq();
+            _mode = await Watch.ReadMode();
+            Note($"boss death mode of the server: {_mode ?? "could not be read (judged as Normal)"}");
             await Step("start", async () => {
                 var (fighting, titleHost, titleClient) = await StartFight();
                 if (fighting) await InArena();
@@ -593,10 +602,14 @@ internal static class FightBatch {
             await Step("exithost", () => Leave("killhost"));
             bool? flagHost = null, flagClient = null;
             var rewards = new Dictionary<string, (bool?, bool?)>();
+            var byTool = false;
             await Step("room", async () => {
                 if (_steps["killhost"].Status == NotTested) return Skip("no kill to re-enter after");
+                if (p.Flag.Length == 0) return Skip(NoFlag);
                 await Load(p.Client, staging, "left1");
                 await Load(p.Host, staging, "left1");
+                // some bosses are saved only by a later step of the game (a heart's memory, a talk), which the batch does not do
+                if (_steps["killhost"].Status == Pass && !await SavedWithin(20)) byTool = await SaveDefeat();
                 await Load(p.Host, p.Scene, p.Gate);
                 await Load(p.Client, p.Scene, p.Gate);
                 await Sleep(8);
@@ -604,9 +617,9 @@ internal static class FightBatch {
                 flagHost = await FlagOf(p.Host, p.Flag);
                 flagClient = await FlagOf(p.Client, p.Flag);
                 foreach (var name in p.Rewards) rewards[name] = (await FlagOf(p.Host, name), await FlagOf(p.Client, name));
-                return Room(flagHost, h, c, p.Scene, (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToList());
+                return Room(flagHost, h, c, p.Scene, (await ClosedGates(p.Host)).Concat(await ClosedGates(p.Client)).ToList(), byTool);
             });
-            await Step("reward", () => Task.FromResult(_steps["killhost"].Status == NotTested ? Skip("no kill") : Reward(flagHost, flagClient, rewards)));
+            await Step("reward", () => Task.FromResult(_steps["killhost"].Status == NotTested ? Skip("no kill") : p.Flag.Length == 0 ? Skip(NoFlag) : Reward(flagHost, flagClient, rewards, byTool)));
             await Step("killclient", async () => {
                 if (!await restore()) throw new CouldNotRun("the boss could not be put back");
                 if (!(await StartFight()).fighting) return Skip("the fight did not start a second time");
@@ -617,6 +630,39 @@ internal static class FightBatch {
             });
             await Step("exitclient", () => Leave("killclient"));
             return _steps;
+        }
+
+        private async Task<bool> SavedWithin(int seconds) {
+            for (var waited = 0;; waited += 4) {
+                if (await FlagOf(p.Host, p.Flag) == true || await FlagOf(p.Client, p.Flag) == true) return true;
+                if (waited >= seconds) return false;
+                await Sleep(4);
+            }
+        }
+
+        /// <summary>
+        /// Saves the defeat in the game's place, on the server and in both multiplayer saves (never the default folder), so that the beaten room can be looked at.
+        /// The put-back after the boss (boss-restore, the batch's baseline) undoes it like a defeat of the game's own.
+        /// </summary>
+        private async Task<bool> SaveDefeat() {
+            var users = new List<string>();
+            foreach (var inst in new[] { p.Host, p.Client }) {
+                var ssmp = (await Ask(inst, "status"))["ssmp"];
+                if ((string?) ssmp?["saveFolder"] != "multiplayer" || (string?) ssmp["username"] is not { Length: > 0 } user) {
+                    Note($"the defeat is not set by the tool: {inst} is not known to be in a multiplayer save");
+                    return false;
+                }
+
+                users.Add(user);
+            }
+
+            foreach (var user in users) await Ask(p.Admin, "ssmp/command", new JsonObject { ["text"] = $"/worlddata set pd {p.Flag} true {user}" });
+            await Sleep(3);
+            foreach (var inst in new[] { p.Host, p.Client })
+                if (await FlagOf(inst, p.Flag) != true) await Ask(inst, "playerdata/set", new JsonObject { ["values"] = new JsonObject { [p.Flag] = true } });
+            var set = await FlagOf(p.Host, p.Flag) == true && await FlagOf(p.Client, p.Flag) == true;
+            Note($"the game had not saved the defeat: {p.Flag} set by the tool on both ({(set ? "done" : "did not take")})");
+            return set;
         }
 
         /// <summary>Looks at the boss as its scene host runs it until it moves, at most <see cref="StillSeconds"/>. The state it stands still in, else null.</summary>
@@ -703,22 +749,37 @@ internal static class FightBatch {
             if (await Still($"before {victim} dies") is { } before) return Skip($"the boss already stood still before {victim} died (state '{before}')");
             var (h, c) = await LookBoth($"before {victim} dies");
             var hp = (victim == p.Host ? c : h).Boss.Hp;
-            await God(victim, false);
-            var died = false;
-            var source = "enemy";
-            for (var i = 0; i < 6 && !died; i++) {
-                await Sleep(1.5);
-                var r = await Hx.Call(backend, victim, "hero/damage", new JsonObject { ["amount"] = 999, ["source"] = source }, 15000);
-                if (!Hx.Ok(r)) {
-                    // no enemy hitbox around right now: the same TakeDamage with the harness as the source
-                    if ((string?) r["error"]?["code"] != "not_found") throw new CouldNotRun($"hero/damage on {victim}: {Hx.Err(r)}");
-                    source = "harness";
-                    continue;
+            if (_mode == DeathWatch.Outside) return Skip("the server's boss death mode is RespawnOutside, which this step does not cover");
+            var watching = _mode == DeathWatch.Watching;
+            if (watching) {
+                // watching needs a fight the server knows of: it runs from a hit on, and ends after some minutes without one
+                var hit = p.Fsm == null && await RealHit(other);
+                if (!await Watch.FightRunning(p.Scene, _since))
+                    return Skip($"the server saw no running boss fight (no boss_fight_started{(hit ? " after a hit" : ", and no hit got through")}), so a death goes to the bench");
+                (h, c) = await LookBoth($"fight running, before {victim} dies");
+                hp = (victim == p.Host ? c : h).Boss.Hp;
+            }
+
+            var since = await backend.LatestEventSeq();
+            var died = await Die(victim);
+            var bench = "";
+            if (died && watching) {
+                var (state, why) = await Watch.Starts(victim, since);
+                if (state == "watching") {
+                    var step = await Watch.Judge(victim, other, p.Scene, since);
+                    await God(p.Host, true);
+                    await God(p.Client, true);
+                    return step;
                 }
 
-                await Sleep(1);
-                var now = await Look(victim);
-                died = now.Dead || now.Scene != p.Scene || !now.Playing;
+                // memories and Steel Soul go to the bench as before
+                if (why is "non_lethal" or "steel_soul" || p.Scene.StartsWith("Memory_", StringComparison.Ordinal)) bench = $" (bench, not watching: {(why.Length > 0 ? why : "memory")})";
+                else {
+                    var back = await Hx.Call(backend, victim, "hero/respawn-wait", new JsonObject(), 60000);
+                    await God(victim, true);
+                    return state == "skipped" ? Skip($"{victim} does not watch: the game says '{why}'")
+                        : Bad(Hx.Ok(back) ? $"{victim} goes to the bench instead of watching" : $"{victim} neither watches nor comes back");
+                }
             }
 
             var respawned = false;
@@ -755,7 +816,47 @@ internal static class FightBatch {
                 if (after.Boss.Alive && stayed.Boss.Alive) stillAfter = await Still($"{victim} back");
             }
 
-            return FightRules.Death(victim, hp, died, respawned, after, stayed, doors, stillAway, stillAfter, placed);
+            var result = FightRules.Death(victim, hp, died, respawned, after, stayed, doors, stillAway, stillAfter, placed);
+            result.Note += bench;
+            return result;
+        }
+
+        /// <summary>Kills a player by damage (god mode off). False: they would not die.</summary>
+        private async Task<bool> Die(string victim) {
+            await God(victim, false);
+            var source = "enemy";
+            for (var i = 0; i < 6; i++) {
+                await Sleep(1.5);
+                var r = await Hx.Call(backend, victim, "hero/damage", new JsonObject { ["amount"] = 999, ["source"] = source }, 15000);
+                if (!Hx.Ok(r)) {
+                    // no enemy hitbox around right now: the same TakeDamage with the harness as the source
+                    if ((string?) r["error"]?["code"] != "not_found") throw new CouldNotRun($"hero/damage on {victim}: {Hx.Err(r)}");
+                    source = "harness";
+                    continue;
+                }
+
+                await Sleep(1);
+                var now = await Look(victim);
+                if (now.Dead || now.Scene != p.Scene || !now.Playing) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>One hit that takes health off the boss on the game that runs it.</summary>
+        private async Task<bool> RealHit(string hitter) {
+            var (h0, c0) = await LookBoth($"before {hitter}'s hit");
+            for (var i = 0; i < 5; i++) {
+                var entities = (await Ask(hitter, "entities", new JsonObject { ["name"] = p.BossName, ["includeInactive"] = true }))["entities"];
+                var target = EntityPick.ByName(entities, p.BossName) ?? EntityPick.Live(entities as JsonArray ?? []);
+                if (target == null) return false;
+                await Ask(hitter, "entities/damage", new JsonObject { ["instanceId"] = target["instanceId"]?.DeepClone(), ["amount"] = Damaging, ["method"] = "hit" });
+                await Sleep(2);
+                var (h, c) = await LookBoth($"after {hitter}'s hit");
+                if (Real(h, c).Hp < Real(h0, c0).Hp) return true;
+            }
+
+            return false;
         }
 
         private async Task<double?> Traffic(string inst) => Hx.Num((await Ask(inst, "perf"))["net"]?["entityOut"]);
