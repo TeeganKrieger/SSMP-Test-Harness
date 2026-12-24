@@ -18,6 +18,11 @@
     <ItemGroup>
         <!-- Unity-free logic shared with the plugin, exercised by `harness selftest`. -->
         <Compile Include="../SSMPTestHarness/Shared/*.cs" Link="Shared/%(Filename)%(Extension)" />
+        <Compile Include="../SSMPTestHarness/Shared/PlayTest/*.cs" Link="Shared/PlayTest/%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     </ItemGroup>
 
     <ItemGroup>

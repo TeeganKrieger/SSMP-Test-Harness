@@ -1,4 +1,5 @@
 <Solution>
   <Project Path="HarnessCli/HarnessCli.csproj" />
   <Project Path="SSMPTestHarness/SSMPTestHarness.csproj" />
+  <Project Path="SSMPTestRecorder/SSMPTestRecorder.csproj" />
 </Solution>

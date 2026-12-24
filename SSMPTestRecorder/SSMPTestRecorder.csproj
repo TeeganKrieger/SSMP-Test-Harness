@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+    The record-only plugin for play tests on other people's PCs. It deliberately compiles ONLY its own files and the
+    three recording helpers: none of the harness command, control, save, file, screenshot or reflection-command code.
+    -->
+    <PropertyGroup>
+        <TargetFramework>netstandard2.1</TargetFramework>
+        <LangVersion>latest</LangVersion>
+        <Nullable>enable</Nullable>
+        <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=source</PathMap>
+        <PackageLicenseExpression>LGPL-2.1-or-later</PackageLicenseExpression>
+        <RootNamespace>SSMPTestRecorder</RootNamespace>
+        <AssemblyName>SSMPTestRecorder</AssemblyName>
+        <Version>0.1.0</Version>
+        <!-- No debug symbols: they would contain the build machine's paths. -->
+        <DebugType>none</DebugType>
+        <DebugSymbols>false</DebugSymbols>
+        <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Include="*.cs"/>
+        <Compile Include="../SSMPTestHarness/Shared/PlayTest/Scrubber.cs" Link="Shared/Scrubber.cs"/>
+        <Compile Include="../SSMPTestHarness/Shared/PlayTest/RecordFile.cs" Link="Shared/RecordFile.cs"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="BepInEx.Core" Version="5.4.21" IncludeAssets="compile" PrivateAssets="all"/>
+        <PackageReference Include="UnityEngine.Modules" Version="6000.0.50" IncludeAssets="compile" PrivateAssets="all"/>
+        <PackageReference Include="Silksong.GameLibs" Version="*-*" PrivateAssets="all"/>
+    </ItemGroup>
+
+</Project>
