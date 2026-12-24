@@ -1043,6 +1043,8 @@ harness call pc-a world/delete '{"world": "NAME"}'                       # to wo
 harness flow world-convert --var instance=pc-a --var name=NAME --var hostSlot=5 --var guestSlot=6   # old slots to a world snapshot, slots only read
 ```
 
+`world-convert` makes the world in the folder of worlds `convert` (`ssmp/instances/convert/worlds`, not the instance's own) and its result is the world snapshot: take it from there with `world/restore` or `world/copy`. A second conversion under the same name needs `--var replace=true`.
+
 **Resetting a test.** The world is now written to disk by the server: restoring slot files does NOT reset boss defeats or other world flags. Use `world/restore` (or `world/copy`) before hosting. In a running session `/worlddata set` and a `playerdata/set` on the HOST reach the world; from a guest the server only takes progress (a flag becoming true, a larger number, a grown set), so reset flags on the host or with `/worlddata`.
 
 **Export** (the only thing that writes a single-player slot) raises the save alert unless expected once for exactly that slot: `harness saves expect-export --slot 3 --reason "..."` (a slot that holds a save additionally needs `--allow-occupied`).
@@ -1072,7 +1074,7 @@ Safety (all in the plugin, `Shared/SaveSnapshotPolicy.cs` + `Game/SaveSnapshotCo
 The game has save slots 1..4. For tests with 5 to 8 games the harness plugin (never the SSMP mod that players get) adds slots 5 to 8. They have no UI: no button, nothing in the slot selection. Files are the game's own names (`user5.dat`, `Restore_Points5/`) in `<default save dir>/ssmp`.
 
 - They exist **only while SSMP's multiplayer save folder is stably active**, asked again at every call. The plugin patches `Platform.IsSaveSlotIndexValid` for that; with the default folder the game's answer is unchanged and every command refuses 5..8. `allowDefaultSaves` does not open them. Slot 0 and 9 upwards stay refused; slot 1 and default-save protections are unchanged.
-- At the main menu the multiplayer folder is only active while SSMP's multiplayer menu is open. For `save/snapshot`, `save/restore-snapshot`, `save/empty-slot` and `save/read` (file/snapshot/list) with 5..8, run `ssmp/open-menu` first; the `save-snapshot`, `save-restore`, `save-empty-slot` and `manual-session` flows do it themselves. `save/snapshot` without `slots` includes 5..8 only while the folder is active (otherwise `notIncluded` names the hidden slots that hold files).
+- At the main menu the multiplayer folder is only active while SSMP's multiplayer menu is open. For `save/snapshot`, `save/restore-snapshot`, `save/empty-slot` and `save/read` (file/snapshot/list) with 5..8, run `ssmp/open-menu` first; the `save-snapshot`, `save-restore`, `save-empty-slot` and `manual-session` flows do it themselves. `save/snapshot` without `slots` includes 5..8 only while the folder is active (otherwise `notIncluded` names the hidden slots that hold files). Every flow that ends outside that menu (and every `to-main-menu`) closes it again: before a `save/restore-snapshot` call into 5..8 after any flow, run `ssmp/open-menu` again.
 - New game in an empty slot: the `host` flow with `newGame=true`, or `join` with `joinNewGame=true`.
 - Copy a save into 5..8: snapshot the source, then restore with `fromSlots` (one per entry of `slots`, another source is allowed for targets 5..8 only):
 

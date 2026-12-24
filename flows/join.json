@@ -45,7 +45,7 @@
       "match": { "kind": "ssmp-test", "name": "adopt_story_set", "data.adoptStory": false }, "timeoutMs": 5000 },
     { "include": "assert-saves-multiplayer.json", "with": { "on": "${param.on}" } },
     { "id": "${param._}conn", "do": "call", "on": "${param.on}", "command": "ssmp/connect",
-      "name": "${param.on}: connect to ${param.address}:${param.port}",
+      "name": "${param.on}: connect to ${param.address}:${param.port}", "saveAs": "${param._}conn",
       "args": {
         "path": "ui", "address": "${param.address}", "port": "${param.port}", "username": "${param.username}",
         "slot": "${param.slot}", "newGame": "${param.joinNewGame}", "wait": true
