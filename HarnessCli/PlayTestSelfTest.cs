@@ -111,11 +111,11 @@ public static class PlayTestSelfTest {
             b.Add(Line(i + skew, "entities", "Ben", "Bone_01", new { list = new[] { new { id = 7, name = "Goomba", x = i >= 10 ? 20.0 : 1.0, y = 1.0, hp = 10 } } }));
         }
 
-        a.Add(Line(3, "event", "Ann", "Bone_01", new { data = new { @event = "arena_state_sent", scene = "Bone_01", seq = 1 } }));
-        b.Add(Line(3 + lag + skew, "event", "Ben", "Bone_01", new { data = new { @event = "arena_state_received", scene = "Bone_01", seq = 1 } }));
+        a.Add(Line(3, "event", "Ann", "Bone_01", new { data = new { @event = "arena_state_sent", scene = "Bone_01", seq = 1, phase = "Started" } }));
+        b.Add(Line(3 + lag + skew, "event", "Ben", "Bone_01", new { data = new { @event = "arena_state_received", scene = "Bone_01", seq = 1, state = 2 } }));
         b.Add(Line(5 + skew, "event", "Ben", "Bone_01", new { data = new { @event = "effect_sent", seq = 2 } }));
         a.Add(Line(5 + lag, "event", "Ann", "Bone_01", new { data = new { @event = "effect_applied", seq = 2 } }));
-        a.Add(Line(8, "event", "Ann", "Bone_01", new { data = new { @event = "arena_state_sent", scene = "Bone_01", seq = 3 } }));
+        a.Add(Line(8, "event", "Ann", "Bone_01", new { data = new { @event = "arena_state_sent", scene = "Bone_01", seq = 3, phase = "Ended" } }));
         b.Add(Line(12 + skew, "mark", "Ben", "Bone_01", new { hero = new { x = 50, y = 0 }, enemies = new[] { new { name = "Goomba", x = 20.0, y = 1.0, hp = 10 } } }));
         a.Add("{\"t\":\"2023-");
 

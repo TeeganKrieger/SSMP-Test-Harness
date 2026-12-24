@@ -48,7 +48,8 @@ public static class Timeline {
     }
 
     private static readonly string[] ReceiveSuffixes = { "received", "applied", "shown", "followed" };
-    private static readonly string[] KeyFields = { "scene", "key", "seq", "ssmpId", "id", "index", "state", "object", "type", "kind", "flag", "name" };
+    private static readonly string[] KeyFields = { "scene", "key", "seq", "ssmpId", "id", "index", "state", "phase", "wave", "object", "type", "kind", "flag", "name", "value", "values", "changed" };
+    private const int MaxMissingPerFamily = 15;
 
     public static IEnumerable<string> ReadLines(string path) {
         using var file = File.OpenRead(path);
@@ -105,41 +106,74 @@ public static class Timeline {
         return result;
     }
 
-    // Clock ---------------------------------------------------------------------------------------------------------
+    // Matching sent and received events --------------------------------------------------------------------------------
 
-    private static Dictionary<string, double> UniqueEvents(Player p, bool sent) {
-        var seen = new Dictionary<string, double>();
-        var twice = new HashSet<string>();
-        foreach (var (t, record) in p.Records) {
-            if (EventKey(record, sent) is not { } key) continue;
-            if (seen.ContainsKey(key)) twice.Add(key);
-            else seen[key] = t;
+    private sealed class Sent {
+        public double T;
+        public JObject Record = null!;
+        public readonly List<string> Keys = new();
+    }
+
+    /// <summary>
+    /// The send and receive events of one direction. Each event family ("x_sent" with "x_applied", say) is matched on
+    /// the identifying fields that all its records on both sides have; families without such a field are left out.
+    /// </summary>
+    private sealed class Direction {
+        /// <summary>Family name to the sent events (times on the sender's clock).</summary>
+        public readonly Dictionary<string, List<Sent>> Families = new();
+        /// <summary>Key to receive times on the receiver's clock.</summary>
+        public readonly Dictionary<string, List<double>> Received = new();
+
+        public Direction(Player from, Player to) {
+            var sent = Events(from, true);
+            foreach (var group in Events(to, false)) {
+                var (stem, suffix) = group.Key;
+                if (!sent.TryGetValue((stem, "sent"), out var sends)) continue;
+                var all = sends.Select(s => s.data).Concat(group.Value.Select(r => r.data)).ToList();
+                var fields = KeyFields.Where(f => all.All(d => d[f] is { } v && v.Type != JTokenType.Null)).ToList();
+                if (fields.All(f => f is "scene" or "kind" or "type")) continue;
+                foreach (var (t, _, data) in group.Value) {
+                    var key = Key(stem, suffix, fields, data);
+                    if (!Received.TryGetValue(key, out var times)) Received[key] = times = new List<double>();
+                    times.Add(t);
+                }
+
+                if (!Families.TryGetValue(stem, out var list)) Families[stem] = list = sends.Select(s => new Sent { T = s.t, Record = s.record }).ToList();
+                for (var i = 0; i < list.Count; i++) list[i].Keys.Add(Key(stem, suffix, fields, sends[i].data));
+            }
         }
 
-        foreach (var key in twice) seen.Remove(key);
-        return seen;
-    }
-
-    /// <summary>"family|field=value|..." of a send or receive event, null for other records.</summary>
-    private static string? EventKey(JObject record, bool sent) {
-        if ((string?) record["k"] != "event" || record["data"] is not JObject data || (string?) data["event"] is not { } name) return null;
-        var cut = name.LastIndexOf('_');
-        if (cut <= 0) return null;
-        var suffix = name.Substring(cut + 1);
-        if (sent ? suffix != "sent" : !ReceiveSuffixes.Contains(suffix)) return null;
-        var fields = KeyFields.Where(f => data[f] is JValue v && v.Type != JTokenType.Null)
+        private static string Key(string stem, string suffix, List<string> fields, JObject data) =>
             // Copies of an object are called "(Clone)" on the other side.
-            .Select(f => f + "=" + data[f]!.ToString().Replace("(Clone)", ""));
-        return name.Substring(0, cut) + "|" + string.Join("|", fields);
+            $"{stem}_{suffix} " + string.Join(" ", fields.Select(f => f + "=" + data[f]!.ToString(Formatting.None).Replace("(Clone)", "").Trim('"')));
+
+        private static Dictionary<(string stem, string suffix), List<(double t, JObject record, JObject data)>> Events(Player p, bool sent) {
+            var result = new Dictionary<(string, string), List<(double, JObject, JObject)>>();
+            foreach (var (t, record) in p.Records) {
+                if ((string?) record["k"] != "event" || record["data"] is not JObject data || data["event"]?.ToString() is not { } name) continue;
+                var cut = name.LastIndexOf('_');
+                if (cut <= 0) continue;
+                var suffix = name.Substring(cut + 1);
+                if (sent ? suffix != "sent" : !ReceiveSuffixes.Contains(suffix)) continue;
+                var key = (name.Substring(0, cut), suffix);
+                if (!result.TryGetValue(key, out var list)) result[key] = list = new List<(double, JObject, JObject)>();
+                list.Add((t, record, data));
+            }
+
+            return result;
+        }
+
+        /// <summary>Median of (receive time - send time) over the events that occur exactly once on both sides.</summary>
+        public (double delta, int count)? Delta() {
+            var once = Families.Values.SelectMany(f => f).SelectMany(s => s.Keys.Select(k => (key: k, s.T)))
+                .GroupBy(x => x.key).Where(g => g.Count() == 1).Select(g => g.First());
+            var deltas = once.Where(x => Received.TryGetValue(x.key, out var times) && times.Count == 1)
+                .Select(x => Received[x.key][0] - x.T).OrderBy(d => d).ToList();
+            return deltas.Count == 0 ? null : (deltas[deltas.Count / 2], deltas.Count);
+        }
     }
 
-    /// <summary>Median of (receive time - send time) for events from one player to another, with the count.</summary>
-    private static (double delta, int count)? Delta(Player from, Player to) {
-        var sent = UniqueEvents(from, true);
-        var received = UniqueEvents(to, false);
-        var deltas = sent.Where(s => received.ContainsKey(s.Key)).Select(s => received[s.Key] - s.Value).OrderBy(d => d).ToList();
-        return deltas.Count == 0 ? null : (deltas[deltas.Count / 2], deltas.Count);
-    }
+    // Clock ---------------------------------------------------------------------------------------------------------
 
     private static double HalfRtt(Player p) {
         var values = p.Records.Select(r => r.record["data"] is JObject d && (string?) d["event"] == "net_stats" && (string?) d["role"] != "server"
@@ -155,8 +189,8 @@ public static class Timeline {
             (Player other, Player via, double offset, int count, string source)? best = null;
             foreach (var other in open)
             foreach (var via in done) {
-                var forward = Delta(via, other);
-                var back = Delta(other, via);
+                var forward = new Direction(via, other).Delta();
+                var back = new Direction(other, via).Delta();
                 double offsetToVia;
                 string source;
                 if (forward != null && back != null) {
@@ -296,31 +330,40 @@ public static class Timeline {
         return map;
     }
 
-    /// <summary>Events sent by one player that the other, being in the same room, never logged. Only event families the
-    /// other did receive from somebody at least once are judged.</summary>
+    /// <summary>Events sent by one player that the other, being in the same room, never logged. Only event families of
+    /// which at least one did arrive are judged; these are candidates, not proof.</summary>
     private static void MissingEvents(Player from, Player to, Options o, Result result) {
-        var received = new Dictionary<string, List<double>>();
-        var families = new HashSet<string>();
-        foreach (var (t, record) in to.Records) {
-            if (EventKey(record, false) is not { } key) continue;
-            families.Add(key.Substring(0, key.IndexOf('|')));
-            if (!received.TryGetValue(key, out var list)) received[key] = list = new List<double>();
-            list.Add(t + to.Offset);
-        }
-
-        if (families.Count == 0) return;
+        if (to.Records.Count == 0) return;
+        var direction = new Direction(from, to);
         var there = Samples(to, "sample");
-        foreach (var (t, record) in from.Records) {
-            if (EventKey(record, true) is not { } key || record["data"] is not JObject data) continue;
-            var family = key.Substring(0, key.IndexOf('|'));
-            if (!families.Contains(family)) continue;
-            var at = t + from.Offset;
-            var scene = (string?) data["scene"] ?? (string?) record["scene"];
-            var sample = Nearest(there, at, 2);
-            if (sample == null || scene == null || (string?) sample["scene"] != scene) continue;
-            if (at > to.Records[to.Records.Count - 1].t + to.Offset - o.EventWindow) continue;
-            if (received.TryGetValue(key, out var times) && times.Any(x => x >= at - 1 && x <= at + o.EventWindow)) continue;
-            result.Differences.Add(new Difference { T = at, Until = at, Kind = "missing-event", Text = $"{from.Name} sent {key.Replace("|", " ")}; {to.Name} (same room) has no matching receive" });
+        var end = to.Records[to.Records.Count - 1].t + to.Offset;
+        foreach (var family in direction.Families) {
+            var missing = new List<Sent>();
+            var arrived = 0;
+            foreach (var sent in family.Value) {
+                var at = sent.T + from.Offset;
+                if (sent.Keys.Any(k => direction.Received.TryGetValue(k, out var times) &&
+                                      times.Any(x => x + to.Offset >= at - 1 && x + to.Offset <= at + o.EventWindow))) {
+                    arrived++;
+                    continue;
+                }
+
+                var scene = sent.Record["data"]?["scene"]?.ToString() ?? (string?) sent.Record["scene"];
+                var sample = Nearest(there, at, 2);
+                if (sample == null || scene == null || (string?) sample["scene"] != scene || at > end - o.EventWindow) continue;
+                missing.Add(sent);
+            }
+
+            if (arrived == 0) continue;
+            foreach (var sent in missing.Take(MaxMissingPerFamily)) {
+                var at = sent.T + from.Offset;
+                result.Differences.Add(new Difference { T = at, Until = at, Kind = "missing-event", Text = $"{from.Name} sent {sent.Keys[0]}; {to.Name} (same room) has no matching receive" });
+            }
+
+            if (missing.Count > MaxMissingPerFamily) {
+                var at = missing[MaxMissingPerFamily].T + from.Offset;
+                result.Differences.Add(new Difference { T = at, Until = at, Kind = "missing-event", Text = $"{from.Name} to {to.Name}: {missing.Count - MaxMissingPerFamily} more {family.Key} without a receive ({arrived} arrived)" });
+            }
         }
     }
 
