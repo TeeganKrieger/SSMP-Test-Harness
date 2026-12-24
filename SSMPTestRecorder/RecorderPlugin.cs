@@ -39,7 +39,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     private float _nextSample, _nextEntities, _nextPerf, _nextSlow;
     private int _frames, _dropped, _marks;
     private float _frameTime, _frameMax;
-    private bool _wasDead, _closed;
+    private bool _wasDead, _closed, _markPressed;
     private GUIStyle? _style;
 
     private void Awake() {
@@ -80,7 +80,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         var message = args.Data?.ToString() ?? "";
         var error = (args.Level & (LogLevel.Error | LogLevel.Fatal)) != 0 ||
                     ((args.Level & LogLevel.Warning) != 0 && message.IndexOf("Exception", StringComparison.Ordinal) >= 0);
-        if (!error && !message.StartsWith("[SSMP-TEST] ", StringComparison.Ordinal)) return;
+        if (!error && !Scrubber.IsTestLine(message)) return;
         _log.Enqueue((DateTime.UtcNow, args.Source.SourceName, args.Level, message));
     }
 
@@ -103,7 +103,10 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
                 Write("scene", new JObject());
             }
 
-            if (Input.GetKeyDown(_markKey.Value)) Mark();
+            if (_markPressed) {
+                _markPressed = false;
+                Mark();
+            }
             DrainLog();
             var hero = HeroController.UnsafeInstance;
             var dead = hero != null && hero.cState.dead;
@@ -141,7 +144,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     private void DrainLog() {
         for (var i = 0; i < 500 && _log.TryDequeue(out var entry); i++) {
             var (time, source, level, message) = entry;
-            if (message.StartsWith("[SSMP-TEST] ", StringComparison.Ordinal)) {
+            if (Scrubber.IsTestLine(message)) {
                 var data = _scrubber.Event(message);
                 if (data == null || Limited((string?) data["event"] ?? "")) continue;
                 Write("event", new JObject { ["data"] = data }, time);
@@ -282,9 +285,12 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         }
     }
 
-    // The only thing shown: one line at the main menu.
+    // The mark key is read from the GUI events (as the game's own input system leaves them alone); the only thing shown is
+    // one line at the main menu.
     private void OnGUI() {
-        if (_file == null || _scene != "Menu_Title") return;
+        if (_file == null) return;
+        if (Event.current is { type: EventType.KeyDown } key && key.keyCode != KeyCode.None && key.keyCode == _markKey.Value) _markPressed = true;
+        if (_scene != "Menu_Title") return;
         _style ??= new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.LowerCenter };
         GUI.Label(new Rect(0, Screen.height - 30, Screen.width, 26), "Recording for the play test", _style);
     }

@@ -22,13 +22,19 @@ public sealed class Scrubber {
         "osuser|windowsuser|directory|settingsfile|multiplayerpath)$|(path|dir|folder|(?<!pro)file)$",
         RegexOptions.IgnoreCase);
 
+    // The mod's log lines start with the class that wrote them: "[SSMP.Util.TestEventLog] [SSMP-TEST] {...}". Only there
+    // does the marker count: a line that merely quotes it (a chat line in the server's log, say) is no event.
+    private static readonly Regex TestLine = new(@"^(\[[\w.+`<>]+\] )?\[SSMP-TEST\] ");
+
+    public static bool IsTestLine(string message) => TestLine.IsMatch(message);
+
     private static readonly (Regex pattern, string with)[] Patterns = {
         (new Regex(@"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s""'<>]+"), "<url>"),
         // Windows drive and network paths, then absolute Unix paths: to the end of the quoted part or line (they may contain spaces).
         (new Regex(@"(?<![a-zA-Z])[a-zA-Z]:[\\/][^""'<>|\r\n]*"), "<path>"),
         (new Regex(@"\\\\[^\\/\s""']+[\\/][^""'<>|\r\n]*"), "<path>"),
         (new Regex(@"(?<![\w.\-)])(~|/(home|Users|mnt|media|run|var|tmp|opt|srv|root|etc|usr))/[^""'<>|\r\n]*"), "<path>"),
-        (new Regex(@"(?<![\d.])(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?(?![\d.])"), "<ip>"),
+        (new Regex(@"(?<![\d.])(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?(?![\d.]|\+[0-9a-f])"), "<ip>"),
         (new Regex(@"(?<![\w:])(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){0,6}:(:[0-9a-fA-F]{1,4}){1,6}|([0-9a-fA-F]{1,4}:){1,6}:([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,5})?)(%\w+)?(?![\w:])"), "<ip>"),
         (new Regex(@"\b\d{15,20}\b"), "<id>"),
         // Host names: lower-case well known endings only, so C# names such as System.Net stay.
@@ -98,11 +104,14 @@ public sealed class Scrubber {
 
     /// <summary>The event of a "[SSMP-TEST] {json}" log message, scrubbed; null for other or dropped lines.</summary>
     public JObject? Event(string message) {
-        const string prefix = "[SSMP-TEST] ";
-        if (!message.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var marker = TestLine.Match(message);
+        if (!marker.Success) return null;
         JObject data;
         try {
-            data = JObject.Parse(message.Substring(prefix.Length));
+            var json = message.Substring(marker.Length);
+            // before parsing: a chat event is dropped whatever its other fields are called
+            if (json.StartsWith("{\"event\":\"chat\"", StringComparison.Ordinal)) return null;
+            data = JObject.Parse(json);
         } catch (Exception) {
             return null;
         }
