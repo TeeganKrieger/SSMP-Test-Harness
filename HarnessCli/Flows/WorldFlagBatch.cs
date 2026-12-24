@@ -202,6 +202,7 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                         var cmd = mode == "world" ? $"/worlddata set pd {e.Key} {Fmt(e.Target)} {names[i]}" : SceneCmd(e.Key, Fmt(e.Target));
                         var r = await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = cmd }, 10000);
                         if (!Hx.Ok(r)) Fail($"{e.Key}: {cmd}: {Hx.Err(r)}");
+                        await Task.Delay(CommandGapMs, FlowContext.Ct);
                     }
                 }
             }
@@ -487,8 +488,10 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
                     foreach (var (inst, _) in e.before) {
                         if (!names.TryGetValue(inst, out var user) || B(e.before, inst) == null) continue;
                         await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = $"/worlddata set pd {e.key} {Fmt(B(e.before, inst))} {user}" }, 10000);
+                        await Task.Delay(CommandGapMs);
                     }
                 } else await Hx.Call(backend, host, "ssmp/command", new JsonObject { ["text"] = SceneCmd(e.key, Fmt(B(e.before, host))) }, 10000);
+                await Task.Delay(CommandGapMs);
             }
 
             if (mode == "items") {
@@ -586,8 +589,13 @@ internal sealed class WorldFlagBatch(IHarnessBackend backend, IReadOnlyDictionar
         return new SaveSnap(d, (string?) res?["sha256"], (string?) res?["mtimeUtc"]);
     }
 
+    // Up to kit 45 the mod sends one chat command per packet; faster ones overwrite each other
+    private const int CommandGapMs = 120;
+
     private static string SceneCmd(string key, string value) {
         var (scene, id) = ItemParts(key);
+        // The int of an object with a bool of the same ID (mod from kit 46 on)
+        if (key.EndsWith("|int") && !id.EndsWith("|int")) id += "|int";
         return $"/worlddata set {scene} \"{id}\" {value}";
     }
 
