@@ -17,7 +17,7 @@ internal static class SlotLockSelfTest {
         public string Machine = "pc";
         public string State = "MAIN_MENU";
         public int Slot;
-        public bool Hosting, Connected, LoadFails;
+        public bool Hosting, Connected, LoadFails, Worlds;
     }
 
     private sealed class Fake : IHarnessBackend {
@@ -34,7 +34,8 @@ internal static class SlotLockSelfTest {
                 case "status":
                     result = new JsonObject {
                         ["game"] = new JsonObject { ["gameState"] = g.State },
-                        ["ssmp"] = new JsonObject { ["hostingServer"] = g.Hosting, ["connected"] = g.Connected, ["saveFolder"] = "multiplayer" }
+                        ["ssmp"] = new JsonObject { ["hostingServer"] = g.Hosting, ["connected"] = g.Connected, ["saveFolder"] = "multiplayer",
+                            ["worlds"] = g.Worlds, ["fullSyncSetting"] = true, ["saveDir"] = g.Worlds ? $"C:/x\\ssmp\\instances\\{instance}\\worlds-cache" : "C:/x\\ssmp" }
                     };
                     break;
                 case "reflect/get": result = new JsonObject { ["value"] = g.Slot }; break;
@@ -103,6 +104,15 @@ internal static class SlotLockSelfTest {
             games.Games["pc-a"].State = "MAIN_MENU";
             games.Games["pc-a"].Hosting = games.Games["pc-a"].Connected = false;
             Check(Refused(Do("pc-a", "ssmp/host", 1, 26961)) && Hx.Ok(Do("pc-a-7", "ssmp/host", 7, 26961)), "ports: a port stays with its host between leaving and hosting again");
+
+            // world-bound saves: every game loads "slot 1" of its own folder
+            foreach (var n in new[] { "pc-a-3", "pc-a-4", "pc-a-5" }) games.Games[n] = new Game { Machine = "pc3", Worlds = true };
+            Check(Hx.Ok(Do("pc-a-3", "ssmp/host", 1, 26970)) && Hx.Ok(Do("pc-a-4", "ssmp/connect", 1, 26970)), "slots: worlds share no slot");
+            Check(Refused(Do("pc-a-5", "ssmp/host", 1, 26970)) && Hx.Ok(Do("pc-a-5", "ssmp/host", 1, 26971)), "ports: also guarded with worlds");
+            games.Games["pc-a-6"] = new Game { Machine = "pc3" };
+            Check(Hx.Ok(Do("pc-a-6", "save/load", 1)), "slots: a world game holds no slot of the shared folder");
+            games.Games["pc-a-5"].Worlds = false;
+            Check(Refused(Do("pc-a-5", "save/load", 1)), "slots: old slots stay guarded");
         } finally {
             try { Directory.Delete(dir, true); } catch (IOException) { }
         }

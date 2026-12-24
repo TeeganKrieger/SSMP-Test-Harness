@@ -107,7 +107,22 @@ internal sealed class SlotLocks(string? path = null, Func<DateTime>? clock = nul
         var state = (string?) Hx.R(st)?["game"]?["gameState"];
         // a single-player game holds a slot of the other (default) folder: nothing a multiplayer load writes to
         if (state is null or "MAIN_MENU" || (string?) Hx.R(st)?["ssmp"]?["saveFolder"] == "default") return (null, hosting);
+        // a character of a world lies in the game's own folder (its slot number is always 1): shared with nobody
+        if (InOwnWorldFolder(Hx.R(st)?["ssmp"], instance)) return (null, hosting);
         return (await LoadedSlot(b, instance), hosting);
+    }
+
+    private static bool InOwnWorldFolder(JsonNode? ssmp, string instance) =>
+        ((string?) ssmp?["saveDir"])?.Replace('\\', '/').TrimEnd('/').EndsWith($"/instances/{instance}/worlds-cache", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>
+    /// Whether hosting or joining will load a character of a world and no save slot: the mod has world-bound saves and full sync is on (the plugin's own rule).
+    /// </summary>
+    public static bool LoadsWorld(JsonNode? ssmp, JsonObject? args) {
+        if ((bool?) ssmp?["worlds"] != true) return false;
+        var fullSync = args?["fullSync"]?.ToString();
+        if (string.IsNullOrEmpty(fullSync)) fullSync = ssmp["fullSyncSetting"]?.ToString();
+        return !string.Equals(fullSync, "false", StringComparison.OrdinalIgnoreCase);
     }
 
     public static async Task<int?> LoadedSlot(IHarnessBackend b, string instance) {
@@ -166,10 +181,11 @@ internal sealed class SlotLockBackend(IHarnessBackend inner, SlotLocks? locks = 
         var slot = Int(args?["slot"]);
         int? port = name == "ssmp/host" ? Int(args?["port"]) ?? 26960 : null;
         if (slot == null && port == null) return await inner.Call(instance, command, args, timeoutMs);
-        if (name != "save/load" && args?["skipIfConnected"]?.ToString() != "false") {
+        if (name != "save/load") {
+            var ssmp = (await inner.Call(instance, "status", null, 10000))["result"]?["ssmp"];
             // a game that is connected already loads nothing
-            var st = await inner.Call(instance, "status", null, 10000);
-            if ((bool?) st["result"]?["ssmp"]?["connected"] == true) return await inner.Call(instance, command, args, timeoutMs);
+            if (args?["skipIfConnected"]?.ToString() != "false" && (bool?) ssmp?["connected"] == true) return await inner.Call(instance, command, args, timeoutMs);
+            if (SlotLocks.LoadsWorld(ssmp, args)) slot = null; // the port stays guarded
         }
 
         var (refusal, release) = await _locks.Claim(inner, instance, slot, port);
