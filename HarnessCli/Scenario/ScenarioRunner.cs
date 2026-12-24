@@ -128,6 +128,15 @@ public sealed class ScenarioRunner(IHarnessBackend backend, JsonObject scenario,
             }
         }
 
+        // A result is only there under a step's saveAs ("id" alone is for "since")
+        var everyStep = new[] { "setup", "steps", "teardown" }.SelectMany(p => scenario[p] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var saved = everyStep.Select(s => (string?) s["saveAs"]).OfType<string>().ToHashSet();
+        foreach (var step in everyStep) {
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(step.ToJsonString(), @"\$\{(\w+)\.result\b")) {
+                if (!saved.Contains(m.Groups[1].Value)) problems.Add($"step '{(string?) step["name"]}': ${{{m.Groups[1].Value}.result...}} but no step has saveAs '{m.Groups[1].Value}'");
+            }
+        }
+
         return problems;
     }
 
