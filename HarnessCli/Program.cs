@@ -762,6 +762,7 @@ public static class Program {
 
     /// <summary>Runs one flow as a scenario whose only step includes it; role "game" is the target instance.</summary>
     private static async Task<int> Flow(Args a) {
+        Flows.FlowGuard.CheckOptions(a);
         if (a.Positional.Count != 1) throw new UsageException("flow needs exactly one flow name");
         var name = a.Positional[0];
         var path = FlowPath(name);
@@ -784,6 +785,7 @@ public static class Program {
 
         var flowObj = JsonNode.Parse(File.ReadAllText(path), documentOptions: ScenarioJson) as JsonObject;
         var multi = (bool?) flowObj?["multiInstance"] == true;
+        await Flows.FlowGuard.Require(backend, flowObj!, a);
         if ((string?) flowObj?["builtin"] is { } builtin) return await RunBuiltinFlow(builtin, flowObj!, flowName, backend, instances, a, multi);
         if (instances["game"] == null && !multi) {
             var connected = (await backend.Instances()).Select(i => (string?) i?["instance"]).OfType<string>().ToList();
@@ -1372,4 +1374,5 @@ public sealed class Args {
     public string? Option(string key) => _options.LastOrDefault(o => o.key == key).value;
     public IEnumerable<string> Options(string key) => _options.Where(o => o.key == key && o.value != null).Select(o => o.value!);
     public bool Flag(string key) => _options.Any(o => o.key == key);
+    public IEnumerable<string> OptionNames => _options.Select(o => o.key);
 }

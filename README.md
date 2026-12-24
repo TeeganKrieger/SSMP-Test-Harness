@@ -1022,6 +1022,10 @@ no kit redeploy, no CLI rebuild.
 * Prefer the narrowest fix (fsm/send of the game's own event) over raw field writes; test with `undo/mark` set; do not leave unrecorded fixes in the session:
   anything that worked goes into a recipe, anything that did not gets reverted with `reflect/undo`.
 
+## What `harness flow` refuses
+
+A flow always runs. Before anything is done it refuses: an option it does not know (to only check or show a flow use `harness flows validate NAME` / `harness flows NAME`); and, while any connected game is connected to or hosting a session, a flow without `--instance NAME`. A multi-instance flow takes its games from its variables: while a game is in a session, name them with `--var` (none of them may come from a default that is in a session).
+
 ## World-bound saves (mod branch feat/worlds)
 
 A session is a world (`<save dir>/ssmp/instances/<instance>/worlds/<folder>/save.json`) plus characters; a game's slot is only a cache (`.../worlds-cache`). Single-player saves and the old `ssmp/user{N}.dat` slots are not used by a session.

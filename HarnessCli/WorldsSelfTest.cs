@@ -42,6 +42,7 @@ internal static class WorldsSelfTest {
 
         Guard();
         Export();
+        FlowStart();
         return _failures;
     }
 
@@ -122,6 +123,31 @@ internal static class WorldsSelfTest {
         Check(J(2, before, Folder(("user2.dat", "new"))) == SaveExpect.Verdict.Unexpected, "export: overwritten without the copy: alert");
         Check(J(2, before, Folder(("user2.dat", "new"), (copy, "something"))) == SaveExpect.Verdict.Unexpected, "export: the copy is not the old save: alert");
         Check(J(2, before, Folder(("user2.dat", "new"), (copy, "old"), ("user1.dat", "x"))) == SaveExpect.Verdict.Unexpected, "export: another file too: alert");
+    }
+
+    private static void FlowStart() {
+        bool Refused(string args) {
+            try {
+                FlowGuard.CheckOptions(new Args(args.Split(' ')));
+                return false;
+            } catch (UsageException) {
+                return true;
+            }
+        }
+
+        Check(Refused("world-convert --expand") && Refused("host --dry-run") && Refused("host --varr x=1") && !Refused("host --instance pc-a --var slot=2 --verbose"),
+            "flow start: an unknown option stops it");
+
+        string[] all = ["pc-a", "pc-a-2", "pc-a-3", "pc-a-4"], busy = ["pc-a", "pc-a-2"];
+        var none = new Dictionary<string, string>();
+        var pair = new Dictionary<string, string> { ["hostInstance"] = "pc-a", ["clientInstance"] = "pc-a-2", ["port"] = "26960" };
+        var other = new Dictionary<string, string> { ["hostInstance"] = "pc-a-3", ["clientInstance"] = "pc-a-4" };
+        Check(FlowGuard.Refusal(false, false, busy, all, none, none) != null && FlowGuard.Refusal(false, true, busy, all, none, none) == null &&
+              FlowGuard.Refusal(false, false, [], all, none, none) == null, "flow start: without --instance refused while a game is in a session");
+        Check(FlowGuard.Refusal(true, false, busy, all, pair, none) != null && FlowGuard.Refusal(true, false, busy, all, pair, other) == null &&
+              FlowGuard.Refusal(true, false, busy, all, pair, new Dictionary<string, string> { ["hostInstance"] = "pc-a-3" }) != null &&
+              FlowGuard.Refusal(true, false, busy, all, pair, pair) == null && FlowGuard.Refusal(true, false, busy, all, none, none) != null,
+            "flow start: a multi-instance flow needs its games named while a game is in a session");
     }
 
     private readonly record struct JObjectCount(int Files) {
