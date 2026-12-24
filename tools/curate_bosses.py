@@ -131,6 +131,7 @@ B(id='fourthchorus', name='Fourth Chorus', scene='Bone_East_08', additive='Bone_
 B(id='unravelled', name='The Unravelled', scene='Ward_02', additive='Ward_02_boss', gate='right1', d=['wardBossDefeated'], e=['wardBossEncountered'], type='TheUnravelled', entity='Conductor Boss',
   conf='inferred', fconf='inferred', notes='Ward boss (Ward_02_boss; Memory_Silk_Heart_WardBoss is the memory variant, excluded); registry entity "Conductor Boss". Parent Ward_02 is a slow scene (load timed out at 60 s). No defeated* prefix -> no boss_defeat_shared event.')
 B(id='fatheroftheflame', name='Father of the Flame', scene='Belltown_08', gate='right1', enterX=85, enterY=12, enterWalk=-25, d=['defeatedWispPyreEffigy'], type='FatherOfTheFlame', entity='Wisp Pyre Effigy', conf='verified-in-game', fconf='confirmed',
+  fsmBoss={'match': r'Boss Scene/Wisp Pyre Effigy(\(Clone\))?$', 'fsm': 'Summon Control', 'hpVar': 'HP', 'killEvent': 'FINAL BREAK'},  # no health object
   notes='Belltown_08 from the right gate (late-entry runs, 2026-12). The health sits below the entity root: match by the entity name or type.')
 B(id='pinstress', name='Pinstress', scene='Peak_07', gate='top2', e=['PinstressPeakBattleAccepted'], type='Pinstress', entity='Pinstress Boss', conf='confirmed-by-census', fconf='none', notes='no defeated flag; the fight is accepted via the quest (PinstressPeakBattleOffered/Accepted).')
 B(id='widow', name='Widow', scene='Belltown_Shrine', gate='top1', d=['spinnerDefeated'], e=['encounteredSpinner'], type='Widow', entity='Spinner Boss', conf='confirmed-by-census', fconf='confirmed', notes='SpinnerDefeatedTimePassed is a timer flag. No "defeated*" prefix -> no boss_defeat_shared event.')
@@ -317,6 +318,7 @@ for t in T:
         ('confidence', conf), ('flagConfidence', t.get('fconf', 'unknown')), ('slowVerified', bool(t.get('slowok'))),
         ('blockers', blockers), ('ssmpGaps', gaps), ('notes', t.get('notes', '')),
     ])
+    if 'fsmBoss' in t: entry['fsmBoss'] = t['fsmBoss']  # fight-batch reads and finishes it by its FSM
     if 'req' in t: entry['requiredFlags'] = t['req']
     if 'noFight' in t: entry['noFight'] = t['noFight']  # fight-batch/late-batch skip it with this reason
     # hand-curated s19 additions (preferSceneHost, requiredFlags, defeatCriteria.controlStates/hpZeroOnOther, notes): tools/boss_patch.py

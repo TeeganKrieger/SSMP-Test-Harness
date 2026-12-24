@@ -115,6 +115,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new FlagRefCommands(this).Register(dispatcher);
             new SessionCommands(this).Register(dispatcher);
             MemoryCommands.Register(this, dispatcher);
+            OfflinePlay.Register(this, dispatcher);
             new ActCommands().Register(dispatcher);
             new ToolCommands().Register(dispatcher);
             new QuestCommands().Register(dispatcher);

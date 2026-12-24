@@ -308,6 +308,24 @@ public static class Arena {
         // Heroes that stay are obstacles for the ones that move.
         for (var i = 0; i < states.Count; i++) if (verdicts[i].Ok && states[i].X != null && states[i].Scene == expectedScene) chosenX.Add(states[i].X!.Value);
         var finalPos = new Dictionary<string, (double x, double y)?>();
+        async Task<bool> BesideMate(int i) {
+            for (var j = 0; j < order.Count; j++) {
+                // one that was already in place, or was put there before this one
+                if (j == i || !(verdicts[j].Ok || (j < i && (bool?) heroesJson[j]?["moved"] == true))) continue;
+                var mate = (await Read(order[j], order[j])).h;
+                if (mate.Scene != expectedScene || mate.X is not { } x || mate.Y is not { } y || !arena!.Rect.Contains(x, y, 0)) continue;
+                var set = await Call(order[i], "hero/set", new JsonObject { ["x"] = x, ["y"] = y, ["snapToFloor"] = true, ["floor"] = "below", ["floorWaitMs"] = 3000 }, 15000);
+                if (!Hx.Ok(set)) continue;
+                if (settleMs > 0) await Task.Delay(settleMs, ct);
+                var landed = (await Read(order[i], order[i])).h.Y;
+                if (landed == null || Math.Abs(landed.Value - y) > 1.5) continue;
+                Say($"{order[i]}: no floor spot of its own, set down where {order[j]} stands ({x:0.#},{y:0.#})");
+                return true;
+            }
+
+            return false;
+        }
+
         for (var i = 0; i < states.Count; i++) {
             var h = states[i];
             var inst = order[i];
@@ -366,6 +384,14 @@ public static class Arena {
                     entry["reason"] = verdicts[i].Reason;
                     Say($"{inst}: MOVED from ({h.X:0.#},{h.Y:0.#}) [{verdicts[i].Reason}] to x {spot.X:0.#} on floor y {spot.FloorY:0.#}");
                     break;
+                }
+
+                // a shaft or a room over spikes: no floor the probe knows, but the other player stands somewhere in it
+                if (warn != null && (bool?) entry["moved"] != true && await BesideMate(i)) {
+                    warn = null;
+                    moved++;
+                    entry["moved"] = true;
+                    entry["reason"] = verdicts[i].Reason;
                 }
 
                 if (warn != null && (bool?) entry["moved"] != true) entry["unplaced"] = true;
