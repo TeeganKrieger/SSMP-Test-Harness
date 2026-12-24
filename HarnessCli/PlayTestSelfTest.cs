@@ -47,6 +47,7 @@ public static class PlayTestSelfTest {
                      ("user 76561198012345678 joined", "76561198"),
                      ("No such host is known (play.example.org:26960)", "example"),
                      ("see https://example.com/a?b=1", "example"),
+                     ("lost connection to games.example.pl", "example"),
                      ("maria's machine marias-pc", "maria") }) {
             var output = s.Text(input);
             Check(!output.Contains(forbidden, StringComparison.OrdinalIgnoreCase), $"scrub: {input} -> {output}");

@@ -38,7 +38,7 @@ public sealed class Scrubber {
         (new Regex(@"(?<![\w:])(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){0,6}:(:[0-9a-fA-F]{1,4}){1,6}|([0-9a-fA-F]{1,4}:){1,6}:([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,5})?)(%\w+)?(?![\w:])"), "<ip>"),
         (new Regex(@"\b\d{15,20}\b"), "<id>"),
         // Host names: lower-case well known endings only, so C# names such as System.Net stay.
-        (new Regex(@"\b[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|de|io|dev|me|eu|uk|fr|nl|at|ch|info|xyz|gg|internal|local|lan|home)\b(:\d{1,5})?"), "<host>")
+        (new Regex(@"\b[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|de|io|dev|me|eu|uk|fr|nl|at|ch|info|xyz|gg|internal|local|lan|home|pl|se|no|dk|fi|es|it|be|cz|ru|us|ca|au|br|jp|app|cloud|link|online|site)\b(:\d{1,5})?"), "<host>")
     };
 
     private readonly List<Regex> _secrets = new();
