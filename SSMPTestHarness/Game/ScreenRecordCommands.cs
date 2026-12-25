@@ -17,7 +17,7 @@ namespace SSMPTestHarness.Game;
 /// </summary>
 internal sealed class ScreenRecordCommands {
     private const long MaxBytes = 192L * 1024 * 1024;
-    private const int MaxFrames = 2400, MaxPending = 4, MaxCalibrations = 30;
+    private const int MaxFrames = 2400, MaxPending = 4, MarkerAttempts = 5;
     private const long MaxAnswerBytes = 6L * 1024 * 1024;
 
     private sealed class Recording {
@@ -25,18 +25,34 @@ internal sealed class ScreenRecordCommands {
         public int Width, Height, Hz;
         public double Seconds;
         public bool Active, HideOverlay;
-        public int Pending, Dropped, Errors, Calibrations;
+        public int Pending, Dropped, Errors;
         public long NextIndex;
-        /// <summary>Stored rows are bottom-up; null until a picture could tell (then the graphics API's usual order is assumed).</summary>
+        /// <summary>Stored rows are bottom-up, measured with the marker; null when it was not found (then the API's usual order is assumed).</summary>
         public bool? BottomUp;
+        public int MarkerTries;
+        public double MarkerFirst, MarkerLast;
         public string Scene = "";
     }
 
     private readonly HarnessPlugin _plugin;
     private Recording? _rec;
+    private bool _marker;
 
     public ScreenRecordCommands(HarnessPlugin plugin) {
         _plugin = plugin;
+    }
+
+    /// <summary>
+    /// Draws the orientation marker while a recording starts: a magenta block at the top left of the screen, where it is by definition. It goes
+    /// through the same capture, scaling and readback as the pictures, so where it arrives says which way up they are.
+    /// </summary>
+    public void OnGUI() {
+        if (!_marker || Event.current is not { type: EventType.Repaint }) return;
+        var previous = GUI.color;
+        GUI.color = new Color(1f, 0f, 1f, 1f);
+        GUI.DrawTexture(new Rect(0, 0, Screen.width / (float) ScreenCodec.MarkerWidthDivisor, Screen.height / (float) ScreenCodec.MarkerHeightDivisor),
+            Texture2D.whiteTexture);
+        GUI.color = previous;
     }
 
     public void Register(CommandDispatcher d) {
@@ -98,9 +114,16 @@ internal sealed class ScreenRecordCommands {
         return new JObject {
             ["recording"] = rec.Active, ["frames"] = count, ["width"] = rec.Width, ["height"] = rec.Height, ["hz"] = rec.Hz,
             ["spanMs"] = span, ["bytes"] = bytes, ["evicted"] = evicted, ["skipped"] = rec.Dropped, ["errors"] = rec.Errors,
-            ["pending"] = Volatile.Read(ref rec.Pending), ["async"] = SystemInfo.supportsAsyncGPUReadback, ["nowMs"] = NowMs()
+            ["pending"] = Volatile.Read(ref rec.Pending), ["async"] = SystemInfo.supportsAsyncGPUReadback, ["nowMs"] = NowMs(),
+            ["orientation"] = Orientation(rec)
         };
     }
+
+    private static JObject Orientation(Recording rec) => new() {
+        ["method"] = rec.BottomUp != null ? "marker" : "api-default", ["bottomUp"] = rec.BottomUp ?? !SystemInfo.graphicsUVStartsAtTop,
+        ["markerFirstRows"] = Math.Round(rec.MarkerFirst, 3), ["markerLastRows"] = Math.Round(rec.MarkerLast, 3), ["attempts"] = rec.MarkerTries,
+        ["graphics"] = SystemInfo.graphicsDeviceType.ToString(), ["uvStartsAtTop"] = SystemInfo.graphicsUVStartsAtTop
+    };
 
     private JToken Read(CommandRequest req) {
         var rec = _rec ?? throw new HarnessException("not_recorded", "nothing recorded yet (screen/record action=start)");
@@ -112,7 +135,7 @@ internal sealed class ScreenRecordCommands {
             frames.Add(new JObject { ["i"] = f.Index, ["t"] = f.TimeMs, ["data"] = Convert.ToBase64String(f.Data) });
         return new JObject {
             ["format"] = ScreenCodec.Format, ["width"] = rec.Width, ["height"] = rec.Height,
-            ["bottomUp"] = rec.BottomUp ?? !SystemInfo.graphicsUVStartsAtTop, ["orientationChecked"] = rec.BottomUp != null,
+            ["bottomUp"] = rec.BottomUp ?? !SystemInfo.graphicsUVStartsAtTop, ["orientationChecked"] = rec.BottomUp != null, ["orientation"] = Orientation(rec),
             ["scene"] = rec.Scene, ["recording"] = rec.Active, ["more"] = more, ["nowMs"] = NowMs(), ["frames"] = frames
         };
     }
@@ -123,20 +146,38 @@ internal sealed class ScreenRecordCommands {
         var overlay = _plugin.Overlay;
         var endOfFrame = new WaitForEndOfFrame();
         // Real time: a paused game (timescale 0) is recorded like a running one
-        var clock = Stopwatch.StartNew();
+        var clock = new Stopwatch();
         var interval = 1.0 / rec.Hz;
         var next = 0.0;
         try {
-            if (overlay != null) {
-                overlay.RecordHidden = rec.HideOverlay;
-                if (rec.HideOverlay) yield return null;
+            if (overlay != null) overlay.RecordHidden = rec.HideOverlay;
+
+            // Which way up the rows arrive differs between graphics setups: measure it, on pictures that are not kept
+            while (rec.Active && rec.BottomUp == null && rec.MarkerTries < MarkerAttempts) {
+                _marker = true;
+                yield return null;
+                yield return endOfFrame;
+                rec.MarkerTries++;
+                try {
+                    Probe(rec);
+                } catch (Exception e) {
+                    _plugin.Log.LogWarning($"[screen/record] orientation probe failed: {e}");
+                }
+
+                var wait = Stopwatch.StartNew();
+                while (Volatile.Read(ref rec.Pending) > 0 && wait.Elapsed.TotalSeconds < 1) yield return null;
             }
+
+            _marker = false;
+            // One picture without the marker before the first one that is kept
+            yield return null;
+            clock.Start();
 
             while (rec.Active && clock.Elapsed.TotalSeconds < rec.Seconds) {
                 yield return endOfFrame;
                 var now = clock.Elapsed.TotalSeconds;
                 // Half a millisecond of slack, else a game at exactly the wanted rate would skip every other picture
-                if (!rec.Active || now + 0.0005 < next) continue;
+                if (!rec.Active || _marker || now + 0.0005 < next) continue;
                 next += interval;
                 if (next < now) next = now + interval;
                 if (Volatile.Read(ref rec.Pending) >= MaxPending) {
@@ -153,6 +194,7 @@ internal sealed class ScreenRecordCommands {
             }
         } finally {
             rec.Active = false;
+            if (_rec == rec) _marker = false;
             // A newer recording keeps the overlay hidden itself
             if (overlay != null && (_rec == rec || _rec is not { Active: true })) overlay.RecordHidden = false;
         }
@@ -161,6 +203,18 @@ internal sealed class ScreenRecordCommands {
     private void Capture(Recording rec) {
         var index = rec.NextIndex++;
         var time = NowMs();
+        Grab(rec, rgba => Store(rec, index, time, rgba));
+    }
+
+    private void Probe(Recording rec) => Grab(rec, rgba => {
+        var (first, last) = ScreenCodec.MarkerShare(Rgb(rec, rgba), rec.Width, rec.Height);
+        rec.MarkerFirst = first;
+        rec.MarkerLast = last;
+        rec.BottomUp = ScreenCodec.BottomUpFromMarker(first, last);
+    });
+
+    /// <summary>This frame's finished picture at the recording's size, handed on as RGBA32 (in a later frame where the GPU reads back asynchronously).</summary>
+    private static void Grab(Recording rec, Action<NativeArray<byte>> use) {
         var full = RenderTexture.GetTemporary(Screen.width, Screen.height, 0, RenderTextureFormat.ARGB32);
         RenderTexture small;
         try {
@@ -170,20 +224,13 @@ internal sealed class ScreenRecordCommands {
             RenderTexture.ReleaseTemporary(full);
         }
 
-        // Which way up the GPU hands the rows out differs between graphics APIs: compare with a plain screenshot until one picture can tell
-        byte[]? reference = null;
-        if (rec.BottomUp == null && rec.Calibrations < MaxCalibrations && index % rec.Hz == 0) {
-            rec.Calibrations++;
-            reference = Reference(rec.Width, rec.Height);
-        }
-
         if (!SystemInfo.supportsAsyncGPUReadback) {
             var tex = new Texture2D(rec.Width, rec.Height, TextureFormat.RGBA32, false);
             var prev = RenderTexture.active;
             try {
                 RenderTexture.active = small;
                 tex.ReadPixels(new Rect(0, 0, rec.Width, rec.Height), 0, 0);
-                Store(rec, index, time, tex.GetRawTextureData<byte>(), reference);
+                use(tex.GetRawTextureData<byte>());
             } finally {
                 RenderTexture.active = prev;
                 UnityEngine.Object.Destroy(tex);
@@ -197,7 +244,7 @@ internal sealed class ScreenRecordCommands {
         AsyncGPUReadback.Request(small, 0, TextureFormat.RGBA32, result => {
             try {
                 if (result.hasError) rec.Errors++;
-                else Store(rec, index, time, result.GetData<byte>(), reference);
+                else use(result.GetData<byte>());
             } finally {
                 RenderTexture.ReleaseTemporary(small);
                 Interlocked.Decrement(ref rec.Pending);
@@ -221,26 +268,7 @@ internal sealed class ScreenRecordCommands {
         return small;
     }
 
-    /// <summary>A plain (stalling) screenshot of this frame at the recording's size, rows bottom-up.</summary>
-    private static byte[] Reference(int width, int height) {
-        var shot = ScreenCapture.CaptureScreenshotAsTexture();
-        var rt = RenderTexture.GetTemporary(width, height, 0);
-        var tex = new Texture2D(width, height, TextureFormat.RGB24, false);
-        var prev = RenderTexture.active;
-        try {
-            Graphics.Blit(shot, rt);
-            RenderTexture.active = rt;
-            tex.ReadPixels(new Rect(0, 0, width, height), 0, 0);
-            return tex.GetRawTextureData();
-        } finally {
-            RenderTexture.active = prev;
-            RenderTexture.ReleaseTemporary(rt);
-            UnityEngine.Object.Destroy(tex);
-            UnityEngine.Object.Destroy(shot);
-        }
-    }
-
-    private static void Store(Recording rec, long index, long time, NativeArray<byte> rgba, byte[]? reference) {
+    private static byte[] Rgb(Recording rec, NativeArray<byte> rgba) {
         var rgb = new byte[rec.Width * rec.Height * 3];
         var pixels = rec.Width * rec.Height;
         for (var i = 0; i < pixels; i++) {
@@ -249,8 +277,11 @@ internal sealed class ScreenRecordCommands {
             rgb[i * 3 + 2] = rgba[i * 4 + 2];
         }
 
-        if (reference != null && rec.BottomUp == null) rec.BottomUp = ScreenCodec.SameRowOrder(reference, rgb, rec.Width, rec.Height);
+        return rgb;
+    }
 
+    private static void Store(Recording rec, long index, long time, NativeArray<byte> rgba) {
+        var rgb = Rgb(rec, rgba);
         Interlocked.Increment(ref rec.Pending);
         ThreadPool.QueueUserWorkItem(_ => {
             try {

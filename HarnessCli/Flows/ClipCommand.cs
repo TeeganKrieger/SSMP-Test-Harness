@@ -70,6 +70,9 @@ public static class ClipCommand {
             }
 
             foreach (var instance in instances) recordings.Add(await Fetch(backend, instance));
+            if (a.Flag("flip"))
+                foreach (var r in recordings)
+                    foreach (var f in r.Frames) ClipImage.Flip(f.Rgb, r.Width, r.Height);
         } finally {
             // Also after Ctrl-C or a failure: recording stops by itself, but need not run that long
             foreach (var instance in started) {
@@ -95,7 +98,7 @@ public static class ClipCommand {
         var (frames, w, h) = (recordings[0].Frames, recordings[0].Width, recordings[0].Height);
         if (recordings.Count == 2)
             (frames, w, h) = ClipImage.SideBySide(frames, w, h, instances[0], recordings[1].Frames, recordings[1].Width, recordings[1].Height, instances[1]);
-        if (framesDir != null) SaveFrames(framesDir, frames, w, h);
+        if (framesDir != null) SaveFrames(framesDir, frames, w, h, recordings.Count == 2 ? ClipImage.Band : 0);
         if (output != null) Write(a, output, frames, w, h);
         return seen ? 0 : 1;
     }
@@ -143,7 +146,10 @@ public static class ClipCommand {
 
             if ((bool?) result["more"] != true || list.Count == 0) {
                 if ((bool?) result["orientationChecked"] == false)
-                    Console.Error.WriteLine($"{instance}: note: the picture was too dark or plain to check which way up it is; if it is upside down, record again with something on screen");
+                    Console.Error.WriteLine($"{instance}: note: which way up the pictures are could not be measured; if they are upside down, add --flip");
+                if (result["orientation"] is JsonObject o)
+                    Console.Error.WriteLine($"{instance}: orientation by {o["method"]}: rows {(bottomUp ? "bottom-up" : "top-down")} " +
+                        $"(marker in first rows {o["markerFirstRows"]}, last rows {o["markerLastRows"]}, {o["graphics"]})");
                 return new Recording(instance, frames, width, height);
             }
         }
@@ -154,7 +160,7 @@ public static class ClipCommand {
         return Hx.R(response) as JsonObject ?? throw new HubException(0, "clip_failed", $"{instance}: {command} answered nothing");
     }
 
-    private static void SaveFrames(string dir, List<ClipFrame> frames, int width, int height) {
+    private static void SaveFrames(string dir, List<ClipFrame> frames, int width, int height, int band) {
         Directory.CreateDirectory(dir);
         var list = new JsonArray();
         for (var i = 0; i < frames.Count; i++) {
@@ -163,7 +169,7 @@ public static class ClipCommand {
             list.Add(new JsonObject { ["file"] = name, ["t"] = frames[i].TimeMs });
         }
 
-        File.WriteAllText(Path.Combine(dir, "frames.json"), new JsonObject { ["width"] = width, ["height"] = height, ["frames"] = list }.ToJsonString());
+        File.WriteAllText(Path.Combine(dir, "frames.json"), new JsonObject { ["width"] = width, ["height"] = height, ["band"] = band, ["frames"] = list }.ToJsonString());
         Console.WriteLine($"{frames.Count} pictures in {Path.GetFullPath(dir)}");
     }
 
@@ -178,12 +184,15 @@ public static class ClipCommand {
         if (all.Count == 0) throw new UsageException("no pictures in " + dir);
         var start = Hx.Long(all[0]["t"])!.Value;
         var frames = new List<ClipFrame>();
+        int? band = null;
         int width = (int) json["width"]!, height = (int) json["height"]!;
         foreach (var f in all) {
             var t = Hx.Long(f["t"])!.Value;
             var seconds = (t - start) / 1000.0;
             if (seconds < low || seconds > high) continue;
-            frames.Add(new ClipFrame(t, ClipImage.ReadPng(Path.Combine(dir, (string) f["file"]!)).rgb));
+            var rgb = ClipImage.ReadPng(Path.Combine(dir, (string) f["file"]!)).rgb;
+            if (a.Flag("flip")) ClipImage.Flip(rgb, width, height, band ??= (int?) json["band"] ?? ClipImage.GuessBand(rgb, width, height));
+            frames.Add(new ClipFrame(t, rgb));
         }
 
         if (frames.Count == 0) throw new UsageException($"no pictures in --cut {a.Option("cut")}");

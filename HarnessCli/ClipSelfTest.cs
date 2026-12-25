@@ -42,10 +42,26 @@ internal static class ClipSelfTest {
         Check(ScreenCodec.Unpack(ScreenCodec.Pack(rgb), 16, 10).SequenceEqual(rgb), "clip: frame codec round trip");
         var flipped = (byte[]) rgb.Clone();
         ScreenCodec.FlipRows(flipped, 16, 10);
-        Check(flipped[0] == 0 && flipped[1] == 225 && ScreenCodec.SameRowOrder(rgb, rgb, 16, 10) == true && ScreenCodec.SameRowOrder(rgb, flipped, 16, 10) == false,
-            "clip: rows flip, and a gradient tells which way up it is");
-        var black = new byte[16 * 10 * 3];
-        Check(ScreenCodec.SameRowOrder(black, black, 16, 10) == null, "clip: a black picture tells nothing about the row order");
+        Check(flipped[0] == 0 && flipped[1] == 225, "clip: rows flip");
+        var marked = Picture(64, 40, (x, y) => x < 16 && y < 5 ? (255, 0, 255) : (10, 10, 10));
+        var (first, last) = ScreenCodec.MarkerShare(marked, 64, 40);
+        Check(ScreenCodec.BottomUpFromMarker(first, last) == false, "clip: marker in the first rows = rows top-down");
+        ScreenCodec.FlipRows(marked, 64, 40);
+        (first, last) = ScreenCodec.MarkerShare(marked, 64, 40);
+        Check(ScreenCodec.BottomUpFromMarker(first, last) == true, "clip: marker in the last rows = rows bottom-up");
+        (first, last) = ScreenCodec.MarkerShare(new byte[64 * 40 * 3], 64, 40);
+        Check(ScreenCodec.BottomUpFromMarker(first, last) == null && ScreenCodec.BottomUpFromMarker(1, 1) == null, "clip: no marker (or both ends) decides nothing");
+
+        // Side by side, then turned: the pictures turn, the caption row stays
+        var one = Picture(8, 6, (_, y) => y == 0 ? (200, 0, 0) : (0, 0, 50));
+        var (both, w, h) = ClipImage.SideBySide([new ClipFrame(0, one)], 8, 6, "a", [new ClipFrame(0, one)], 8, 6, "b");
+        var turned = (byte[]) both[0].Rgb.Clone();
+        ClipImage.Flip(turned, w, h, ClipImage.Band);
+        var band = ClipImage.Band * w * 3;
+        Check(turned.Take(band).SequenceEqual(both[0].Rgb.Take(band)) && turned[(h - 1) * w * 3] == 200 && turned[band] == 0,
+            "clip: --flip turns the pictures and leaves the caption row");
+        Check(ClipImage.GuessBand(both[0].Rgb, w, h) == ClipImage.Band && ClipImage.GuessBand(Picture(20, 20, (_, _) => (9, 9, 9)), 20, 20) == 0,
+            "clip: an old folder of two games is recognised by its gap");
     }
 
     private static void Ring() {
@@ -243,6 +259,12 @@ internal static class ClipSelfTest {
             var cut = Path.Combine(dir, "b.gif");
             ClipCommand.Recut(new Args(["--from-frames", Path.Combine(dir, "f"), "--cut", "0.3..", "--out", cut]), Path.Combine(dir, "f"));
             Check(Decode(File.ReadAllBytes(cut), out _, out _).Count == 1, "clip: cut anew from the single pictures");
+            ClipCommand.Recut(new Args(["--from-frames", Path.Combine(dir, "f"), "--flip", "--out", cut]), Path.Combine(dir, "f"));
+            var turned = Decode(File.ReadAllBytes(cut), out var cw, out var ch);
+            Check(turned[0].rgb[((ch - 1) * cw) * 3] > 200 && turned[0].rgb[(14 * cw) * 3] < 40, "clip: --from-frames --flip turns the saved pictures");
+            await ClipCommand.Record(new Args(["pc-a", "--for", "100ms", "--flip", "--out", cut]), new ClipBackend(0));
+            var single = Decode(File.ReadAllBytes(cut), out var sw, out var sh);
+            Check(single[0].rgb[((sh - 1) * sw) * 3] > 200 && single[0].rgb[0] < 40, "clip: --flip while recording");
         } finally {
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
