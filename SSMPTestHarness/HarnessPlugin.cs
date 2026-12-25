@@ -100,7 +100,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new EntityCommands(this).Register(dispatcher);
             new MiscCommands(this).Register(dispatcher);
             new VisualCommands(this).Register(dispatcher);
-            new ScreenRecordCommands(this).Register(dispatcher);
+            _screenRecorder = new ScreenRecordCommands(this);
+            _screenRecorder.Register(dispatcher);
             new SoundCommands(this).Register(dispatcher);
             new RoomCommands(this).Register(dispatcher);
             new UiCommands().Register(dispatcher);
@@ -179,6 +180,8 @@ public partial class HarnessPlugin : BaseUnityPlugin {
         }
     }
 
+    private ScreenRecordCommands? _screenRecorder;
+
     /// <summary>Role shown in the overlay when the agent did not set one: SSMP scene host / client, else null.</summary>
     private string? OverlayRole() {
         if (_lastSsmpConnected != true) return null;
@@ -188,6 +191,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     /// <summary>IMGUI hook for the status overlay (draws on Repaint only, never consumes events; exceptions swallowed in the overlay).</summary>
     private void OnGUI() {
         if (_active) Overlay?.OnGUI();
+        if (_active) _screenRecorder?.OnGUI();
         if (_active && Event.current is { type: EventType.KeyDown } e && e.keyCode != KeyCode.None && e.keyCode == Settings.CompanionToggleKey.Value) ToggleCompanion();
     }
 

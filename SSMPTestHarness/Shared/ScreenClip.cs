@@ -48,25 +48,33 @@ internal static class ScreenCodec {
         }
     }
 
+    /// <summary>The orientation marker covers this part of the screen, from its top left corner.</summary>
+    public const int MarkerWidthDivisor = 4, MarkerHeightDivisor = 8;
+
     /// <summary>
-    /// Whether a sample is stored in the same row order as a reference picture of the same frame (true), upside down against it (false), or the
-    /// picture cannot tell (null: black or symmetric). Both RGB24 of the same size.
+    /// Where the magenta marker, drawn at the top left of the screen, ended up in a picture: the share of marker colored pixels in the first rows
+    /// and in the last rows (inner part of the marker's area, so scaled edges do not count).
     /// </summary>
-    public static bool? SameRowOrder(byte[] reference, byte[] sample, int width, int height) {
-        if (reference.Length != width * height * 3 || sample.Length != reference.Length) return null;
-        long same = 0, flipped = 0;
-        var row = width * 3;
-        for (var y = 0; y < height; y++) {
-            for (var x = 0; x < row; x++) {
-                same += Math.Abs(reference[y * row + x] - sample[y * row + x]);
-                flipped += Math.Abs(reference[y * row + x] - sample[(height - 1 - y) * row + x]);
+    public static (double first, double last) MarkerShare(byte[] rgb, int width, int height) {
+        var w = width / MarkerWidthDivisor;
+        var h = height / MarkerHeightDivisor;
+        long first = 0, last = 0, total = 0;
+        for (var y = 1; y < h - 1; y++) {
+            for (var x = 1; x < w - 1; x++) {
+                total++;
+                if (IsMarker(rgb, (y * width + x) * 3)) first++;
+                if (IsMarker(rgb, ((height - 1 - y) * width + x) * 3)) last++;
             }
         }
 
-        var max = Math.Max(same, flipped) / (double) reference.Length;
-        if (max < 4 || Math.Min(same, flipped) > 0.5 * Math.Max(same, flipped)) return null;
-        return same < flipped;
+        return total == 0 ? (0, 0) : (first / (double) total, last / (double) total);
     }
+
+    private static bool IsMarker(byte[] rgb, int at) => rgb[at] > 180 && rgb[at + 1] < 80 && rgb[at + 2] > 180;
+
+    /// <summary>Whether the stored rows are bottom-up, from the marker shares; null when the marker is not clearly at one end.</summary>
+    public static bool? BottomUpFromMarker(double first, double last) =>
+        first >= 0.9 && last <= 0.1 ? false : last >= 0.9 && first <= 0.1 ? true : null;
 }
 
 /// <summary>

@@ -5,7 +5,9 @@ namespace HarnessCli.Clip;
 
 /// <summary>Putting two recordings side by side with captions, and the single pictures of a clip as PNG (only our own kind of PNG is read back).</summary>
 public static class ClipImage {
-    private const int Gap = 4, Band = 14;
+    private const int Gap = 4;
+    /// <summary>Height of the caption row above two games side by side.</summary>
+    public const int Band = 14;
 
     /// <summary>A 3x5 font, five rows of three bits each from the top, for instance names.</summary>
     private static readonly Dictionary<char, int> Font = new() {
@@ -44,6 +46,30 @@ public static class ClipImage {
         }
 
         return (result, width, height);
+    }
+
+    /// <summary>Turns the picture below the first <paramref name="band"/> rows upside down, in place (the captions stay).</summary>
+    public static void Flip(byte[] rgb, int width, int height, int band = 0) {
+        var row = width * 3;
+        var tmp = new byte[row];
+        for (int top = band, bottom = height - 1; top < bottom; top++, bottom--) {
+            Array.Copy(rgb, top * row, tmp, 0, row);
+            Array.Copy(rgb, bottom * row, rgb, top * row, row);
+            Array.Copy(tmp, 0, rgb, bottom * row, row);
+        }
+    }
+
+    /// <summary>
+    /// The caption row of a saved picture that does not say (folders of the first `clip --frames`): two games side by side have a black gap down
+    /// the middle, one game has none.
+    /// </summary>
+    public static int GuessBand(byte[] rgb, int width, int height) {
+        if (width <= Gap || (width - Gap) % 2 != 0 || height <= Band) return 0;
+        var left = (width - Gap) / 2;
+        for (var y = 0; y < height; y++)
+            for (var at = (y * width + left) * 3; at < (y * width + left + Gap) * 3; at++)
+                if (rgb[at] != 0) return 0;
+        return Band;
     }
 
     private static void Put(byte[] target, int targetWidth, int x, int y, byte[] rgb, int width, int height) {

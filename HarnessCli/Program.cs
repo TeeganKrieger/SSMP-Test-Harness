@@ -86,9 +86,11 @@ public static class Program {
           harness watch-mark "text"
               While a watch-sync runs: note "something looked wrong now"; the state of both games around that moment is saved under <run>/marks/.
           harness clip INSTANCE [INSTANCE2] [--for 10s] --out FILE.gif [--until-event NAME [--pre 3s] [--timeout 120s]]
-                  [--hz 15] [--width 480] [--max-mb 8] [--frames DIR]   |   --from-frames DIR [--cut A..B] --out FILE.gif
+                  [--hz 15] [--width 480] [--max-mb 8] [--frames DIR] [--flip]
+                  |   --from-frames DIR [--cut A..B] [--flip] --out FILE.gif
           GIF of what is really on screen (fades and UI included). With --until-event: --pre before the event and --for
-          (default 5s) after it. Two instances: side by side. Only reads the games. See README "Screen clips".
+          (default 5s) after it. Two instances: side by side. --flip turns the pictures (not the captions) upside
+              down. Only reads the games. See README "Screen clips".
           harness saves status | ack --reason "..." | backups [instance]
               A changed single-player save raises a save alert: flows, sessions and every save-touching command are refused
               (exit code 7) until `ack` takes the current files as the new baseline. `backups` lists the copies (read-only).
@@ -1344,7 +1346,7 @@ public static class TokenStore {
 
 /// <summary>Tiny argument parser: positionals, --key value, --key=value, repeated options, flags.</summary>
 public sealed class Args {
-    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "analyse", "stay", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "sound", "record-only", "no-image", "importance", "no-timing", "no-log", "off"];
+    private static readonly HashSet<string> FlagNames = ["include-no-arena", "no-daemon", "verbose", "follow", "regenerate", "expand", "no-screenshots", "json", "all-processes", "rle", "no-rle", "full", "resume", "retry-failed", "stop", "dry-run", "force", "only-registered", "skip-boss", "no-bringup", "include-session", "include-slow", "clear", "hide", "show", "include-guesses", "dlc-only", "no-dlc", "no-minibosses", "reset-encountered", "reset-baseline", "all", "analyse", "stay", "no-ledger", "no-skip-up", "allow-pc-restart", "no-batch", "summary", "no-activation", "restart", "refresh", "wait", "ignore-prefer-scene-host", "start-only", "no-restore", "no-shard-check", "no-world", "no-events", "quiet", "with-dead", "invulnerable", "no-teleport", "no-wander", "sound", "record-only", "no-image", "importance", "no-timing", "no-log", "off", "flip"];
     private readonly List<(string key, string? value)> _options = [];
     public List<string> Positional { get; } = [];
     /// <summary>The arguments as given (gen-plan stores them so `session --tier` can regenerate the plan).</summary>
