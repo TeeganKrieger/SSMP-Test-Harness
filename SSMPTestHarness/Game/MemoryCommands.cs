@@ -108,7 +108,7 @@ internal sealed class MemoryCommands {
     /// Instance ids of the meshes something loaded (inactive included) holds. Script components are read by their fields, never by a "mesh" property:
     /// TextMeshPro's makes a new mesh when it has none.
     /// </summary>
-    private static HashSet<int> HeldMeshes() {
+    internal static HashSet<int> HeldMeshes() {
         var held = new HashSet<int>();
         void Add(Mesh? m) {
             if (m != null) held.Add(m.GetInstanceID());
