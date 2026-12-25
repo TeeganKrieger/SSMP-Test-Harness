@@ -806,6 +806,24 @@ Plugin commands: `visual/record` (`action=start|stop|status`, `hz=2`, `seconds=6
 
 Recording cost: no sample should take over 8 ms. What costs much only once (textures, settings, names and levels of the room's objects) is done over several frames before the first sample and again after a room change, and is reported apart: `startMsMax`. `visual-check` prints each side's figures when it stops (also `visual/record action=status`): `sampleMsMean`/`Max`, `samplesOver8ms` and how many of those had a garbage collection, `readbackMsMax`, `readMsMax` (packing one sample for `visual/read`), and whole frames of the game `gameFrameMsMaxStart` (first 3 s) and `gameFrameMsMax`.
 
+## Screen clips (`harness clip`)
+
+A short GIF of what is **really on screen**, with fades, camera shake and the UI (unlike `visual/record`, which renders the camera only, 320x180).
+
+```
+harness clip pc-a pc-a-2 --for 15s --out both.gif
+harness clip pc-a --until-event downed --pre 3s --for 8s --frames clip-down --out down.gif
+harness clip --from-frames clip-down --cut 1.5s..6s --out short.gif
+```
+
+* Without `--until-event`, `--for` (default 10 s) is the length. With it, the command waits (`--timeout`, default 120 s) for an event of that name or kind from one of the instances, then keeps `--pre` (3 s) before it and `--for` (5 s) after it. At most 57 s per clip. If the event does not come, the last seconds are written and the exit code is 1.
+* Two instances are put side by side with their names, on one time line (the picture times of the games, one PC clock).
+* `--hz 15` (1..30), `--width 480` (64..960, per game), `--max-mb 8`: a GIF over the limit is encoded again with fewer colors and, last, every other picture.
+* `--frames DIR` also keeps the single pictures (PNG + `frames.json`); `--from-frames DIR --cut A..B` (seconds from the first one, either end optional) writes a new GIF from them without a game.
+* The GIF writer is our own (no ffmpeg needed): a palette per scene (a fade gets its own shades), light ordered dithering, only the changed part of each picture, real frame times.
+
+Plugin: `screen/record` (`action=start|stop|status`, `hz=15`, `seconds=20` after which it stops by itself, `keep` = only the newest seconds are kept, up to 60, `width=480`, `hideOverlay=true`) and `screen/read` (`since`, `limit=30`). Pictures are taken at the end of a frame, scaled on the GPU, read back asynchronously where the GPU can, compressed on a worker thread and held in memory (at most 192 MB, lossless RGB, no JPG). Paused games (timescale 0) are recorded too; a window that is not drawn (minimized) gives no pictures. Both commands only read and are allowed in every state, like `screenshot`. `status` reports `skipped` (pictures left out because earlier ones were still on their way) and `errors`. The row order the GPU delivers is checked against a plain screenshot once per recording (a single short stall at its start).
+
 ## Late-entry room diff (`harness room-diff`, `harness late-entry`)
 
 Pooled objects in use in DontDestroyOnLoad that are drawn or collide are part of the snapshot and are matched with the other game's by name and
@@ -1181,6 +1199,7 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | `log` | `message` | Writes `[MARK] <message>` to the BepInEx log (and thus the event stream). |
 | `ui/label` | `title`, `description`, `phase`, `role`, `progress`, `eta`, `toast`, `visible`, `clear` | In-game status overlay (merge-set; see "Status overlay"). |
 | `visual/record`, `visual/read`, `visual/view` | see "Visual sync check" | Samples of what the game draws, for `harness visual-check`. |
+| `screen/record`, `screen/read` | see "Screen clips" | What is really on screen, for `harness clip`. |
 | `screenshot` | `format=jpg\|png`, `quality=60`, `maxWidth=640`, `hideOverlay=true` | `ScreenCapture.CaptureScreenshotAsTexture` at end of frame; base64 in `result.data`. |
 | `scenes/list` | `includeExcluded=true` | Scene names the game knows (build settings + the map's GameMapScene objects), `excluded` for menus/cutscenes/memories/boss rush. |
 | `ssmp/status` | | `present`, `version`, `initialized`, `connected`, `isSceneHost`, `username`, `playerCount`, `hostingServer`, `fullSyncSetting`, `multiplayerMenuOpen`, `saveFolder` (`multiplayer`/`default`, SSMP's separate save folder), `saveDir`, `separateSaves`, `importPrompted`. |

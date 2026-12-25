@@ -78,6 +78,9 @@ internal sealed class StatusOverlay {
     /// <summary>While true nothing is drawn (screenshot capture).</summary>
     public bool CaptureHidden { get => _captureHidden; set => _captureHidden = value; }
 
+    /// <summary>The same for as long as screen/record runs (a screenshot in between must not end it).</summary>
+    public bool RecordHidden { get; set; }
+
     // --- state input --------------------------------------------------------------------------------------------------
 
     /// <summary>Called for every command the plugin executes (heartbeat + last action).</summary>
@@ -235,7 +238,7 @@ internal sealed class StatusOverlay {
                 return;
             }
 
-            if (e.type != EventType.Repaint || Hidden || _captureHidden) return;
+            if (e.type != EventType.Repaint || Hidden || _captureHidden || RecordHidden) return;
             Draw();
         } catch (Exception ex) {
             if (!_failedOnce) {

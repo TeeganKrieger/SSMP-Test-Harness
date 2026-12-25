@@ -85,6 +85,10 @@ public static class Program {
               flag-map.md/.json, unused.md, answers.md. About 8.5 s a room (~90 min for all on one game). See README "Flag map".
           harness watch-mark "text"
               While a watch-sync runs: note "something looked wrong now"; the state of both games around that moment is saved under <run>/marks/.
+          harness clip INSTANCE [INSTANCE2] [--for 10s] --out FILE.gif [--until-event NAME [--pre 3s] [--timeout 120s]]
+                  [--hz 15] [--width 480] [--max-mb 8] [--frames DIR]   |   --from-frames DIR [--cut A..B] --out FILE.gif
+          GIF of what is really on screen (fades and UI included). With --until-event: --pre before the event and --for
+          (default 5s) after it. Two instances: side by side. Only reads the games. See README "Screen clips".
           harness saves status | ack --reason "..." | backups [instance]
               A changed single-player save raises a save alert: flows, sessions and every save-touching command are refused
               (exit code 7) until `ack` takes the current files as the new baseline. `backups` lists the copies (read-only).
@@ -146,6 +150,7 @@ public static class Program {
                 "watch-sync" => await Flows.WatchSync.Command(args),
                 "visual-check" => await Flows.VisualCheck.Command(args),
                 "sound-check" => await Flows.SoundCheck.Command(args),
+                "clip" => await Flows.ClipCommand.Command(args),
                 "room-diff" => await Flows.RoomDiff.Command(args),
                 "flag-map" => await Flows.FlagMap.Command(args),
                 "late-entry" => await Flows.RoomDiff.LateEntry(args),
