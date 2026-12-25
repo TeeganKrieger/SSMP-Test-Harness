@@ -496,7 +496,9 @@ internal sealed class SsmpBridge {
 
             var settings = GameManager != null ? Get(RequireClientManager(), "_modSettings") : null;
             if (settings != null) {
-                info["separateSaves"] = settings.GetType().GetProperty("SeparateMultiplayerSaves", All)?.GetValue(settings) as bool?;
+                // Builds without the setting always separate the saves. The guard still asks for the active folder itself
+                var separate = settings.GetType().GetProperty("SeparateMultiplayerSaves", All);
+                info["separateSaves"] = separate == null ? true : separate.GetValue(settings) as bool?;
                 info["importPrompted"] = settings.GetType().GetProperty("MultiplayerSaveImportPrompted", All)?.GetValue(settings) as bool?;
             }
         } catch (Exception e) when (e is HarnessException or TargetInvocationException) {
