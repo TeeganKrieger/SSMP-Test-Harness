@@ -960,6 +960,16 @@ lists need a plugin with `playerdata/named`; with an older one they are skipped 
 written. A new ok does not replace `broken` or `partly` somebody else recorded, and a `partly` that only means "not all of it was seen" replaces no result (both are printed). `late-batch` writes the check `late`: ok when nothing differs, partly with the number.
 A boss in which a request did not get through (and did not come out well) is put back and run once more.
 
+## Animation window
+
+F8 in a game with the plugin enabled (also without a daemon, the mod or a connection) opens a window with every clip of
+Hornet and her effects: play, pause, step through frames, star, copy names, see what she plays now, and put clips,
+waits, black fades and the mod's cocoon effects into a sequence. While a clip or sequence holds her she cannot be hurt.
+Stars and the sequence are kept in `ssmp/animation_window.json` beside the single-player saves. It asks the mod (by
+reflection) only whether she may be taken over: not while down, watching, out of a run, in a boss fight or during the
+take of a cocoon. While the search field has the keyboard, and while the mouse is over the window, the InControl actions
+of the game and of the mod (its chat key among them) are switched off. Events: `anim_play`, `anim_sequence`, `anim_end`.
+
 ## Status overlay: what is the agent doing? (`ui/label`, `harness label`)
 
 Every harness-enabled game instance draws a small semi-transparent panel (Unity IMGUI, Repaint events only, so it never takes
@@ -1148,6 +1158,11 @@ never propagate into the game loop. Commands run as coroutines on the Unity main
 | Command | Args | Notes |
 | --- | --- | --- |
 | `ui/label` | title, description, phase, role, progress, eta, toast, visible, clear | In-game status overlay, see "Status overlay". |
+| `animation/window` | `open?` | Open or close the animation window (as F8), see "Animation window". |
+| `animation/status` | | `open`, `clip`, `holding`, `step`, `steps`, `message`. |
+| `animation/play` | `name` | Play one clip of Hornet (clip name or `library/clip` key); `said` holds the answer. |
+| `animation/stop` | | Stop and give her back. |
+| `animation/sequence` | `action` (`play`\|`stop`\|`copy`\|`clear`\|`add`), `line?` | The window's sequence; `line` is a copied line, a special step or a clip name. |
 | `help` | | List commands with descriptions. |
 | `crest/list` | | Crests (`name`, `display`, `unlocked`, `hidden`, `visible`, `equipped`, `config`), current/previous crest and whether the hero's config matches the current crest. |
 | `crest/equip` | `{name}`, `allowLocked` (default false) | Equips a crest the game's way (`ToolItemManager.SetEquippedCrest` + `SendEquippedChangedEvent`, so HeroController resets its crest state/config) and verifies HeroController's config is the crest's (`crest_config_mismatch` error otherwise: a stale config makes the game die when the hero binds). Save-touching, in the undo log. `reflect/call ...SetEquippedCrest` is refused (pointer to this command; override `allowRawCrestSet=true`). |

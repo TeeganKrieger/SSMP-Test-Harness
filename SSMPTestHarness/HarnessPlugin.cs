@@ -3,6 +3,7 @@ using System;
 using BepInEx;
 using BepInEx.Logging;
 using Newtonsoft.Json.Linq;
+using SSMPTestHarness.AnimationWindow;
 using SSMPTestHarness.Core;
 using SSMPTestHarness.Companion;
 using SSMPTestHarness.Game;
@@ -44,6 +45,10 @@ public partial class HarnessPlugin : BaseUnityPlugin {
 
         // before anything else: another copy of the game may be started any moment
         ReleaseSingleInstanceLock();
+
+        // Also without a server: somebody at the game uses it by hand
+        _animations = gameObject.AddComponent<AnimationPanel>();
+        _animations.Player = new AnimationPlayer((name, data) => Events?.AddState(name, data));
 
         if (string.IsNullOrWhiteSpace(Settings.ServerUrl.Value) || string.IsNullOrWhiteSpace(Settings.Token.Value)) {
             Logger.LogWarning($"{Name}: Connection.ServerUrl and Connection.Token must be set in " +
@@ -128,6 +133,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
             new ActCommands().Register(dispatcher);
             new ToolCommands().Register(dispatcher);
             new QuestCommands().Register(dispatcher);
+            if (_animations != null) AnimationCommands.Register(_animations, dispatcher);
             Companion = new CompanionController(this);
             new CompanionCommands(Companion).Register(dispatcher);
             if (Overlay != null) Overlay.ExtraLine = () => Companion?.StatusLine;
@@ -182,6 +188,7 @@ public partial class HarnessPlugin : BaseUnityPlugin {
     }
 
     private ScreenRecordCommands? _screenRecorder;
+    private AnimationPanel? _animations;
 
     /// <summary>Role shown in the overlay when the agent did not set one: SSMP scene host / client, else null.</summary>
     private string? OverlayRole() {
