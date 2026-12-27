@@ -28,7 +28,10 @@ internal sealed class FeedbackWindow {
     /// <summary>What the player chose; taken by the plugin in its Update.</summary>
     public Choice Chosen;
 
-    private bool _top;
+    /// <summary>For our own tests: characters still to be fed to the field as key presses.</summary>
+    public string Typing = "";
+
+    private bool _top, _unselect;
     private Vector2 _scroll;
     private int _length;
     private float _notedUntil;
@@ -46,6 +49,8 @@ internal sealed class FeedbackWindow {
         _scroll = Vector2.zero;
         _length = 0;
         _notedUntil = 0;
+        _unselect = true;
+        Typing = "";
         Open = true;
     }
 
@@ -78,7 +83,8 @@ internal sealed class FeedbackWindow {
             GUI.depth = -1000;
             var width = Screen.width / scale;
             var height = Screen.height / scale;
-            if (Open) Panel(new Rect((width - Width) / 2f, _top ? 12f : height - Height - 12f, Width, Height));
+            // At the top it stands to the right: health and silk are at the top left
+            if (Open) Panel(_top ? new Rect(width - Width - 12f, 12f, Width, Height) : new Rect((width - Width) / 2f, height - Height - 12f, Width, Height));
             else GUI.Label(new Rect((width - 120f) / 2f, height - 44f, 120f, 32f), "Noted", _panel);
         } finally {
             GUI.matrix = matrix;
@@ -113,6 +119,10 @@ internal sealed class FeedbackWindow {
     /// <summary>The window's own keys, taken before the text field sees them.</summary>
     private void Keys() {
         var e = Event.current;
+        // Once there is text, the player may select it: with the mouse, Ctrl+A or Shift and a cursor key
+        if (Text.Length > 0 && (e.type == EventType.MouseDown || e.type == EventType.KeyDown &&
+                ((e.control || e.command) && e.keyCode == KeyCode.A ||
+                 e.shift && e.keyCode is >= KeyCode.UpArrow and <= KeyCode.PageDown))) _unselect = false;
         if (e.type != EventType.KeyDown) return;
         var control = (e.control || e.command) && !e.alt; // AltGr is Ctrl+Alt on Windows and types letters
         var enter = e.keyCode is KeyCode.Return or KeyCode.KeypadEnter || e.character is '\n' or '\r';
@@ -139,7 +149,21 @@ internal sealed class FeedbackWindow {
         var content = Mathf.Max(area.height, _text!.CalcHeight(new GUIContent(Text + "\n"), inner));
         _scroll = GUI.BeginScrollView(area, _scroll, new Rect(0, 0, inner, content));
         GUI.SetNextControlName(FieldName);
-        Text = GUI.TextArea(new Rect(0, 0, inner, content), Text, MaxLength, _text);
+        if (Typing.Length > 0 && Event.current.type == EventType.Repaint) {
+            // One key press a frame through the real text field, in place of this frame's drawing
+            var real = Event.current;
+            Event.current = new Event { type = EventType.KeyDown, character = Typing[0] };
+            Typing = Typing.Substring(1);
+            try {
+                Text = GUI.TextArea(new Rect(0, 0, inner, content), Text, MaxLength, _text);
+            } finally {
+                Event.current = real;
+            }
+        } else {
+            Text = GUI.TextArea(new Rect(0, 0, inner, content), Text, MaxLength, _text);
+        }
+
+        Unselect();
         // Keep the line being written in view
         if (Text.Length != _length && Event.current.type == EventType.Repaint &&
             GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl) is TextEditor editor) {
@@ -152,6 +176,18 @@ internal sealed class FeedbackWindow {
         // The field has the keyboard all the time, also after a click elsewhere. Only when it is lost: focusing anew can
         // select the whole text
         if (GUI.GetNameOfFocusedControl() != FieldName) GUI.FocusControl(FieldName);
+    }
+
+    /// <summary>
+    /// The engine selects the whole text once, when the first text appears in a field that was focused by name: the next
+    /// letter would replace it. That one selection is taken back; a selection the player makes is left alone.
+    /// </summary>
+    private void Unselect() {
+        if (!_unselect || Text.Length == 0 ||
+            GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl) is not TextEditor editor) return;
+        if (Math.Min(editor.cursorIndex, editor.selectIndex) != 0 || Math.Max(editor.cursorIndex, editor.selectIndex) < Text.Length) return;
+        editor.cursorIndex = editor.selectIndex = Text.Length;
+        _unselect = false;
     }
 
     private static Texture2D Colour(float r, float g, float b, float a) {

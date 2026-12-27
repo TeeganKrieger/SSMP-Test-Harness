@@ -36,6 +36,8 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     private RecordFile? _file;
     private Uploader? _uploader;
     private ConfigEntry<KeyCode> _markKey = null!;
+    private KeyCode? _testKey;
+    private KeyCode MarkKey => _testKey ?? _markKey.Value;
     private string _scene = "";
     private string? _player;
     private float _nextSample, _nextEntities, _nextPerf, _nextSlow;
@@ -311,7 +313,9 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         var openedAt = DateTime.UtcNow;
         Mark();
         try {
-            _window.Show(_marks, openedAt, _scene, HeroIsLow());
+            // In the pause menu the lower edge is the free one
+            var paused = GameManager.UnsafeInstance != null && GameManager.UnsafeInstance.isPaused;
+            _window.Show(_marks, openedAt, _scene, !paused && HeroIsLow());
             _undrawn = 0;
             _hold.Begin();
         } catch (Exception e) {
@@ -402,6 +406,16 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         plugin._window.Kind = kind >= 0 && kind < FeedbackWindow.Kinds.Length ? kind : -1;
     }
 
+    /// <summary>Types through the real text field, one character a frame.</summary>
+    private static void TestType(string text) {
+        if (_instance is { } plugin && plugin._window.Open) plugin._window.Typing += text;
+    }
+
+    /// <summary>Another mark key until the game is closed; the settings file is not touched.</summary>
+    private static void TestMarkKey(string key) {
+        if (_instance is { } plugin && Enum.TryParse(key, true, out KeyCode code)) plugin._testKey = code;
+    }
+
     private static void TestSend() {
         if (_instance is { } plugin && plugin._window.Open) plugin._window.Chosen = FeedbackWindow.Choice.Send;
     }
@@ -411,7 +425,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     }
 
     private static string GetTestState() => _instance is not { } plugin ? "not recording" :
-        $"open={plugin._window.Open} held={plugin._hold.Active} marks={plugin._marks} kind={plugin._window.Kind} " +
+        $"open={plugin._window.Open} held={plugin._hold.Active} marks={plugin._marks} kind={plugin._window.Kind} key={plugin.MarkKey} " +
         $"otherTextField={plugin.OtherTextField()} text={plugin._window.Text}";
 
     /// <summary>The mod's chat or name field, or any other text field: then the key is a letter or nothing.</summary>
@@ -492,14 +506,14 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         try {
             var e = Event.current;
             if (e.type == EventType.KeyUp) _held.Remove(e.keyCode);
-            if (e.type == EventType.KeyDown && e.keyCode != KeyCode.None && _held.Add(e.keyCode) && e.keyCode == _markKey.Value &&
+            if (e.type == EventType.KeyDown && e.keyCode != KeyCode.None && _held.Add(e.keyCode) && e.keyCode == MarkKey &&
                 !_window.Open && !OtherTextField()) _markPressed = true;
 
             if (_window.Open) _undrawn = 0;
             _window.Draw();
             if (_scene != "Menu_Title" || _window.Open) return;
             _style ??= new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.LowerCenter };
-            GUI.Label(new Rect(0, Screen.height - 30, Screen.width, 26), $"Recording for the play test ({_markKey.Value}: feedback)", _style);
+            GUI.Label(new Rect(0, Screen.height - 30, Screen.width, 26), $"Recording for the play test ({MarkKey}: feedback)", _style);
         } catch (ExitGUIException) {
             throw;
         } catch (Exception e) {
