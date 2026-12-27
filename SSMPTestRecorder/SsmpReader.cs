@@ -60,6 +60,29 @@ internal sealed class SsmpReader {
         return result;
     }
 
+    private static object? Plugin => Chainloader.PluginInfos.TryGetValue("ssmp", out var info) ? info.Instance : null;
+
+    private static object? Static(string type, string member) =>
+        Plugin?.GetType().Assembly.GetType(type)?.GetProperty(member, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+
+    public bool? InBossFight() => Get(Get(ConnectedClient(), "_bossDeathManager"), "InBossFight") as bool?;
+
+    public bool? IsDown() => Get(Get(ConnectedClient(), "_bossDeathManager"), "IsDown") as bool?;
+
+    public bool? IsWatching() => ConnectedClient() == null ? null : Static("SSMP.Game.Client.Spectate.WorldSpectator", "IsSpectating") as bool?;
+
+    /// <summary>The mod's measured network delay (there and back).</summary>
+    public int? Rtt() => Get(Get(Get(ConnectedClient(), "_netClient"), "UpdateManager"), "AverageRtt") as int?;
+
+    /// <summary>The mod's chat is open, or one of its menus asks for a name, address or code.</summary>
+    public bool IsTyping() {
+        if (Static("SSMP.Ui.UiManager", "ChatOpen") is true) return true;
+        var screen = Plugin?.GetType().Assembly.GetType("SSMP.Ui.World.WorldScreen")
+            ?.GetField("_front", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+        // A closed screen may still be remembered; it counts only while it is up
+        return Get(screen, "IsOpen") is true && Get(Get(screen, "_modal"), "Name") != null;
+    }
+
     public Dictionary<GameObject, ushort> EntityMap() {
         var map = new Dictionary<GameObject, ushort>();
         if (Get(Get(ConnectedClient(), "_entityManager"), "ActiveEntities") is not IEnumerable entities) return map;

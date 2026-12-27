@@ -114,6 +114,7 @@ public static class Program {
           harness launcher-token [--regenerate]
           harness record-token [--regenerate] [--off]      (token for live upload of play test recordings; without it the daemon takes none)
           harness playtest-merge FILE... [--out DIR] [--distance 3]   (one timeline from several players' recordings)
+          harness playtest feedback FILE... [--json]   (all F8 feedback and marks of several recordings, with where the others were)
               Print (creating if needed) the SEPARATE secret of the PC launcher agent (pc/launcher.conf). Enables /agent/launcher/.
           harness pc status|start|stop|kill|restart <instance|all> [--pc ID] [--grace S] [--stagger S]
           harness pc deploy [KIT|latest] [--restart] [--pc ID] [--timeout S]   (stop all, install kit, start all, verify the plugins connect)
@@ -167,6 +168,9 @@ public static class Program {
                 "launcher-token" => LauncherTokenCommand(args),
                 "record-token" => RecordTokenCommand(args),
                 "playtest-merge" => PlayTestMerge.Command(args),
+                "playtest" => args.Positional is ["feedback", ..]
+                    ? PlayTestFeedback.Command(args, args.Positional.Skip(1).ToList())
+                    : throw new UsageException("playtest needs 'feedback FILE...'"),
                 "pc" => await Flows.Pc.Command(args),
                 "session" => await Flows.Session.Command(args),
                 "gen-plan" => Flows.PlanGen.Command(args),

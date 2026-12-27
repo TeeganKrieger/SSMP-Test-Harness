@@ -24,6 +24,7 @@ public static class PlayTestSelfTest {
             Scrubbing();
             Files(dir);
             Merging();
+            Feedback(dir);
             Upload(dir).GetAwaiter().GetResult();
             RecorderSource();
         } catch (Exception e) {
@@ -134,6 +135,48 @@ public static class PlayTestSelfTest {
         var report = string.Join("\n", Timeline.Report(r));
         Check(r.Marks.Count == 1 && report.Contains("MARK by Ben in Bone_01") && report.Contains("DIFF entity-position"), "merge: marks and differences in the timeline");
         Check(Timeline.Merged(r).Count() == a.Count - 1 + b.Count, "merge: all records in merged.jsonl");
+    }
+
+    private static void Feedback(string dir) {
+        var s = new Scrubber("Maria", "MARIAS-PC");
+        const string typed = "Die Tür \"klemmt\" 🙂 here.at the bench.\r\nSee C:/stuff, chat and password: fine, hp 3.5";
+        Check(s.TypedText(typed) == typed.Replace("\r\n", "\n"), "feedback: typed words stay as typed: " + s.TypedText(typed));
+        var cut = s.TypedText("Maria on marias-pc at 192.168.1.5. and 10.0.0.1:26960 or fe80::1c2b:3d4e \ud83d");
+        Check(cut == "<name> on <name> at <ip>. and <ip> or <ip> ", "feedback: names and addresses are cut out, half an emoji dropped: " + cut);
+        Check(s.TypedText("Mariaß Jürgen") == "Mariaß Jürgen", "feedback: a name inside a longer word stays");
+
+        // Ann presses the key at 5, sends at 40; Ben presses it at 3 and cancels. Ben's clock is 100 s ahead.
+        const double skew = 100;
+        var a = new List<string>();
+        var b = new List<string>();
+        for (var i = 0; i < 10; i++) {
+            a.Add(Line(i, "sample", "Ann", "Bone_01", new { hero = new { x = i, y = 2 } }));
+            b.Add(Line(i + skew, "sample", "Ben", i < 5 ? "Bone_02" : "Bone_03", new { hero = new { x = 40 + i, y = 7 } }));
+        }
+
+        a.Add(Line(2, "event", "Ann", "Bone_01", new { data = new { @event = "effect_sent", seq = 1 } }));
+        b.Add(Line(2.1 + skew, "event", "Ben", "Bone_02", new { data = new { @event = "effect_applied", seq = 1 } }));
+        b.Add(Line(2.5 + skew, "event", "Ben", "Bone_02", new { data = new { @event = "effect_sent", seq = 2 } }));
+        a.Add(Line(2.6, "event", "Ann", "Bone_01", new { data = new { @event = "effect_applied", seq = 2 } }));
+        a.Add(Line(5, "mark", "Ann", "Bone_01", new { number = 1, hero = new { x = 5, y = 2 }, enemies = new[] { new { name = "Goomba", x = 6.0, y = 2.0, hp = 10 } } }));
+        a.Add(Line(40, "feedback", "Ann", "Bone_09", new { number = 1, kind = "odd", text = s.TypedText(typed), openedScene = "Bone_01" }));
+        b.Add(Line(3 + skew, "mark", "Ben", "Bone_02", new { number = 1, hero = new { x = 43, y = 7 }, enemies = Array.Empty<object>() }));
+
+        // Through the record file, as the plugin writes it
+        var file = new RecordFile(Path.Combine(dir, "feedback"), "ann", 100_000);
+        foreach (var line in a) file.Write(line, line.Contains("\"k\":\"feedback\"") || line.Contains("\"k\":\"mark\""));
+        var players = new[] { Timeline.Load("a", Timeline.ReadLines(file.Pack()!)), Timeline.Load("b", b) };
+        var result = Timeline.Merge(players);
+        var entries = PlayTestFeedback.Collect(result);
+        Check(entries.Count == 2 && (string?) entries[0]["player"] == "Ben" && entries[0]["text"]!.Type == JTokenType.Null &&
+              (string?) entries[1]["player"] == "Ann" && (string?) entries[1]["kind"] == "odd", "feedback: every mark once, in the order of the key presses");
+        Check((string?) entries[1]["text"] == s.TypedText(typed), "feedback: umlauts, emoji, quotes and line breaks survive the file");
+        Check((string?) entries[1]["others"]![0]!["scene"] == "Bone_03" && (double?) entries[1]["others"]![0]!["hero"]!["x"] == 45,
+            "feedback: the other player's room and position at that second");
+        var report = string.Join("\n", PlayTestFeedback.Report(entries, TimeZoneInfo.CreateCustomTimeZone("t", TimeSpan.FromHours(2), "t", "t")));
+        Check(report.StartsWith("1 feedback, 1 marks without text") && report.Contains("(mark without text)") && report.Contains("2023-11-14 22:13:25 UTC (00:13:25 local)  Ann") &&
+              report.Contains("  | Die Tür") && report.Contains("Ben: Bone_03 (45.0, 7.0)") && report.Contains("nearby: Goomba (6.0, 2.0) hp 10"), "feedback: the printed list\n" + report);
+        Check(Timeline.Report(result).Any(l => l.Contains("FEEDBACK by Ann (mark 1, odd)")), "feedback: in the merged timeline too");
     }
 
     private static async Task Upload(string dir) {

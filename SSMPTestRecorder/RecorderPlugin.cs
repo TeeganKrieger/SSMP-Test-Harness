@@ -11,15 +11,17 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SSMPTestHarness.Shared.PlayTest;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 
 namespace SSMPTestRecorder;
 
 /// <summary>
 /// Play test recorder. RECORD ONLY: it reads game state and the log and writes a local file; optionally it uploads the
-/// same lines. It has no command channel, never reads what a server answers, and changes nothing in the game.
+/// same lines. It has no command channel and never reads what a server answers. The one thing it does to the game: while
+/// its feedback window is open, keys and controller are held back from it (<see cref="InputHold"/>).
 /// </summary>
-[BepInPlugin(Guid, "SSMP Test Recorder", "0.1.0")]
+[BepInPlugin(Guid, "SSMP Test Recorder", "0.2.0")]
 [BepInDependency("ssmp", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     public const string Guid = "ssmp-test-recorder";
@@ -41,10 +43,16 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     private float _frameTime, _frameMax;
     private bool _wasDead, _closed, _markPressed;
     private GUIStyle? _style;
+    private readonly FeedbackWindow _window = new();
+    private readonly InputHold _hold = new();
+    private readonly HashSet<KeyCode> _held = new();
+    private float _releaseSince = -1, _fps, _fpsTime;
+    private int _fpsFrames, _undrawn;
+    private static RecorderPlugin? _instance;
 
     private void Awake() {
         var enabled = Config.Bind("Recording", "Enabled", true, "Record this game for the play test.");
-        _markKey = Config.Bind("Recording", "MarkKey", KeyCode.F8, "Press when something looks wrong: time, room and nearby enemies are noted.");
+        _markKey = Config.Bind("Recording", "MarkKey", KeyCode.F8, "Press when something looks wrong: the moment is noted and a feedback window opens.");
         var maxMb = Config.Bind("Recording", "MaxMegabytes", 300, "Size limit of one session before compression; the oldest part is dropped. Old sessions are limited to the same size in total.");
         var url = Config.Bind("Live", "Url", "", "Optional: address the recording is also sent to while you play. Empty (default) = nothing is sent.");
         var token = Config.Bind("Live", "Token", "", "Record-only token that belongs to the address. Empty (default) = nothing is sent.");
@@ -66,6 +74,13 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
                 ["ssmp"] = _ssmp.Version, ["live"] = _uploader != null
             }, keep: true);
             BepInEx.Logging.Logger.Listeners.Add(this);
+            _instance = this;
+            try {
+                _hold.Install();
+            } catch (Exception e) {
+                Logger.LogWarning("Keys are only held back from the next frame on: " + e.GetType().Name);
+            }
+
             Logger.LogInfo($"Recording for the play test into BepInEx/playtest-records/{name}.jsonl.gz");
         } catch (Exception e) {
             _file = null;
@@ -90,12 +105,22 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
 
     private void Update() {
         if (_file == null || _closed) return;
+        // First and on its own: whatever else fails, the input comes back
+        Feedback();
         try {
             var now = Time.realtimeSinceStartup;
             var dt = Time.unscaledDeltaTime;
             _frames++;
             _frameTime += dt;
             if (dt > _frameMax) _frameMax = dt;
+
+            _fpsFrames++;
+            _fpsTime += dt;
+            if (_fpsTime >= 1f) {
+                _fps = _fpsFrames / _fpsTime;
+                _fpsFrames = 0;
+                _fpsTime = 0;
+            }
 
             var scene = SceneManager.GetActiveScene().name;
             if (scene != _scene) {
@@ -105,7 +130,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
 
             if (_markPressed) {
                 _markPressed = false;
-                Mark();
+                MarkAndAsk();
             }
             DrainLog();
             var hero = HeroController.UnsafeInstance;
@@ -184,18 +209,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
             Write("player", new JObject(), keep: true);
         }
 
-        var players = new JArray();
-        foreach (var p in _ssmp.Players()) {
-            _scrubber.AllowPlayerName(p.Name);
-            var o = new JObject { ["name"] = _scrubber.Text(p.Name), ["inScene"] = p.InScene };
-            if (p.Position is { } pos) {
-                o["x"] = R(pos.x);
-                o["y"] = R(pos.y);
-            }
-
-            players.Add(o);
-        }
-
+        var players = Players();
         var hero = Hero();
         if (hero == null && players.Count == 0) return;
         Write("sample", new JObject { ["hero"] = hero, ["sceneHost"] = _ssmp.IsSceneHost(), ["players"] = players });
@@ -227,21 +241,175 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         Write("entities", new JObject { ["list"] = list });
     }
 
+    private JArray Players() {
+        var players = new JArray();
+        foreach (var p in _ssmp.Players()) {
+            _scrubber.AllowPlayerName(p.Name);
+            var o = new JObject { ["name"] = _scrubber.Text(p.Name), ["inScene"] = p.InScene };
+            if (p.Position is { } pos) {
+                o["x"] = R(pos.x);
+                o["y"] = R(pos.y);
+            }
+
+            players.Add(o);
+        }
+
+        return players;
+    }
+
+    /// <summary>Everything about the moment the key was pressed; a part that cannot be read is left out.</summary>
     private void Mark() {
+        var body = new JObject { ["number"] = ++_marks };
+
+        void Part(string name, Func<JToken?> read) {
+            try {
+                body[name] = read();
+            } catch (Exception e) {
+                Logger.LogWarning($"Mark without {name}: {e.GetType().Name}");
+            }
+        }
+
         var hero = HeroController.UnsafeInstance;
-        var map = _ssmp.EntityMap();
-        var enemies = new JArray();
-        if (hero != null) {
+        Part("hero", () => Hero());
+        Part("facing", () => hero == null ? null : hero.cState.facingRight ? "right" : "left");
+        Part("heroState", () => hero == null ? null : new JArray(hero.cState.GetType().GetFields()
+            .Where(f => f.FieldType == typeof(bool) && f.Name != "facingRight" && (bool) f.GetValue(hero.cState))
+            .Select(f => f.Name).Cast<object>().ToArray()));
+        Part("control", () => hero == null ? null : !hero.controlReqlinquished);
+        Part("gameState", () => GameManager.UnsafeInstance == null ? null : GameManager.UnsafeInstance.GameState.ToString());
+        Part("enemies", () => {
+            var enemies = new JArray();
+            if (hero == null) return enemies;
+            var map = _ssmp.EntityMap();
             var at = hero.transform.position;
             foreach (var hm in FindObjectsByType<HealthManager>(FindObjectsSortMode.None)
                          .Where(h => (h.transform.position - at).sqrMagnitude < 30f * 30f)
                          .OrderBy(h => (h.transform.position - at).sqrMagnitude).Take(20)) {
                 enemies.Add(Enemy(hm, map.TryGetValue(hm.gameObject, out var id) ? id : null));
             }
+
+            return enemies;
+        });
+        Part("players", Players);
+        Part("sceneHost", () => _ssmp.IsSceneHost());
+        Part("bossFight", () => _ssmp.InBossFight());
+        Part("downed", () => _ssmp.IsDown());
+        Part("watching", () => _ssmp.IsWatching());
+        Part("ssmp", () => _ssmp.Version);
+        Part("rttMs", () => _ssmp.Rtt());
+        Part("fps", () => _fps > 0 ? Math.Round(_fps, 1) : null);
+
+        Write("mark", body, keep: true);
+        Logger.LogInfo($"Mark {_marks} noted");
+    }
+
+    // Feedback window ---------------------------------------------------------------------------------------------------
+
+    /// <summary>The mark is written first; the window only adds to it.</summary>
+    private void MarkAndAsk() {
+        if (_window.Open || _releaseSince >= 0) return;
+        var openedAt = DateTime.UtcNow;
+        Mark();
+        try {
+            _window.Show(_marks, openedAt, _scene, HeroIsLow());
+            _undrawn = 0;
+            _hold.Begin();
+        } catch (Exception e) {
+            Abandon("open", e);
+        }
+    }
+
+    private static bool HeroIsLow() {
+        var hero = HeroController.UnsafeInstance;
+        var camera = Camera.main;
+        return hero != null && camera != null && camera.WorldToViewportPoint(hero.transform.position).y < 0.42f;
+    }
+
+    private void Feedback() {
+        try {
+            if (_window.Open) {
+                if (_window.Chosen != FeedbackWindow.Choice.None) Finish(_window.Chosen == FeedbackWindow.Choice.Send);
+                // A window that is not drawn cannot be closed by the player: give the game back
+                else if (Application.isFocused && ++_undrawn > 600) Abandon("not drawn", null);
+                else _hold.Apply();
+            }
+
+            if (!_window.Open && _hold.Active) {
+                // Wait until the closing keys are up, or the game would take them (Esc would pause)
+                var waited = Time.realtimeSinceStartup - _releaseSince;
+                if (_releaseSince < 0 || waited > 1.5f || (waited > 0.1f && _held.Count == 0)) Release();
+                else _hold.Apply();
+            }
+        } catch (Exception e) {
+            Abandon("update", e);
+        }
+    }
+
+    private void Finish(bool send) {
+        var text = _scrubber.TypedText(_window.Text).Trim();
+        if (send) {
+            if (text.Length > 0 || _window.Kind >= 0) {
+                Write("feedback", new JObject {
+                    ["number"] = _window.Number, ["kind"] = _window.Kind >= 0 ? FeedbackWindow.Kinds[_window.Kind].Id : null, ["text"] = text,
+                    ["openedAt"] = Stamp(_window.OpenedAt), ["sentAt"] = Stamp(DateTime.UtcNow), ["openedScene"] = _window.Scene
+                }, keep: true);
+                Logger.LogInfo($"Feedback for mark {_window.Number} saved");
+            }
+
+            _window.Noted();
         }
 
-        Write("mark", new JObject { ["number"] = ++_marks, ["hero"] = Hero(), ["enemies"] = enemies }, keep: true);
-        Logger.LogInfo($"Mark {_marks} noted");
+        _window.Close();
+        _releaseSince = Time.realtimeSinceStartup;
+    }
+
+    private void Release() {
+        _releaseSince = -1;
+        _hold.End(problem => Logger.LogWarning("Could not give back a part of the input: " + problem));
+    }
+
+    /// <summary>The fail-safe: close and give everything back, whatever happened.</summary>
+    private void Abandon(string where, Exception? e) {
+        _window.Close();
+        Release();
+        Logger.LogWarning($"Feedback window closed ({where}{(e == null ? "" : ": " + e.GetType().Name)})");
+    }
+
+    // For our own tests, reachable only by reflection from inside the game; nothing calls these from outside.
+    private static void TestOpen() {
+        if (_instance is { } plugin && !plugin.OtherTextField()) plugin.MarkAndAsk();
+    }
+
+    private static void TestText(string text, int kind) {
+        if (_instance is not { } plugin || !plugin._window.Open) return;
+        plugin._window.Text = text.Length > FeedbackWindow.MaxLength ? text.Substring(0, FeedbackWindow.MaxLength) : text;
+        plugin._window.Kind = kind >= 0 && kind < FeedbackWindow.Kinds.Length ? kind : -1;
+    }
+
+    private static void TestSend() {
+        if (_instance is { } plugin && plugin._window.Open) plugin._window.Chosen = FeedbackWindow.Choice.Send;
+    }
+
+    private static void TestCancel() {
+        if (_instance is { } plugin && plugin._window.Open) plugin._window.Chosen = FeedbackWindow.Choice.Cancel;
+    }
+
+    private static string GetTestState() => _instance is not { } plugin ? "not recording" :
+        $"open={plugin._window.Open} held={plugin._hold.Active} marks={plugin._marks} kind={plugin._window.Kind} " +
+        $"otherTextField={plugin.OtherTextField()} text={plugin._window.Text}";
+
+    /// <summary>The mod's chat or name field, or any other text field: then the key is a letter or nothing.</summary>
+    private bool OtherTextField() {
+        try {
+            if (_ssmp.IsTyping()) return true;
+            if (GUIUtility.keyboardControl != 0 && typeof(GUIUtility).GetProperty("textFieldInput", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                    ?.GetValue(null) is true) return true;
+            var selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+            return selected != null && selected.GetComponents<MonoBehaviour>().Any(c => c != null && c.GetType().Name.EndsWith("InputField", StringComparison.Ordinal) &&
+                c.GetType().GetProperty("isFocused")?.GetValue(c) is true);
+        } catch (Exception) {
+            return false;
+        }
     }
 
     private void Perf() {
@@ -256,9 +424,11 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         _frameTime = _frameMax = 0;
     }
 
+    private static string Stamp(DateTime time) => time.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+
     private void Write(string kind, JObject body, DateTime? time = null, bool keep = false) {
         var line = new JObject {
-            ["t"] = (time ?? DateTime.UtcNow).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
+            ["t"] = Stamp(time ?? DateTime.UtcNow),
             ["k"] = kind, ["player"] = _player, ["scene"] = _scene
         };
         foreach (var property in body.Properties()) line[property.Name] = property.Value;
@@ -269,7 +439,21 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
 
     // End ----------------------------------------------------------------------------------------------------------------
 
-    private void OnApplicationQuit() => Close();
+    private void OnApplicationQuit() {
+        Abandon();
+        Close();
+    }
+
+    private void OnDisable() => Abandon();
+
+    private void Abandon() {
+        if (_window.Open) _window.Close();
+        if (_hold.Active) Release();
+    }
+
+    private void OnApplicationFocus(bool focused) => _held.Clear(); // key releases get lost meanwhile
+
+    private void LateUpdate() => _hold.ShowCursor();
 
     private void Close() {
         if (_file == null || _closed) return;
@@ -285,13 +469,25 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
         }
     }
 
-    // The mark key is read from the GUI events (as the game's own input system leaves them alone); the only thing shown is
-    // one line at the main menu.
+    // The mark key is read from the GUI events (as the game's own input system leaves them alone). Shown: the feedback
+    // window, "Noted" after it, and one line at the main menu.
     private void OnGUI() {
-        if (_file == null) return;
-        if (Event.current is { type: EventType.KeyDown } key && key.keyCode != KeyCode.None && key.keyCode == _markKey.Value) _markPressed = true;
-        if (_scene != "Menu_Title") return;
-        _style ??= new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.LowerCenter };
-        GUI.Label(new Rect(0, Screen.height - 30, Screen.width, 26), "Recording for the play test", _style);
+        if (_file == null || _closed) return;
+        try {
+            var e = Event.current;
+            if (e.type == EventType.KeyUp) _held.Remove(e.keyCode);
+            if (e.type == EventType.KeyDown && e.keyCode != KeyCode.None && _held.Add(e.keyCode) && e.keyCode == _markKey.Value &&
+                !_window.Open && !OtherTextField()) _markPressed = true;
+
+            if (_window.Open) _undrawn = 0;
+            _window.Draw();
+            if (_scene != "Menu_Title" || _window.Open) return;
+            _style ??= new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.LowerCenter };
+            GUI.Label(new Rect(0, Screen.height - 30, Screen.width, 26), $"Recording for the play test ({_markKey.Value}: feedback)", _style);
+        } catch (ExitGUIException) {
+            throw;
+        } catch (Exception e) {
+            Abandon("draw", e);
+        }
     }
 }

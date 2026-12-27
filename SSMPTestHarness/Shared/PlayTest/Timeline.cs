@@ -228,7 +228,7 @@ public static class Timeline {
     private static List<(double t, JObject record)> Samples(Player p, string kind) =>
         p.Records.Where(r => (string?) r.record["k"] == kind).Select(r => (r.t + p.Offset, r.record)).ToList();
 
-    private static JObject? Nearest(List<(double t, JObject record)> samples, double t, double gap) {
+    public static JObject? Nearest(List<(double t, JObject record)> samples, double t, double gap) {
         int lo = 0, hi = samples.Count;
         while (lo < hi) {
             var mid = (lo + hi) / 2;
@@ -388,6 +388,8 @@ public static class Timeline {
             var text = (string?) record["k"] switch {
                 "mark" => $"MARK by {p.Name} in {(string?) record["scene"]} at {(record["hero"] is JObject h ? At(h) : "?")}; nearby: " +
                           string.Join(", ", (record["enemies"] as JArray ?? new JArray()).Select(e => $"{(string?) e["name"]} {At(e)} hp {(int?) e["hp"]}")),
+                "feedback" => $"FEEDBACK by {p.Name} (mark {(int?) record["number"]}, {(string?) record["kind"] ?? "no kind"}): " +
+                              ((string?) record["text"] ?? "").Replace("\n", " / "),
                 "scene" => $"{p.Name} enters {(string?) record["scene"]}",
                 "error" => $"ERROR {p.Name}: {(string?) record["text"]}",
                 "death" => $"{p.Name} died in {(string?) record["scene"]}",

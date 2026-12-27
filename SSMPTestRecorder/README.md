@@ -1,8 +1,8 @@
 # SSMP play test recorder
 
-A small extra mod for our play test. It **only records**. Nobody can control your game with it: it takes no commands,
-does not touch your saves or files, takes no screenshots, and changes nothing in the game. The only thing you see is one
-line at the main menu: "Recording for the play test".
+A small extra mod for our play test. It **records**, and it has a feedback window. Nobody can control your game with it:
+it takes no commands, does not touch your saves or files and takes no screenshots. What you see of it: one line at the
+main menu ("Recording for the play test") and, only when you press F8, the feedback window.
 
 ## Install
 
@@ -15,8 +15,18 @@ You need Silksong with BepInEx and SSMP already working.
 
 ## While you play
 
-Press **F8** when something looks wrong (an enemy in the wrong place, something missing, a stuck door ...). The time,
-the room and the enemies around you are noted. Nothing pops up; just carry on. Tell us later what you saw if you remember.
+Press **F8** when something looks wrong, feels unfair, or you have an idea. The moment is noted the instant you press
+the key, and a small window opens:
+
+- Type what you noticed (up to 1000 characters). Typing nothing is fine too.
+- Pick a kind if you like, by click or **Ctrl+1** to **Ctrl+4**: Something is wrong, Looks odd, Too hard or too easy, Idea.
+- **Ctrl+Enter** or **Send** saves it. **Enter** alone starts a new line.
+- **Esc** or **Cancel** closes the window and throws the text away. The noted moment stays.
+
+The game is **not paused**: enemies can still hit you. While the window is open, your keyboard, mouse and controller do
+nothing in the game or in the multiplayer mod (so typing never moves Hornet, pauses or opens chat). A controller is held
+back too, so that a bumped stick or button does nothing by accident; you need the keyboard or mouse to close the window.
+F8 does nothing while the chat or another text field is open. You can change the key in the settings (below).
 
 ## After you play
 
@@ -34,14 +44,19 @@ If the game crashed, start it once more and close it: the unfinished recording i
 - the other players' in-game names and where you see them
 - frames per second, memory use, network delay and traffic numbers
 - error messages of the game and its mods
-- your F8 marks, with the time of your PC
+- each F8 press: the time of your PC, the room, your position, health, silk and what Hornet is doing, nearby enemies,
+  the other players and where they are, whether you are in a boss fight, down or watching, and frames per second and delay
+- **what you type in the feedback window and send**, word for word, with the kind you picked and when you opened and
+  sent it. Only your Windows user name, PC name and IP addresses are cut out of it. Anything else you write there
+  (other names, links, anything) is kept as written, so do not type things you would not want us to read.
 
 ## What is not recorded
 
-- chat: nothing anybody types
-- your Windows user name or PC name, file paths, IP addresses, server addresses, Steam id (these are cut out of error
-  messages automatically)
-- screenshots, video, audio, keyboard or mouse input, your save files
+- chat, and anything you type anywhere else than the feedback window: no other keys, mouse or controller input
+- text in the feedback window that you cancel (or that is still open when you quit)
+- outside that window's text: your Windows user name or PC name, file paths, IP addresses, server addresses, Steam id
+  (these are cut out of error messages automatically)
+- screenshots, video, audio, your save files
 - anything outside the game
 
 You can open a recording (it is a gzip-compressed text file) and look before you send it.
@@ -49,7 +64,7 @@ You can open a recording (it is a gzip-compressed text file) and look before you
 ## Optional: sending while you play
 
 Off by default; nothing leaves your PC. Only if we give you an address and a token, put both into
-`BepInEx\config\ssmp-test-recorder.cfg` under `[Live]`. The recording is then also sent there while you play.
+`BepInEx\config\ssmp-test-recorder.cfg` under `[Live]`. The recording, including your\nfeedback, is then also sent there while you play.
 
 ## Settings
 

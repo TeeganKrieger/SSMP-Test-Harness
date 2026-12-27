@@ -48,7 +48,7 @@ public sealed class Scrubber {
     public Scrubber(params string?[] secrets) {
         foreach (var s in secrets) {
             if (s == null || s.Trim().Length < 3) continue;
-            _secrets.Add(new Regex(@"(?<![A-Za-z0-9])" + Regex.Escape(s.Trim()) + @"(?![A-Za-z0-9])", RegexOptions.IgnoreCase));
+            _secrets.Add(new Regex(@"(?<![\p{L}\p{N}])" + Regex.Escape(s.Trim()) + @"(?![\p{L}\p{N}])", RegexOptions.IgnoreCase));
         }
     }
 
@@ -69,6 +69,23 @@ public sealed class Scrubber {
         foreach (var (pattern, with) in Patterns) s = pattern.Replace(s, with);
         foreach (var secret in _secrets) s = secret.Replace(s, "<name>");
         return s.Length > MaxString ? s.Substring(0, MaxString) + "..." : s;
+    }
+
+    // Unlike the one for log lines, this one also takes an address that ends a sentence.
+    private static readonly Regex TypedIp = new(@"(?<![\d.])(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?(?!\.?\d)");
+
+    /// <summary>
+    /// Text a player typed into the feedback window: only the Windows user and machine name and IP addresses are cut
+    /// out, everything else stays word for word. Half characters (a cut emoji) are removed.
+    /// </summary>
+    public string TypedText(string? value) {
+        if (string.IsNullOrEmpty(value)) return "";
+        var s = Regex.Replace(value!.Replace("\r\n", "\n").Replace('\r', '\n'),
+            @"[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]", "");
+        s = TypedIp.Replace(s, "<ip>");
+        s = Patterns[5].pattern.Replace(s, Patterns[5].with); // IPv6
+        foreach (var secret in _secrets) s = secret.Replace(s, "<name>");
+        return s;
     }
 
     /// <summary>A scrubbed copy: sensitive fields removed, every remaining string (and key) scrubbed.</summary>
