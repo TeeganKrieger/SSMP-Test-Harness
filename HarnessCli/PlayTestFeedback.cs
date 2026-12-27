@@ -50,7 +50,9 @@ public static class PlayTestFeedback {
                     ["hero"] = mark["hero"]?.DeepClone(),
                     ["kind"] = has ? feedback.record["kind"]?.DeepClone() : null,
                     ["text"] = has ? feedback.record["text"]?.DeepClone() : null,
-                    ["sent"] = has ? Utc(feedback.t + player.Offset) : null,
+                    // "written": when the feedback line was made; "unsent": the game closed with the window still open
+                    ["written"] = has ? Utc(feedback.t + player.Offset) : null,
+                    ["unsent"] = has && (bool?) feedback.record["sent"] == false,
                     ["enemies"] = mark["enemies"]?.DeepClone() ?? new JArray(),
                     ["mark"] = mark.DeepClone(), ["others"] = others, ["file"] = Path.GetFileName(player.File)
                 };
@@ -78,17 +80,17 @@ public static class PlayTestFeedback {
         : "no position";
 
     public static IEnumerable<string> Report(JArray entries, TimeZoneInfo zone) {
-        yield return $"{entries.Count(e => (string?) e["sent"] != null)} feedback, {entries.Count(e => (string?) e["sent"] == null)} marks without text";
+        yield return $"{entries.Count(e => (string?) e["written"] != null)} feedback, {entries.Count(e => (string?) e["written"] == null)} marks without text";
         foreach (var e in entries) {
             var utc = DateTime.Parse(e["time"]!.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
             var local = TimeZoneInfo.ConvertTimeFromUtc(utc, zone);
             yield return "";
             yield return string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss} UTC ({1:HH:mm:ss} local)  {2}  mark {3}  {4} {5}",
                 utc, local, (string?) e["player"], (int?) e["number"], (string?) e["scene"], At(e["hero"]));
-            if ((string?) e["sent"] == null) {
+            if ((string?) e["written"] == null) {
                 yield return "  (mark without text)";
             } else {
-                yield return $"  [{(string?) e["kind"] ?? "no kind"}]";
+                yield return $"  [{(string?) e["kind"] ?? "no kind"}]" + ((bool?) e["unsent"] == true ? "  (not sent: still open when the game closed)" : "");
                 foreach (var line in ((string?) e["text"] ?? "").Split('\n')) yield return "  | " + line;
             }
 

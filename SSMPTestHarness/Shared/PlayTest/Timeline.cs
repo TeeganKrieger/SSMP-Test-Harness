@@ -388,7 +388,7 @@ public static class Timeline {
             var text = (string?) record["k"] switch {
                 "mark" => $"MARK by {p.Name} in {(string?) record["scene"]} at {(record["hero"] is JObject h ? At(h) : "?")}; nearby: " +
                           string.Join(", ", (record["enemies"] as JArray ?? new JArray()).Select(e => $"{(string?) e["name"]} {At(e)} hp {(int?) e["hp"]}")),
-                "feedback" => $"FEEDBACK by {p.Name} (mark {(int?) record["number"]}, {(string?) record["kind"] ?? "no kind"}): " +
+                "feedback" => $"FEEDBACK by {p.Name} (mark {(int?) record["number"]}, {(string?) record["kind"] ?? "no kind"}{((bool?) record["sent"] == false ? ", not sent" : "")}): " +
                               ((string?) record["text"] ?? "").Replace("\n", " / "),
                 "scene" => $"{p.Name} enters {(string?) record["scene"]}",
                 "error" => $"ERROR {p.Name}: {(string?) record["text"]}",

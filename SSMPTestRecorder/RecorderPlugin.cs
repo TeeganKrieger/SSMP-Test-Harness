@@ -346,21 +346,37 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     }
 
     private void Finish(bool send) {
-        var text = _scrubber.TypedText(_window.Text).Trim();
         if (send) {
-            if (text.Length > 0 || _window.Kind >= 0) {
-                Write("feedback", new JObject {
-                    ["number"] = _window.Number, ["kind"] = _window.Kind >= 0 ? FeedbackWindow.Kinds[_window.Kind].Id : null, ["text"] = text,
-                    ["openedAt"] = Stamp(_window.OpenedAt), ["sentAt"] = Stamp(DateTime.UtcNow), ["openedScene"] = _window.Scene
-                }, keep: true);
-                Logger.LogInfo($"Feedback for mark {_window.Number} saved");
-            }
-
+            Save(sent: true);
             _window.Noted();
         }
 
         _window.Close();
         _releaseSince = Time.realtimeSinceStartup;
+    }
+
+    /// <summary>The window's content as a "feedback" line; nothing when it is empty.</summary>
+    private void Save(bool sent) {
+        var text = _scrubber.TypedText(_window.Text).Trim();
+        if (text.Length == 0 && _window.Kind < 0) return;
+        Write("feedback", new JObject {
+            ["number"] = _window.Number, ["kind"] = _window.Kind >= 0 ? FeedbackWindow.Kinds[_window.Kind].Id : null, ["text"] = text,
+            ["openedAt"] = Stamp(_window.OpenedAt), ["sent"] = sent, ["sentAt"] = sent ? Stamp(DateTime.UtcNow) : null,
+            ["openedScene"] = _window.Scene
+        }, keep: true);
+        Logger.LogInfo($"Feedback for mark {_window.Number} saved");
+    }
+
+    /// <summary>Closes a window the player did not close: what is in it is kept, marked as not sent.</summary>
+    private void CloseUnsent() {
+        if (!_window.Open) return;
+        try {
+            Save(sent: false);
+        } catch (Exception e) {
+            Logger.LogWarning("Could not keep the unsent text: " + e.GetType().Name);
+        }
+
+        _window.Close();
     }
 
     private void Release() {
@@ -370,7 +386,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
 
     /// <summary>The fail-safe: close and give everything back, whatever happened.</summary>
     private void Abandon(string where, Exception? e) {
-        _window.Close();
+        CloseUnsent();
         Release();
         Logger.LogWarning($"Feedback window closed ({where}{(e == null ? "" : ": " + e.GetType().Name)})");
     }
@@ -447,7 +463,7 @@ public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     private void OnDisable() => Abandon();
 
     private void Abandon() {
-        if (_window.Open) _window.Close();
+        CloseUnsent();
         if (_hold.Active) Release();
     }
 

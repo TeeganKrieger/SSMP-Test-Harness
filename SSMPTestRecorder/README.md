@@ -47,13 +47,13 @@ If the game crashed, start it once more and close it: the unfinished recording i
 - each F8 press: the time of your PC, the room, your position, health, silk and what Hornet is doing, nearby enemies,
   the other players and where they are, whether you are in a boss fight, down or watching, and frames per second and delay
 - **what you type in the feedback window and send**, word for word, with the kind you picked and when you opened and
-  sent it. Only your Windows user name, PC name and IP addresses are cut out of it. Anything else you write there
+  sent it (text still in the window when you quit the game is saved too, marked as not sent). Only your Windows user name, PC name and IP addresses are cut out of it. Anything else you write there
   (other names, links, anything) is kept as written, so do not type things you would not want us to read.
 
 ## What is not recorded
 
 - chat, and anything you type anywhere else than the feedback window: no other keys, mouse or controller input
-- text in the feedback window that you cancel (or that is still open when you quit)
+- text in the feedback window that you cancel with Esc or **Cancel**
 - outside that window's text: your Windows user name or PC name, file paths, IP addresses, server addresses, Steam id
   (these are cut out of error messages automatically)
 - screenshots, video, audio, your save files

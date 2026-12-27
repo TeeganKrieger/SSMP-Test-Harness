@@ -162,19 +162,22 @@ public static class PlayTestSelfTest {
         a.Add(Line(40, "feedback", "Ann", "Bone_09", new { number = 1, kind = "odd", text = s.TypedText(typed), openedScene = "Bone_01" }));
         b.Add(Line(3 + skew, "mark", "Ben", "Bone_02", new { number = 1, hero = new { x = 43, y = 7 }, enemies = Array.Empty<object>() }));
 
+        a.Add(Line(8, "mark", "Ann", "Bone_01", new { number = 2, hero = new { x = 8, y = 2 }, enemies = Array.Empty<object>() }));
+        a.Add(Line(9, "feedback", "Ann", "Bone_01", new { number = 2, text = "half a sent", sent = false }));
+
         // Through the record file, as the plugin writes it
         var file = new RecordFile(Path.Combine(dir, "feedback"), "ann", 100_000);
         foreach (var line in a) file.Write(line, line.Contains("\"k\":\"feedback\"") || line.Contains("\"k\":\"mark\""));
         var players = new[] { Timeline.Load("a", Timeline.ReadLines(file.Pack()!)), Timeline.Load("b", b) };
         var result = Timeline.Merge(players);
         var entries = PlayTestFeedback.Collect(result);
-        Check(entries.Count == 2 && (string?) entries[0]["player"] == "Ben" && entries[0]["text"]!.Type == JTokenType.Null &&
+        Check(entries.Count == 3 && (bool?) entries[2]["unsent"] == true && (bool?) entries[1]["unsent"] == false && (string?) entries[0]["player"] == "Ben" && entries[0]["text"]!.Type == JTokenType.Null &&
               (string?) entries[1]["player"] == "Ann" && (string?) entries[1]["kind"] == "odd", "feedback: every mark once, in the order of the key presses");
         Check((string?) entries[1]["text"] == s.TypedText(typed), "feedback: umlauts, emoji, quotes and line breaks survive the file");
         Check((string?) entries[1]["others"]![0]!["scene"] == "Bone_03" && (double?) entries[1]["others"]![0]!["hero"]!["x"] == 45,
             "feedback: the other player's room and position at that second");
         var report = string.Join("\n", PlayTestFeedback.Report(entries, TimeZoneInfo.CreateCustomTimeZone("t", TimeSpan.FromHours(2), "t", "t")));
-        Check(report.StartsWith("1 feedback, 1 marks without text") && report.Contains("(mark without text)") && report.Contains("2023-11-14 22:13:25 UTC (00:13:25 local)  Ann") &&
+        Check(report.StartsWith("2 feedback, 1 marks without text") && report.Contains("not sent: still open") && report.Contains("(mark without text)") && report.Contains("2023-11-14 22:13:25 UTC (00:13:25 local)  Ann") &&
               report.Contains("  | Die Tür") && report.Contains("Ben: Bone_03 (45.0, 7.0)") && report.Contains("nearby: Goomba (6.0, 2.0) hp 10"), "feedback: the printed list\n" + report);
         Check(Timeline.Report(result).Any(l => l.Contains("FEEDBACK by Ann (mark 1, odd)")), "feedback: in the merged timeline too");
     }
