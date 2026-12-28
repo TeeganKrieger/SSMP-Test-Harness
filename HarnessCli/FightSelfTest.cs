@@ -117,6 +117,24 @@ internal static class FightSelfTest {
             Check(down.Status == expected, $"downed sequence: {(gotUp ? "gets up after the win" : "never gets up")} ({down.Note})");
         }
 
+        // gates that open late pass, gates that never open fail
+        foreach (var (opensAfter, expected) in new[] { (15, Pass), (int.MaxValue, Fail) }) {
+            var pair = new FakePair();
+            pair.Event("a", "downed", new JsonObject { ["scene"] = "Arena" });
+            pair.Event("a", "spectate_target", new JsonObject { ["target"] = "Ben" });
+            pair.Event("a", "downed_accepted", new JsonObject());
+            var dead = false;
+            var asked = 0;
+            var down = new DeathWatch(pair, "a", inst => Task.FromResult(new Side(inst, "Arena", true, true, false, 1, 1, inst == "b", true, true,
+                    dead ? B(0, alive: false) : B(x: 10 * Random.Shared.NextDouble()))), pair.Die, _ => Task.CompletedTask, _ => { })
+                .Down("a", "b", "Arena", 0, true, () => {
+                    dead = true;
+                    pair.Event("a", "got_up", new JsonObject { ["reason"] = "fight_won" });
+                    return Task.FromResult(true);
+                }, _ => Task.FromResult(!dead || ++asked < opensAfter ? new List<string> { "gate" } : []), _ => Task.CompletedTask).GetAwaiter().GetResult();
+            Check(down.Status == expected, $"downed doors: {(expected == Pass ? "open late: pass" : "never open: fail")} ({down.Note})");
+        }
+
         // nothing is written while a hero is dying
         var dying = new FakePair { Health = { ["a"] = 0 } };
         Check(!LateBatch.WaitAlive(dying, "a", "b", "Bay_01", TextWriter.Null, 0, 1).GetAwaiter().GetResult() && dying.Loads.SequenceEqual(["b"]),

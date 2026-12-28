@@ -11,7 +11,10 @@ internal sealed partial class DeathWatch {
     /// <summary>Everything seen of one "go down, the other wins" sequence.</summary>
     internal sealed record Downs(
         string Victim, string Living, bool Died, string? Skipped, bool Down, bool Accepted, string? Lost, bool Left, string LivingName, IReadOnlyList<string> Targets,
-        string? Still, bool BossGone, bool Killed, bool GotUp, bool InRoom, int Health, bool Control, bool Hud, IReadOnlyList<string> Closed);
+        string? Still, bool BossGone, bool Killed, bool GotUp, bool InRoom, int Health, bool Control, bool Hud, IReadOnlyList<string> Closed, double? DoorSeconds = null);
+
+    /// <summary>How long after the kill the doors may take to open (Moss Mother: 11 to 13 s).</summary>
+    private const int DoorLimit = 40;
 
     internal static Step DownedUp(Downs d) {
         if (!d.Died) return Skip($"could not get {d.Victim} killed");
@@ -32,8 +35,9 @@ internal sealed partial class DeathWatch {
         if (!d.Control) wrong.Add("has no control");
         if (!d.Hud) wrong.Add("has a dark screen or no health display");
         if (wrong.Count > 0) return Bad($"{d.Victim} got up but {string.Join(", ", wrong)}");
-        if (d.Closed.Count > 0) return Bad($"doors stay shut after the win: {string.Join(", ", d.Closed)}");
-        return Ok($"{d.Victim} goes down, watches {d.Living}, the boss fights on; after the win {d.Victim} gets up with 1 mask and control, doors open");
+        if (d.Closed.Count > 0) return Bad($"doors stay shut {DoorLimit} s after the kill: {string.Join(", ", d.Closed)}");
+        return Ok($"{d.Victim} goes down, watches {d.Living}, the boss fights on; after the win {d.Victim} gets up with 1 mask and control, doors open" +
+                  (d.DoorSeconds is { } s ? $" {s:0} s after the kill" : ""));
     }
 
     /// <summary>A player of the wipe: whether their respawn ended, whether they are at a bench or in control, and see the game.</summary>
@@ -102,9 +106,19 @@ internal sealed partial class DeathWatch {
         seen = seen with { Killed = killed };
         if (!killed) return DownedUp(seen);
 
+        var sinceKill = System.Diagnostics.Stopwatch.StartNew();
+        double? opened = null;
+        List<string> still = [];
+        async Task Doors() {
+            if (opened != null) return;
+            still = (await closed(victim)).Concat(await closed(living)).Where(shut.Contains).Distinct().ToList();
+            if (still.Count == 0) opened = sinceKill.Elapsed.TotalSeconds;
+        }
+
         var up = false;
         for (var i = 0; i < 30 && !up; i++) {
             await sleep(2);
+            await Doors();
             mine = await Events(victim, since);
             up = mine.Any(e => (string?) e["name"] == "got_up");
             if (Loss(mine) is { } now) {
@@ -122,9 +136,16 @@ internal sealed partial class DeathWatch {
         await sleep(6);
         var after = await look(victim);
         var health = (int) (Hx.Num((await Status(victim))?["hero"]?["health"]) ?? 0);
-        var still = (await closed(victim)).Concat(await closed(living)).Where(shut.Contains).Distinct().ToList();
+        // the gates may open later than the victim is up; the count bounds it where sleeping takes no time
+        for (var i = 0; i <= DoorLimit; i++) {
+            await Doors();
+            if (opened != null || sinceKill.Elapsed.TotalSeconds >= DoorLimit) break;
+            await sleep(1);
+        }
+
+        note(opened != null ? $"doors open {opened:0} s after the kill" : $"doors still shut after the kill: {string.Join(", ", still)}");
         return DownedUp(seen with {
-            Lost = lost, GotUp = up, InRoom = after.Scene == scene, Health = health, Control = after.Controllable, Hud = after.HudVisible, Closed = still
+            Lost = lost, GotUp = up, InRoom = after.Scene == scene, Health = health, Control = after.Controllable, Hud = after.HudVisible, Closed = still, DoorSeconds = opened
         });
     }
 
