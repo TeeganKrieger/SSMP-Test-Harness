@@ -100,7 +100,7 @@ public static class Program {
               Boss fight with both from the start (baseline), then with the client entering late, room-diff in both.
           harness late-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed]
               late-entry per boss with boss-restore after each, one summary table; the same --out again goes on where it stopped.
-          harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed] [--ledger --by X]
+          harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,... [--out DIR] [--retry-failed] [--ledger --by X] [--steps start,death,...] [--wipe]
               Each boss's fight step by step (start, fight, damage, death, takeover, kills, re-entry): PASS/FAIL/NOT TESTED.
           harness memory-loop --host INSTANCE --client INSTANCE [--rooms A,B/gate,C] [--rounds 5] [--fixed Bay_01] [--dwell 5] [--settle 3] [--out DIR]
               Walk both games through rooms with enemies and read perf/memory (after a collection) in the same room after each round; lists what keeps rising.

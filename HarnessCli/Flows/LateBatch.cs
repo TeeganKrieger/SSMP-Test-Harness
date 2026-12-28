@@ -65,7 +65,8 @@ internal static class LateBatch {
         baseline.Protect(bosses.Where(x => x.skip == null).Select(x => x.boss));
 
         // out of the arena first (a scene writes its saved data when it is left), then every changed value back, then whatever still differs from the baseline
-        async Task<bool> Restore(JsonObject boss) => await PutBack(backend, host, client, Vars(boss), staging, Console.Out) & await baseline.Restore(Console.Out);
+        async Task<bool> Restore(JsonObject boss) => await WaitAlive(backend, host, client, staging, Console.Out) &&
+                                                   await PutBack(backend, host, client, Vars(boss), staging, Console.Out) & await baseline.Restore(Console.Out);
 
         var ledger = BossLedger.From(a);
         var rows = await Run(bosses, dir, a.Flag("retry-failed"), transport.Retrying(RunOne, Restore), boss => transport.Once(() => Restore(boss), ok => ok, () => Task.FromResult(true)),
@@ -76,6 +77,42 @@ internal static class LateBatch {
         Console.Write(Table(rows));
         Console.WriteLine($"late-batch: {Path.Combine(dir, "summary.md")}");
         return rows.All(r => r.Restored) && rows.Count(r => r.Result != "") == bosses.Count ? 0 : 2;
+    }
+
+    /// <summary>
+    /// Nothing may be written to a game whose hero is dying: the death has chosen its respawn scene and loads it ahead, and another one written meanwhile
+    /// leaves the game in a black screen for good. A downed player dies only once nobody stands in the fight, so whoever is up is taken out of the room
+    /// first. False: a hero is still not back after <paramref name="seconds"/>.
+    /// </summary>
+    internal static async Task<bool> WaitAlive(IHarnessBackend backend, string host, string client, string staging, TextWriter output, int seconds = 90, int pollMs = 2000) {
+        async Task<bool> Busy(string inst) {
+            var r = await Hx.Call(backend, inst, "status", null, 15000);
+            if (!Hx.Ok(r)) return true;
+            var hero = Hx.R(r)?["hero"];
+            return (bool?) hero?["dead"] == true || Hx.Num(hero?["health"]) is <= 0 ||
+                   (string?) Hx.R(r)?["game"]?["gameState"] is "EXITING_LEVEL" or "ENTERING_LEVEL" or "LOADING";
+        }
+
+        var both = new[] { client, host };
+        var busy = new List<string>();
+        foreach (var inst in both)
+            if (await Busy(inst)) busy.Add(inst);
+        if (busy.Count == 0) return true;
+        output.WriteLine($"batch: {string.Join(", ", busy)}: the hero is down or dying, nothing is written until that is over");
+        foreach (var inst in both.Except(busy))
+            await Hx.Call(backend, inst, "scene/load", new JsonObject { ["scene"] = staging, ["gate"] = "left1", ["noRecipes"] = true }, 90000);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var calm = 0; calm < 2;) {
+            if (clock.Elapsed.TotalSeconds > seconds) {
+                output.WriteLine($"batch: a hero is still down or dying after {seconds} s: nothing is put back");
+                return false;
+            }
+
+            await Task.Delay(pollMs, FlowContext.Ct);
+            calm = await Busy(client) || await Busy(host) ? 0 : calm + 1;
+        }
+
+        return true;
     }
 
     /// <summary>Out of the arena first (a scene writes its saved data when it is left), then boss-restore. True: every changed value is back.</summary>

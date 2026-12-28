@@ -15,6 +15,7 @@ namespace HarnessCli.Flows;
 /// </summary>
 internal static class FightBatch {
     private const string Usage = "usage: harness fight-batch --host INSTANCE --client INSTANCE --bosses all|ID,ID,... [--out DIR (again: resume)] [--retry-failed] " +
+                                 "[--steps start,death,... (start always runs)] [--wipe (death step in mode Downed: also both down)] " +
                                  "[--admin INSTANCE] [--staging Bay_01] [--var k=v (for boss-start)]... [--ledger --by A|B|C|D|main [--kit N]] [--sound]\n" +
                                  "       harness fight-batch --stop --host INSTANCE   (that host's batch ends after its current boss is put back)\n" +
                                  "       harness fight-batch --recheck DIR [--out FILE] [--track track.py]   (what the still-boss rules change in an earlier run; writes nothing)";
@@ -65,6 +66,7 @@ internal static class FightBatch {
         }
 
         var bosses = Select(RoomDiff.AllBosses(), list, SlowScenes.Load().Keys.ToHashSet(StringComparer.Ordinal));
+        var only = Steps(a.Option("steps"));
         var dir = a.Option("out") ?? Path.Combine(Program.ReportDir(), $"fight-batch-{DateTime.Now:yyyyMMdd-HHmmss}");
         var staging = a.Option("staging") ?? "Bay_01";
         var admin = a.Option("admin") ?? host;
@@ -77,11 +79,12 @@ internal static class FightBatch {
             bosses.Where(x => x.skip == null).Select(x => new BossPlan(x.boss, host, client, admin, extra).Start).ToList(), Console.Out);
         baseline.Protect(bosses.Where(x => x.skip == null).Select(x => x.boss));
         async Task<bool> Restore(JsonObject boss) =>
+            await LateBatch.WaitAlive(transport, host, client, staging, Console.Out) &&
             await LateBatch.PutBack(transport, host, client, new BossPlan(boss, host, client, admin, extra).Start, staging, Console.Out) & await baseline.Restore(Console.Out);
 
         async Task RunOne(JsonObject boss, Row row) {
             var plan = new BossPlan(boss, host, client, admin, extra);
-            row.Steps = await transport.Once(() => new Fight(transport, plan, Path.Combine(dir, plan.Id), staging, () => Restore(boss)) { Sound = a.Flag("sound") }.Run(),
+            row.Steps = await transport.Once(() => new Fight(transport, plan, Path.Combine(dir, plan.Id), staging, () => Restore(boss)) { Sound = a.Flag("sound"), Only = only, Wipe = a.Flag("wipe") }.Run(),
                 steps => steps.Values.All(s => s.Status != NotTested), () => Restore(boss));
             row.Result = ResultOf(row.Steps);
         }
@@ -95,6 +98,15 @@ internal static class FightBatch {
         Console.Write(Table(rows));
         Console.WriteLine($"fight-batch: {Path.Combine(dir, "summary.md")}");
         return rows.All(r => r.Restored) && rows.Count(r => r.Result != "") == bosses.Count ? 0 : 2;
+    }
+
+    /// <summary>The steps of --steps, with "start" (nothing can be seen without a fight). Null: all.</summary>
+    internal static HashSet<string>? Steps(string? list) {
+        if (list == null) return null;
+        var names = list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var unknown = names.Where(n => !Columns.Contains(n)).ToList();
+        if (names.Length == 0 || unknown.Count > 0) throw new UsageException($"--steps takes {string.Join(",", Columns)}; not known: {string.Join(", ", unknown)}");
+        return names.Append("start").ToHashSet(StringComparer.Ordinal);
     }
 
     internal static string ResultOf(Dictionary<string, Step> steps) {
@@ -402,7 +414,18 @@ internal static class FightBatch {
             return null;
         }
 
+        public HashSet<string>? Only { get; init; }
+        public bool Wipe { get; init; }
+
+        /// <summary>The steps that were chosen; the others are not written at all.</summary>
+        private Dictionary<string, Step> Chosen() => _steps.Where(s => Only?.Contains(s.Key) != false).ToDictionary(s => s.Key, s => s.Value);
+
         private async Task Step(string name, Func<Task<Step>> run) {
+            if (Only?.Contains(name) == false) {
+                _steps[name] = Skip("not chosen (--steps)");
+                return;
+            }
+
             Console.WriteLine($"--- {p.Id}: {name}");
             var from = _seen.Count;
             Step step;
@@ -420,7 +443,7 @@ internal static class FightBatch {
             step.Evidence = _seen.Skip(from).ToList();
             _steps[name] = step;
             Console.WriteLine($"{step.Status} {name}: {step.Note}");
-            File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(_steps, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(Chosen(), new JsonSerializerOptions { WriteIndented = true }));
         }
 
         private async Task<(string result, string log)> Flow(string name, Dictionary<string, string> vars, int timeoutMs) {
@@ -555,8 +578,8 @@ internal static class FightBatch {
             // without a running fight nothing else can be seen
             if (_steps["start"].Status == NotTested) {
                 foreach (var name in Columns.Skip(1)) _steps[name] = Skip(_steps["start"].Note);
-                File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(_steps, new JsonSerializerOptions { WriteIndented = true }));
-                return _steps;
+                File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(Chosen(), new JsonSerializerOptions { WriteIndented = true }));
+                return Chosen();
             }
 
             string? asleep = null;
@@ -589,14 +612,22 @@ internal static class FightBatch {
             // a boss that never fought: nothing that was or would be seen of it counts
             if (asleep != null) {
                 foreach (var name in Columns) _steps[name] = NeverWoke(asleep);
-                File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(_steps, new JsonSerializerOptions { WriteIndented = true }));
-                return _steps;
+                File.WriteAllText(Path.Combine(dir, "steps.json"), JsonSerializer.Serialize(Chosen(), new JsonSerializerOptions { WriteIndented = true }));
+                return Chosen();
             }
 
             await Step("damage", async () => p.Fsm != null
                 ? Skip("the boss has no health object (its health is in FSM variables, the parts to hit are its own): entities/damage cannot hit it")
                 : Both(await Hits(p.Host), await Hits(p.Client)));
-            await Step("death", async () => Both(await Guarded(() => Death(p.Client, p.Host)), await Guarded(() => Death(p.Host, p.Client))));
+            await Step("death", async () => {
+                var step = Both(await Guarded(() => Death(p.Client, p.Host)), await Guarded(() => Death(p.Host, p.Client)));
+                if (!Wipe || _mode != DeathWatch.Downed) return step;
+                var wipe = await Guarded(async () => {
+                    await ReadyToDie(p.Client, p.Host);
+                    return await Watch.Wipe(p.Client, p.Host);
+                });
+                return Both(step, wipe);
+            });
             await Step("takeover", Takeover);
             await Step("killhost", () => Kill("host"));
             await Step("exithost", () => Leave("killhost"));
@@ -629,7 +660,7 @@ internal static class FightBatch {
                 return await Kill("client");
             });
             await Step("exitclient", () => Leave("killclient"));
-            return _steps;
+            return Chosen();
         }
 
         private async Task<bool> SavedWithin(int seconds) {
@@ -743,6 +774,36 @@ internal static class FightBatch {
             return Damage(hitter, h0, c0, after.h, after.c, openHits >= 3);
         });
 
+        /// <summary>A running fight the server knows of (it starts with a hit), so that a death in it counts as one in a boss fight.</summary>
+        private async Task ReadyToDie(string victim, string other) {
+            await EnsureFight();
+            await God(other, true);
+            var hit = p.Fsm == null && await RealHit(other);
+            if (!await Watch.FightRunning(p.Scene, _since))
+                throw new CouldNotRun($"the server saw no running boss fight (no boss_fight_started{(hit ? " after a hit" : ", and no hit got through")}), so a death goes to the bench");
+        }
+
+        /// <summary>Has one player beat the boss, hit by hit; only that player and the boss are touched. True: it is dead for them.</summary>
+        private async Task<bool> Finish(string killer) {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.Elapsed.TotalSeconds < 120) {
+                if (!(await Look(killer)).Boss.Alive) return true;
+                if (p.Fsm is { } fsm) {
+                    var (h, _) = await LookBoth("finishing");
+                    await Ask(h.SceneHost ? p.Host : p.Client, "fsm/send", new JsonObject { ["match"] = fsm.Match, ["fsm"] = fsm.Fsm, ["event"] = fsm.KillEvent });
+                } else {
+                    var entities = (await Ask(killer, "entities", new JsonObject { ["name"] = p.BossName, ["includeInactive"] = true }))["entities"];
+                    if ((EntityPick.ByName(entities, p.BossName) ?? EntityPick.Live(entities as JsonArray ?? [])) is { } target && (bool?) target["invincible"] != true)
+                        await Ask(killer, "entities/damage", new JsonObject { ["instanceId"] = target["instanceId"]?.DeepClone(), ["amount"] = 9999, ["method"] = "hit" });
+                }
+
+                await Sleep(3);
+                await PressTalk(killer);
+            }
+
+            return false;
+        }
+
         private async Task<Step> Death(string victim, string other) {
             await EnsureFight();
             await God(other, true);
@@ -750,6 +811,15 @@ internal static class FightBatch {
             var (h, c) = await LookBoth($"before {victim} dies");
             var hp = (victim == p.Host ? c : h).Boss.Hp;
             if (_mode == DeathWatch.Outside) return Skip("the server's boss death mode is RespawnOutside, which this step does not cover");
+            if (_mode == DeathWatch.Downed) {
+                await ReadyToDie(victim, other);
+                var from = await backend.LatestEventSeq();
+                var down = await Watch.Down(victim, other, p.Scene, from, await Die(victim), () => Finish(other), ClosedGates, PressTalk);
+                // a player who is still down gets no god mode: the next step's put-back waits for their death
+                if (down.Status == Pass) await God(victim, true);
+                return down;
+            }
+
             var watching = _mode == DeathWatch.Watching;
             if (watching) {
                 // watching needs a fight the server knows of: it runs from a hit on, and ends after some minutes without one

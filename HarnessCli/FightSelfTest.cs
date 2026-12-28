@@ -40,6 +40,7 @@ internal static class FightSelfTest {
         Floors();
         Asleep();
         Watching();
+        Downed();
         return _failures;
     }
 
@@ -51,7 +52,7 @@ internal static class FightSelfTest {
         Check(new[] { Seen(early: "fight_over"), Seen(targets: []), Seen(targets: ["Eve"]), Seen(still: "Idle"), Seen(ended: null), Seen(back: false), Seen(hud: false), Seen(bench: false) }
             .All(s => DeathWatch.Watched(s).Status == Fail), "watching: early end, wrong target, frozen boss, never released or not back properly fail");
         Check(DeathWatch.Watched(Seen(died: false)).Status == NotTested, "watching: the other not killable is not tested");
-        Check(DeathWatch.ModeName("1") == "Spectate" && DeathWatch.ModeName("Normal") == "Normal" && DeathWatch.ModeName("2") == "RespawnOutside" && DeathWatch.ModeName("x") == null,
+        Check(DeathWatch.ModeName("1") == "Downed" && DeathWatch.ModeName("3") == "Spectate" && DeathWatch.ModeName("Normal") == "Normal" && DeathWatch.ModeName("2") == "RespawnOutside" && DeathWatch.ModeName("x") == null,
             "watching: the server's mode by number or name");
 
         // the whole sequence against a made-up pair
@@ -63,7 +64,7 @@ internal static class FightSelfTest {
         Check(pair.Dead.Values.All(d => !d), $"watching sequence: whatever was seen, nobody is left watching ({step.Note})");
         var fake = new FakePair();
         var watch = Make(fake);
-        Check(watch.ReadMode().GetAwaiter().GetResult() == "Spectate" && fake.Sent.SequenceEqual(["/set bossdeath"]), "watching: the mode is read and not changed");
+        Check(watch.ReadMode().GetAwaiter().GetResult() == "Downed" && fake.Sent.SequenceEqual(["/set bossdeath"]), "watching: the mode is read and not changed");
         Check(watch.FightRunning("Arena", 0, 1).GetAwaiter().GetResult() && !watch.FightRunning("Other", 0, 1).GetAwaiter().GetResult(), "watching: a fight runs after boss_fight_started");
         fake.Event("a", "boss_fight_over", new JsonObject { ["scene"] = "Arena" });
         Check(!watch.FightRunning("Arena", 0, 1).GetAwaiter().GetResult(), "watching: not after boss_fight_over");
@@ -84,7 +85,49 @@ internal static class FightSelfTest {
     }
 
     /// <summary>Two players and a server that lets the dead one watch.</summary>
+    private static void Downed() {
+        DeathWatch.Downs D() => new("a", "b", true, null, true, true, null, false, "Ben", ["Ben"], null, false, true, true, true, 1, true, true, []);
+        Check(DeathWatch.DownedUp(D()) is { Status: Pass, Partial: false }, "downed: down, watches, up with 1 mask after the win: pass");
+        Check(new[] { D() with { Down = false }, D() with { Accepted = false }, D() with { Lost = "dies for real" }, D() with { Left = true }, D() with { Targets = [] },
+                D() with { Targets = ["Eve"] }, D() with { Still = "Idle" }, D() with { BossGone = true }, D() with { GotUp = false }, D() with { InRoom = false },
+                D() with { Health = 5 }, D() with { Control = false }, D() with { Hud = false }, D() with { Closed = ["gate"] } }
+            .All(d => DeathWatch.DownedUp(d).Status == Fail), "downed: each thing that goes wrong fails");
+        Check(DeathWatch.DownedUp(D() with { Died = false }).Status == NotTested && DeathWatch.DownedUp(D() with { Skipped = "alone" }).Status == NotTested &&
+              DeathWatch.DownedUp(D() with { Killed = false }).Status == NotTested, "downed: not killable, skipped by the game or boss not finished is not tested");
+        var w = new DeathWatch.Woken("a", true, true, true, false, true, true);
+        Check(DeathWatch.Wiped([w, w with { AtBench = false, Control = true }]).Status == Pass && DeathWatch.Wiped([w, w with { Down = false }]).Status == NotTested &&
+              new[] { w with { Back = false }, w with { AtBench = false }, w with { Hud = false }, w with { Playing = false } }.All(x => DeathWatch.Wiped([w, x]).Status == Fail),
+            "downed wipe: both back at bench or in control with a picture, else fail");
+        Check(FightBatch.Steps(null) == null && FightBatch.Steps("death")!.SetEquals(["start", "death"]), "fight: --steps keeps start");
+
+        // the sequence against a game that says what the mod says
+        foreach (var (gotUp, expected) in new[] { (true, Pass), (false, Fail) }) {
+            var pair = new FakePair();
+            pair.Event("a", "downed", new JsonObject { ["scene"] = "Arena" });
+            pair.Event("a", "spectate_target", new JsonObject { ["target"] = "Ben" });
+            pair.Event("a", "downed_accepted", new JsonObject());
+            var dead = false;
+            var down = new DeathWatch(pair, "a", inst => Task.FromResult(new Side(inst, "Arena", true, true, false, 1, 1, inst == "b", true, true,
+                    dead ? B(0, alive: false) : B(x: 10 * Random.Shared.NextDouble()))), pair.Die, _ => Task.CompletedTask, _ => { })
+                .Down("a", "b", "Arena", 0, true, () => {
+                    dead = true;
+                    if (gotUp) pair.Event("a", "got_up", new JsonObject { ["reason"] = "fight_won" });
+                    return Task.FromResult(true);
+                }, _ => Task.FromResult(new List<string>()), _ => Task.CompletedTask).GetAwaiter().GetResult();
+            Check(down.Status == expected, $"downed sequence: {(gotUp ? "gets up after the win" : "never gets up")} ({down.Note})");
+        }
+
+        // nothing is written while a hero is dying
+        var dying = new FakePair { Health = { ["a"] = 0 } };
+        Check(!LateBatch.WaitAlive(dying, "a", "b", "Bay_01", TextWriter.Null, 0, 1).GetAwaiter().GetResult() && dying.Loads.SequenceEqual(["b"]),
+            "put-back: a dying hero stops it; only the one who is up is taken out of the room");
+        var fine = new FakePair();
+        Check(LateBatch.WaitAlive(fine, "a", "b", "Bay_01", TextWriter.Null, 0, 1).GetAwaiter().GetResult() && fine.Loads.Count == 0, "put-back: both up: at once");
+    }
+
     private sealed class FakePair : IHarnessBackend {
+        public readonly Dictionary<string, int> Health = new() { ["a"] = 1, ["b"] = 5 };
+        public readonly List<string> Loads = [];
         public readonly Dictionary<string, bool> Dead = new() { ["a"] = false, ["b"] = false };
         public readonly List<string> Sent = [];
         public bool RespawnsAlone, LivingLeft;
@@ -120,6 +163,8 @@ internal static class FightSelfTest {
 
         public Task<JsonObject> Call(string instance, string command, JsonObject? args, int timeoutMs) {
             var result = new JsonObject();
+            if (command == "status") result["hero"] = new JsonObject { ["health"] = Health[instance] };
+            if (command == "scene/load") Loads.Add(instance);
             if (command == "ssmp/status") result["username"] = instance == "b" ? "Ben" : "Ann";
             if (command == "ssmp/command") {
                 Sent.Add((string) args!["text"]!);

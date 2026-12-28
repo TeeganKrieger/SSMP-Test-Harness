@@ -9,8 +9,8 @@ namespace HarnessCli.Flows;
 /// The death step of fight-batch when the server lets dead players watch (BossDeathMode Spectate): the dead player watches the living one and does not respawn
 /// while the fight runs; then the living one is killed too (everybody dead), watching ends and both are back at their benches. Nothing here changes the server's mode.
 /// </summary>
-internal sealed class DeathWatch(IHarnessBackend backend, string server, Func<string, Task<Side>> look, Func<string, Task<bool>> die, Func<double, Task> sleep, Action<string> note) {
-    public const string Watching = "Spectate", Normal = "Normal", Outside = "RespawnOutside";
+internal sealed partial class DeathWatch(IHarnessBackend backend, string server, Func<string, Task<Side>> look, Func<string, Task<bool>> die, Func<double, Task> sleep, Action<string> note) {
+    public const string Watching = "Spectate", Normal = "Normal", Outside = "RespawnOutside", Downed = "Downed";
 
     /// <summary>Looks at the dead player while the fight runs: long enough (at 1.5 s) to tell a boss that stands still.</summary>
     public const int Looks = 12;
@@ -35,7 +35,7 @@ internal sealed class DeathWatch(IHarnessBackend backend, string server, Func<st
     }
 
     internal static string? ModeName(string value) => value.ToLowerInvariant() switch {
-        "0" or "normal" => Normal, "1" or "spectate" => Watching, "2" or "respawnoutside" => Outside, _ => null
+        "0" or "normal" => Normal, "1" or "downed" => Downed, "2" or "respawnoutside" => Outside, "3" or "spectate" => Watching, _ => null
     };
 
     private async Task<List<JsonObject>> Events(string instance, long since, string kind = "ssmp-test") {
