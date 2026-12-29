@@ -306,6 +306,9 @@ public static partial class Interpolator {
             return whole is >= int.MinValue and <= int.MaxValue ? JsonValue.Create((int) whole) : JsonValue.Create(whole);
         }
 
+        // ${text.buttons.yes|YES}: the words the mod shows, from its texts.json, so that a reworded button is still found
+        if (expr.StartsWith("text.")) return JsonValue.Create(ModTexts.Resolve(expr[5..]));
+
         if (expr.StartsWith("env.")) {
             var value = Environment.GetEnvironmentVariable(expr[4..]);
             if (value == null) throw new ScenarioException($"Environment variable '{expr[4..]}' is not set");
@@ -317,6 +320,47 @@ public static partial class Interpolator {
         }
 
         return v;
+    }
+}
+
+/// <summary>
+/// The words of the mod by their key in texts.json: first from the file HARNESS_TEXTS_JSON (the own file of a game, it
+/// may hold only some), then from SSMP/Resource/texts.json of the mod's checkout (HARNESS_SSMP_REPO, SSMP_REPO or the
+/// usual one). What stands after "|" is for a checkout without the file.
+/// </summary>
+public static class ModTexts {
+    public static string Resolve(string reference) {
+        var bar = reference.IndexOf('|');
+        var key = bar < 0 ? reference : reference[..bar];
+        var repo = Environment.GetEnvironmentVariable("HARNESS_SSMP_REPO") ??
+                   Environment.GetEnvironmentVariable("SSMP_REPO") ?? "/srv/workspace/repos/SSMP/SSMP";
+        var files = new[] {
+            Environment.GetEnvironmentVariable("HARNESS_TEXTS_JSON"), Path.Combine(repo, "SSMP", "Resource", "texts.json")
+        };
+        foreach (var file in files) {
+            if (Find(file, key) is { } text) return text;
+        }
+
+        return bar < 0
+            ? throw new ScenarioException($"No text '{key}' in texts.json of {repo}")
+            : reference[(bar + 1)..];
+    }
+
+    private static string? Find(string? file, string key) {
+        if (string.IsNullOrEmpty(file) || !File.Exists(file)) return null;
+
+        var options = new System.Text.Json.JsonDocumentOptions {
+            CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true
+        };
+        JsonNode? node;
+        try {
+            node = JsonNode.Parse(File.ReadAllText(file), documentOptions: options);
+        } catch (System.Text.Json.JsonException e) {
+            throw new ScenarioException($"{file} cannot be read: {e.Message}");
+        }
+
+        foreach (var part in key.Split('.')) node = (node as JsonObject)?[part];
+        return node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     }
 }
 
