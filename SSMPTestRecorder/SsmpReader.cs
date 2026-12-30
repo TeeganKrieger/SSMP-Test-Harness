@@ -18,7 +18,10 @@ internal sealed class SsmpReader {
         public Vector3? Position { get; }
     }
 
-    public string? Version => Chainloader.PluginInfos.TryGetValue("ssmp", out var info) && info.Instance != null
+    /// <summary>The plugin ID since SSMP-Resynced 0.4.0, or the one before.</summary>
+    private static string Guid => Chainloader.PluginInfos.ContainsKey("ssmp_resynced") ? "ssmp_resynced" : "ssmp";
+
+    public string? Version => Chainloader.PluginInfos.TryGetValue(Guid, out var info) && info.Instance != null
         ? info.Instance.GetType().Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
         : null;
 
@@ -35,7 +38,7 @@ internal sealed class SsmpReader {
     }
 
     private static object? Client() =>
-        Chainloader.PluginInfos.TryGetValue("ssmp", out var info) && info.Instance != null
+        Chainloader.PluginInfos.TryGetValue(Guid, out var info) && info.Instance != null
             ? Get(Get(info.Instance, "_gameManager"), "_clientManager")
             : null;
 
@@ -60,7 +63,7 @@ internal sealed class SsmpReader {
         return result;
     }
 
-    private static object? Plugin => Chainloader.PluginInfos.TryGetValue("ssmp", out var info) ? info.Instance : null;
+    private static object? Plugin => Chainloader.PluginInfos.TryGetValue(Guid, out var info) ? info.Instance : null;
 
     private static object? Static(string type, string member) =>
         Plugin?.GetType().Assembly.GetType(type)?.GetProperty(member, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);

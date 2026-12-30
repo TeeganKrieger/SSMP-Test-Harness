@@ -18,7 +18,8 @@ namespace SSMPTestHarness;
 /// Unity main thread. SSMP is a soft dependency: generic game control works without it.
 /// </summary>
 [BepInAutoPlugin(id: "ssmp-test-harness")]
-[BepInDependency(SsmpBridge.SsmpGuid, BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency(SsmpBridge.NewGuid, BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency(SsmpBridge.OldGuid, BepInDependency.DependencyFlags.SoftDependency)]
 public partial class HarnessPlugin : BaseUnityPlugin {
     internal HarnessSettings Settings { get; private set; } = null!;
     internal EventLog Events { get; private set; } = null!;

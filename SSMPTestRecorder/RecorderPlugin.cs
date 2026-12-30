@@ -22,6 +22,7 @@ namespace SSMPTestRecorder;
 /// its feedback window is open, keys and controller are held back from it (<see cref="InputHold"/>).
 /// </summary>
 [BepInPlugin(Guid, "SSMP Test Recorder", "0.2.0")]
+[BepInDependency("ssmp_resynced", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("ssmp", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class RecorderPlugin : BaseUnityPlugin, ILogListener {
     public const string Guid = "ssmp-test-recorder";

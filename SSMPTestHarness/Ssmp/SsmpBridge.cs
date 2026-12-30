@@ -24,7 +24,9 @@ namespace SSMPTestHarness.Ssmp;
 /// Every access is guarded; a changed SSMP internal surfaces as error code "ssmp_api_changed".
 /// </summary>
 internal sealed class SsmpBridge {
-    public const string SsmpGuid = "ssmp";
+    /// <summary>The plugin ID since SSMP-Resynced 0.4.0, and the one before.</summary>
+    public const string NewGuid = "ssmp_resynced", OldGuid = "ssmp";
+    public static string SsmpGuid => Chainloader.PluginInfos.ContainsKey(NewGuid) ? NewGuid : OldGuid;
     private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
     public bool Present => Chainloader.PluginInfos.ContainsKey(SsmpGuid);
